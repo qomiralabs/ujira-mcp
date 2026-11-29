@@ -49,6 +49,9 @@
     "db:migrate": "tsx src/db/migrate-cli.ts",
     "demo": "tsx examples/demo.ts",
     "console:e2e": "tsx examples/console-e2e.ts",
+    "v1:e2e": "tsx examples/v1-e2e.ts",
+    "v1:e2e:db": "scripts/v1-e2e-db.sh",
+    "v1:e2e:run": "scripts/v1-e2e-run.sh",
     "start": "node dist/server/main.js",
     "start:http": "node dist/mcp/http-main.js",
     "prepack": "npm run build"

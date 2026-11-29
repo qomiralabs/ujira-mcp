@@ -27,6 +27,8 @@ export const es: Draft = {
   'widget.notReady': null,
   // Wallet payouts are not open for you yet. Ask the people paying you.
   'widget.closed': null,
+  // If you ask for help, quote this reference:
+  'widget.reference': null,
   // your wallet
   'step.wallet.short': null,
   // your address
@@ -82,18 +84,14 @@ export const es: Draft = {
   'destination.wallet.action': 'Guardar mi dirección',
   'destination.wallet.missing': 'Pega la dirección de tu billetera.',
   'destination.wallet.invalid': 'Esa dirección no es correcta. Cópiala de nuevo de tu billetera.',
+  // Use the address of your wallet itself, the one that starts with G. Payouts cannot go to an address that starts with M or C.
+  'destination.wallet.notAccount': null,
   'destination.wallet.unpayable':
     'No se pueden enviar pagos a esta dirección. Usa la dirección de tu propia billetera.',
-  'destination.refused':
-    'Esta dirección no puede recibir pagos. Revisa la dirección y el memo, o usa otra billetera.',
-  'destination.memo.label': 'Memo, solo si te dieron uno',
-  'destination.memo.hint':
-    'Déjalo vacío para tu propia billetera. Algunos exchanges dan un número para añadir a su dirección.',
-  'destination.memo.unsupported':
-    'Los pagos no pueden llevar un memo con letras o símbolos. Usa tu propia billetera, o una dirección que no necesite memo o solo uno numérico.',
-  'destination.memo.notNeeded': 'Esta dirección no admite un memo aparte. Deja el memo vacío.',
-  'destination.memo.tooLong':
-    'Ese número de memo es demasiado largo. Revísalo y escríbelo de nuevo.',
+  // This address cannot receive payouts. Check it, or use another wallet.
+  'destination.refused': null,
+  // This address needs a memo, and payouts cannot carry one. Use the address of your own wallet instead.
+  'destination.needsMemo': null,
   'prove.heading': 'Confirma que esta billetera es tuya',
   'prove.hint': 'Tu billetera firma un mensaje corto. No mueve dinero y no cuesta nada.',
   // Wallet address
@@ -122,6 +120,8 @@ export const es: Draft = {
   'prove.invalid':
     'Esa firma no corresponde a esta dirección. Firma el mensaje de nuevo con la billetera de esta dirección.',
   'prove.expired': 'El mensaje caducó antes de firmarse. Firma este nuevo.',
+  // Your address is saved. We could not get the message for your wallet to sign. Try again in a moment.
+  'prove.unavailable': null,
   // This wallet is not active yet. Most wallet apps activate it with your first deposit. Activate it, then try again.
   'receive.accountNotFound': null,
   // Your wallet is not ready for this payout yet. In your wallet app, add the currency you are paid in, then try again.

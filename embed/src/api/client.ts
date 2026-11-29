@@ -8,6 +8,11 @@
 // The HTTP client authenticates with the embed token the integrator's server
 // minted for this one recipient. The token is meant for a browser: it reaches
 // only that recipient, only for a short while, and it is never an API key.
+// It goes in the Authorization header and nowhere else, and no cookie is
+// ever sent with it.
+//
+// The session and saving the wallet are UJIRA's live onboarding routes. The
+// wallet proof sits behind its own seam, in wallet-proof.ts.
 
 import type * as z from 'zod/mini';
 
@@ -16,40 +21,24 @@ import {
   OnboardingSession,
   Problem,
   SavedMethod,
-  WalletChallenge,
-  WalletProofAccepted,
   WALLET_METHOD,
 } from './contract.js';
+import { walletProofRoutes, type WalletProofClient } from './wallet-proof.js';
 
 export interface DestinationBody {
   network: string;
   address: string;
-  /** A numeric memo, as text. Absent when there is none. */
-  memo?: string;
 }
 
-export interface WalletProof {
-  challengeId: string;
-  message: string;
-  nonce: string;
-  signature: string;
-  /** The key that signed, when it is not the account's own. */
-  signer?: string;
-}
-
-export interface OnboardingClient {
+export interface SetupClient {
   session(): Promise<OnboardingSession>;
   addMethod(
     recipientId: string,
     body: { method: typeof WALLET_METHOD; destination: DestinationBody },
   ): Promise<SavedMethod>;
-  createWalletChallenge(recipientId: string, methodId: string): Promise<WalletChallenge>;
-  submitWalletProof(
-    recipientId: string,
-    methodId: string,
-    proof: WalletProof,
-  ): Promise<WalletProofAccepted>;
 }
+
+export type OnboardingClient = SetupClient & WalletProofClient;
 
 /** The API said no, in its own words. */
 export class ApiProblem extends Error {
@@ -80,6 +69,11 @@ export function problemOf(error: unknown): Problem | undefined {
   return parsed.success ? parsed.data : undefined;
 }
 
+/** The reference UJIRA gave a refusal, for the person to quote. Empty when there is none. */
+export function referenceOf(error: unknown): string {
+  return problemOf(error)?.requestId ?? '';
+}
+
 /** The embed token is no longer good. */
 export function isExpiry(error: unknown): boolean {
   return problemOf(error)?.status === 401;
@@ -92,6 +86,14 @@ export interface HttpClientOptions {
   fetch?: typeof fetch;
 }
 
+/** One request to UJIRA, its answer checked against the schema. */
+export type Call = <T>(
+  schema: z.ZodMiniType<T>,
+  method: 'GET' | 'POST',
+  path: string,
+  body?: unknown,
+) => Promise<T>;
+
 function segment(value: string): string {
   return encodeURIComponent(value);
 }
@@ -100,12 +102,7 @@ export function httpClient(options: HttpClientOptions): OnboardingClient {
   const base = options.baseUrl.replace(/\/+$/, '');
   const send = options.fetch ?? ((input, init) => fetch(input, init));
 
-  async function call<T>(
-    schema: z.ZodMiniType<T>,
-    method: 'GET' | 'POST',
-    path: string,
-    body?: unknown,
-  ): Promise<T> {
+  const call: Call = async (schema, method, path, body) => {
     let response: Response;
     try {
       response = await send(`${base}${path}`, {
@@ -119,6 +116,8 @@ export function httpClient(options: HttpClientOptions): OnboardingClient {
         credentials: 'omit',
       });
     } catch (error) {
+      // Also what a page on an origin the project does not allow sees: the
+      // browser keeps the refusal from it, so it reads as no answer at all.
       throw new ApiUnreachable('the request did not reach UJIRA', { cause: error });
     }
     const json: unknown = await response.json().catch(() => undefined);
@@ -138,7 +137,7 @@ export function httpClient(options: HttpClientOptions): OnboardingClient {
     const parsed = schema.safeParse(json);
     if (!parsed.success) throw new ApiUnreachable(`${path} answered outside its contract`);
     return parsed.data;
-  }
+  };
 
   const recipient = (id: string): string => `/v1/embed/recipients/${segment(id)}`;
   const method = (id: string, methodId: string): string =>
@@ -146,27 +145,17 @@ export function httpClient(options: HttpClientOptions): OnboardingClient {
 
   return {
     session: () => call(OnboardingSession, 'GET', '/v1/embed/onboarding'),
-    // Built field by field, so nothing a caller adds to the body is sent.
+    // Built field by field, so nothing a caller adds to the body is sent:
+    // the route refuses any field it does not know. No memo either, since a
+    // wallet payout never carries one.
     addMethod: (id, body) =>
       call(SavedMethod, 'POST', `${recipient(id)}/methods`, {
         method: body.method,
         destination: {
           network: body.destination.network,
           address: body.destination.address,
-          ...(body.destination.memo === undefined
-            ? {}
-            : { memoType: 'id', memo: body.destination.memo }),
         },
       }),
-    createWalletChallenge: (id, methodId) =>
-      call(WalletChallenge, 'POST', `${method(id, methodId)}/wallet-challenges`),
-    submitWalletProof: (id, methodId, proof) =>
-      call(WalletProofAccepted, 'POST', `${method(id, methodId)}/wallet-proofs`, {
-        challengeId: proof.challengeId,
-        message: proof.message,
-        nonce: proof.nonce,
-        signature: proof.signature,
-        ...(proof.signer === undefined ? {} : { signer: proof.signer }),
-      }),
+    ...walletProofRoutes(call, method),
   };
 }

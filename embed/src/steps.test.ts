@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { encodeAccountAddress } from './destination.js';
+import { encodeAccountAddress, encodeMuxedAddress } from './destination.js';
 import {
   connectsItself,
   findProblem,
@@ -20,7 +20,8 @@ import {
   WALLET_CHOICES,
 } from './steps.js';
 
-const WALLET = encodeAccountAddress(new Uint8Array(32).fill(7));
+const KEY = new Uint8Array(32).fill(7);
+const WALLET = encodeAccountAddress(KEY);
 
 describe('the steps', () => {
   it('are choose the wallet, give the address, prove it, then done', () => {
@@ -50,7 +51,7 @@ describe('the steps', () => {
   });
 
   it('start with nothing chosen', () => {
-    expect(initialAnswers()).toEqual({ wallet: '', destination: '', memo: '' });
+    expect(initialAnswers()).toEqual({ wallet: '', destination: '' });
     expect(isWalletChoice('freighter')).toBe(true);
     expect(isWalletChoice('albedo')).toBe(true);
     expect(isWalletChoice('other')).toBe(true);
@@ -67,31 +68,25 @@ describe('the steps', () => {
 
 describe('the check before a step is left', () => {
   it('wants a wallet chosen', () => {
-    expect(findProblem('wallet', initialAnswers())).toEqual({
-      key: 'wallet.missing',
-      field: 'answer',
-    });
+    expect(findProblem('wallet', initialAnswers())).toBe('wallet.missing');
     expect(findProblem('wallet', { ...initialAnswers(), wallet: 'other' })).toBeUndefined();
   });
 
-  it('reads a typed address and memo in full', () => {
-    const typed = { wallet: 'other' as const, destination: WALLET, memo: '' };
+  it('reads a typed address in full', () => {
+    const typed = { wallet: 'other' as const, destination: WALLET };
     expect(findProblem('address', typed)).toBeUndefined();
-    expect(findProblem('address', { ...typed, destination: '' })?.key).toBe(
+    expect(findProblem('address', { ...typed, destination: '' })).toBe(
       'destination.wallet.missing',
     );
-    expect(findProblem('address', { ...typed, memo: 'abc' })).toEqual({
-      key: 'destination.memo.unsupported',
-      field: 'memo',
-    });
-    expect(findProblem('address', typed, [WALLET])?.key).toBe('destination.wallet.unpayable');
+    expect(findProblem('address', { ...typed, destination: encodeMuxedAddress(KEY, 5n) })).toBe(
+      'destination.wallet.notAccount',
+    );
+    expect(findProblem('address', typed, [WALLET])).toBe('destination.wallet.unpayable');
   });
 
   it('has nothing to read with Freighter or Albedo, whose address arrives as the step is left', () => {
-    expect(findProblem('address', { wallet: 'freighter', destination: '', memo: '' })).toBe(
-      undefined,
-    );
-    expect(findProblem('address', { wallet: 'albedo', destination: '', memo: '' })).toBe(undefined);
+    expect(findProblem('address', { wallet: 'freighter', destination: '' })).toBe(undefined);
+    expect(findProblem('address', { wallet: 'albedo', destination: '' })).toBe(undefined);
     expect(findProblem('prove', initialAnswers())).toBeUndefined();
   });
 });

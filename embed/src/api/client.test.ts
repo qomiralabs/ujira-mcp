@@ -3,8 +3,15 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { ApiProblem, ApiUnreachable, httpClient, isExpiry, problemOf } from './client.js';
-import { WalletChallenge } from './contract.js';
+import {
+  ApiProblem,
+  ApiUnreachable,
+  httpClient,
+  isExpiry,
+  problemOf,
+  referenceOf,
+} from './client.js';
+import { WalletChallenge } from './wallet-proof.js';
 
 interface Sent {
   url: string;
@@ -63,19 +70,37 @@ describe('the HTTP client', () => {
     expect(sent[0]?.credentials).toBe('omit');
   });
 
-  it('sends only the fields of a destination, with the memo as an id', async () => {
+  it('sends only the fields the live route takes, and never a memo', async () => {
     const { sent, fetch } = server(201, { id: 'm-1', method: 'stellar_wallet', status: 'active' });
     const client = httpClient({ baseUrl: 'https://ujira.co', token: 't', fetch });
     await client.addMethod('r/1', {
       method: 'stellar_wallet',
       destination: { network: 'stellar:testnet', address: 'GABC', memo: '7', extra: 1 } as never,
-    });
+      extra: true,
+    } as never);
     expect(sent[0]?.url).toBe('https://ujira.co/v1/embed/recipients/r%2F1/methods');
+    expect(sent[0]?.method).toBe('POST');
     expect(sent[0]?.headers.get('content-type')).toBe('application/json');
     expect(sent[0]?.body).toEqual({
       method: 'stellar_wallet',
-      destination: { network: 'stellar:testnet', address: 'GABC', memoType: 'id', memo: '7' },
+      destination: { network: 'stellar:testnet', address: 'GABC' },
     });
+  });
+
+  it('reads the saved wallet as the live route answers it', async () => {
+    const answer = {
+      id: '5a1e0c3b-8d2f-4f6a-9b1c-2e3d4f5a6b7c',
+      method: 'stellar_wallet',
+      status: 'active',
+    };
+    const { fetch } = server(201, answer);
+    const client = httpClient({ baseUrl: 'https://ujira.co', token: 't', fetch });
+    await expect(
+      client.addMethod('r', {
+        method: 'stellar_wallet',
+        destination: { network: 'stellar:testnet', address: 'GABC' },
+      }),
+    ).resolves.toEqual(answer);
   });
 
   it('calls the challenge and proof routes for the saved method', async () => {
@@ -124,6 +149,32 @@ describe('the HTTP client', () => {
       requestId: 'req_1',
     });
     expect(isExpiry(error)).toBe(false);
+    expect(referenceOf(error)).toBe('req_1');
+    expect(referenceOf(new ApiUnreachable('offline'))).toBe('');
+  });
+
+  it('reads the live envelope for a refused address, with its reason and reference', async () => {
+    const { fetch } = server(422, {
+      error: {
+        code: 'DESTINATION_INVALID',
+        message: 'This address cannot be paid',
+        requestId: '0b5e2c1a-7d4f-4e8b-9a61-3c2f8d0e5b17',
+        reason: 'MEMO_UNSUPPORTED',
+      },
+    });
+    const client = httpClient({ baseUrl: 'https://ujira.co', token: 't', fetch });
+    const error = await rejection(
+      client.addMethod('r', {
+        method: 'stellar_wallet',
+        destination: { network: 'stellar:testnet', address: 'GABC' },
+      }),
+    );
+    expect(problemOf(error)).toEqual({
+      status: 422,
+      code: 'DESTINATION_INVALID',
+      reason: 'MEMO_UNSUPPORTED',
+      requestId: '0b5e2c1a-7d4f-4e8b-9a61-3c2f8d0e5b17',
+    });
   });
 
   it('reads a 401 as an expired token', async () => {

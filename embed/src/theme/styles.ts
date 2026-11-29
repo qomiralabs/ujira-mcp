@@ -301,6 +301,26 @@ const widget = css`
     height: 20px;
   }
 
+  .alert-text {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .reference {
+    font-size: 13px;
+    line-height: 1.4;
+  }
+
+  /* The reference a person quotes when they ask for help: a code, so the mono face, on its own line and copied whole. */
+  .reference-id {
+    display: block;
+    font-family: var(--ujira-embed-font-mono);
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+
   .status {
     display: flex;
     align-items: center;

@@ -7,18 +7,18 @@ import {
   encodeAccountAddress,
   encodeContractAddress,
   encodeMuxedAddress,
+  isAccountAddress,
   readWalletDestination,
 } from './destination.js';
 
 const KEY = new Uint8Array(32).fill(7);
 const WALLET = encodeAccountAddress(KEY);
-const ISSUER_KEY = new Uint8Array(32).fill(9);
-const ISSUER = encodeAccountAddress(ISSUER_KEY);
+const ISSUER = encodeAccountAddress(new Uint8Array(32).fill(9));
 const CONTRACT = encodeContractAddress(new Uint8Array(32).fill(3));
 
-function problemOf(address: string, memo = '', neverPayable: readonly string[] = [ISSUER]) {
-  const read = readWalletDestination(address, memo, neverPayable);
-  return read.ok ? undefined : { field: read.field, problem: read.problem };
+function problemOf(address: string, neverPayable: readonly string[] = [ISSUER]) {
+  const read = readWalletDestination(address, neverPayable);
+  return read.ok ? undefined : read.problem;
 }
 
 describe('reading a wallet destination', () => {
@@ -31,22 +31,19 @@ describe('reading a wallet destination', () => {
     expect(CONTRACT).toMatch(/^C[A-Z2-7]{55}$/);
   });
 
-  it('accepts an account, a muxed account and a contract, trimming the spaces a copy brings', () => {
-    expect(readWalletDestination(` ${WALLET}\n`, '', [])).toEqual({
-      ok: true,
-      destination: { address: WALLET, memo: '' },
-    });
-    expect(problemOf(encodeMuxedAddress(KEY, 42n))).toBeUndefined();
-    expect(problemOf(CONTRACT)).toBeUndefined();
+  it('accepts an account address, trimming the spaces a copy brings', () => {
+    expect(readWalletDestination(` ${WALLET}\n`, [])).toEqual({ ok: true, address: WALLET });
+    expect(isAccountAddress(WALLET)).toBe(true);
   });
 
   it('asks for an address when there is none', () => {
-    expect(problemOf('  ')).toEqual({ field: 'address', problem: 'destination.wallet.missing' });
+    expect(problemOf('  ')).toBe('destination.wallet.missing');
   });
 
   it('refuses a typo, which the checksum catches', () => {
     const typo = `${WALLET.slice(0, 10)}${WALLET.charAt(10) === 'A' ? 'B' : 'A'}${WALLET.slice(11)}`;
-    expect(problemOf(typo)).toEqual({ field: 'address', problem: 'destination.wallet.invalid' });
+    expect(problemOf(typo)).toBe('destination.wallet.invalid');
+    expect(isAccountAddress(typo)).toBe(false);
   });
 
   it('refuses other strkeys, lower case and the wrong length', () => {
@@ -58,53 +55,24 @@ describe('reading a wallet destination', () => {
       `G${'A'.repeat(55)}`,
       'not an address',
     ]) {
-      expect(problemOf(text)?.problem, text).toBe('destination.wallet.invalid');
+      expect(problemOf(text), text).toBe('destination.wallet.invalid');
     }
+  });
+
+  it('says a real muxed or contract address is not one a payout can reach', () => {
+    expect(problemOf(encodeMuxedAddress(KEY, 42n))).toBe('destination.wallet.notAccount');
+    expect(problemOf(CONTRACT)).toBe('destination.wallet.notAccount');
+    // A broken one is just wrong.
+    expect(problemOf(`${CONTRACT.slice(0, 55)}A`)).toBe('destination.wallet.invalid');
+    expect(isAccountAddress(CONTRACT)).toBe(false);
   });
 
   it('refuses the all zero key, which nobody can sign for', () => {
-    expect(problemOf(encodeAccountAddress(new Uint8Array(32)))?.problem).toBe(
-      'destination.wallet.invalid',
-    );
+    expect(problemOf(encodeAccountAddress(new Uint8Array(32)))).toBe('destination.wallet.invalid');
   });
 
-  it('takes a numeric memo with an account, up to the largest 64 bit id', () => {
-    expect(readWalletDestination(WALLET, ' 12345 ', [])).toEqual({
-      ok: true,
-      destination: { address: WALLET, memo: '12345' },
-    });
-    expect(problemOf(WALLET, '18446744073709551615')).toBeUndefined();
-    expect(problemOf(WALLET, '0')).toBeUndefined();
-  });
-
-  it('refuses a text memo, which a payout from a mandate cannot carry', () => {
-    for (const memo of ['invoice 12', 'ABC', '007', '-1', '1.5']) {
-      expect(problemOf(WALLET, memo), memo).toEqual({
-        field: 'memo',
-        problem: 'destination.memo.unsupported',
-      });
-    }
-  });
-
-  it('refuses a memo too large for a 64 bit id', () => {
-    expect(problemOf(WALLET, '18446744073709551616')?.problem).toBe('destination.memo.tooLong');
-    expect(problemOf(WALLET, '1'.repeat(21))?.problem).toBe('destination.memo.tooLong');
-  });
-
-  it('refuses a second memo next to a muxed account or a contract', () => {
-    expect(problemOf(encodeMuxedAddress(KEY, 1n), '5')?.problem).toBe('destination.memo.notNeeded');
-    expect(problemOf(CONTRACT, '5')?.problem).toBe('destination.memo.notNeeded');
-  });
-
-  it('refuses an address that can never be paid, under any spelling', () => {
-    expect(problemOf(ISSUER)).toEqual({
-      field: 'address',
-      problem: 'destination.wallet.unpayable',
-    });
-    expect(problemOf(ISSUER, '77')?.problem).toBe('destination.wallet.unpayable');
-    expect(problemOf(encodeMuxedAddress(ISSUER_KEY, 77n))?.problem).toBe(
-      'destination.wallet.unpayable',
-    );
-    expect(problemOf(CONTRACT, '', [CONTRACT])?.problem).toBe('destination.wallet.unpayable');
+  it('refuses an address a payout would burn', () => {
+    expect(problemOf(ISSUER)).toBe('destination.wallet.unpayable');
+    expect(problemOf(ISSUER, [])).toBeUndefined();
   });
 });

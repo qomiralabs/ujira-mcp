@@ -17,8 +17,21 @@ export function alertIcon(): SVGTemplateResult {
     <path d="M12 16.25h0.01" />`;
 }
 
-/** The problem with the last answer, or nothing when there is none. */
-export function alertBlock(message: string): TemplateResult | typeof nothing {
+/** UJIRA's reference for a refusal, and the words that say what to do with it. */
+export interface Reference {
+  label: string;
+  id: string;
+}
+
+/**
+ * The problem with the last answer, or nothing when there is none. The
+ * reference, when UJIRA gave one, is what the person quotes if they ask for
+ * help; it sits inside the alert so a screen reader reads both at once.
+ */
+export function alertBlock(
+  message: string,
+  reference?: Reference,
+): TemplateResult | typeof nothing {
   if (message === '') return nothing;
   return html`<div class="alert" id=${ALERT_ID} role="alert">
     <svg
@@ -32,7 +45,16 @@ export function alertBlock(message: string): TemplateResult | typeof nothing {
     >
       ${alertIcon()}
     </svg>
-    <span>${message}</span>
+    <span class="alert-text">
+      <span>${message}</span>
+      ${
+        reference === undefined
+          ? nothing
+          : html`<span class="reference"
+              >${reference.label} <span class="reference-id">${reference.id}</span></span
+            >`
+      }
+    </span>
   </div>`;
 }
 

@@ -136,6 +136,10 @@ export function consoleSettings(
   mkdirSync(embedDir, { recursive: true });
   writeFileSync(join(embedDir, 'ujira-embed.js'), 'customElements.define("ujira-onboarding")');
   writeFileSync(join(embedDir, '.hidden.js'), 'outside the console');
+  writeFileSync(
+    join(embedDir, 'example.html'),
+    '<style>p{}</style><script type="module" src="https://ujira.co/embed/v1/ujira-embed.js"></script><ujira-onboarding></ujira-onboarding><script>go()</script>',
+  );
   const settings: ConsoleSettings = {
     dataDir,
     consoleDir,

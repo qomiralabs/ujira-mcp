@@ -210,6 +210,10 @@ export async function startConsole(
     /** false runs without a test wallet store, as a server without a treasury does. */
     wallets?: boolean;
     warnings?: ConsoleOptions['warnings'];
+    /** Who the console recognises as a mandate's owner once sign in is on. */
+    owners?: ConsoleOptions['owners'];
+    /** The contract the console treats as the public demo mandate. */
+    publicDemo?: string;
   } = {},
 ): Promise<World> {
   const world = setup();
@@ -268,6 +272,8 @@ export async function startConsole(
     chain,
     ...(extension === undefined ? {} : { extension }),
     ...(options.warnings === undefined ? {} : { warnings: options.warnings }),
+    ...(options.owners === undefined ? {} : { owners: options.owners }),
+    ...(options.publicDemo === undefined ? {} : { publicDemo: options.publicDemo }),
     now,
     log,
   });

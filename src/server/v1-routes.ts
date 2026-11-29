@@ -125,6 +125,8 @@ export interface V1Routes {
   readonly refusalOrigin: (c: V1Context) => Promise<string | undefined>;
   /** For createV1App, which puts it in front of every /v1 request. */
   readonly rateLimit: V1RateLimit;
+  /** The one sign in service, so the console checks sessions exactly as /v1 does. */
+  readonly signIn: SignIn;
 }
 
 export function v1Routes(o: V1RoutesOptions): V1Routes {
@@ -291,5 +293,6 @@ export function v1Routes(o: V1RoutesOptions): V1Routes {
     crossOrigin: EMBED_WIDGET_PATHS,
     refusalOrigin: embedRefusalOrigin(embedTokens, log),
     rateLimit: { limiter, tokens },
+    signIn,
   };
 }

@@ -4,8 +4,9 @@
 // The MCP server over Streamable HTTP, for a public URL anyone can add as a
 // connector. Stateless: every POST gets a fresh server and transport, so no
 // session lives in memory and a restart loses nothing but the rate limit
-// counts. There is no auth, so each binding's guard carries the safety: the
-// demo's for /mcp, the console's for /m/<id>/mcp.
+// counts. Each binding's guard carries the safety: the demo's for /mcp, the
+// console's for /m/<id>/mcp, which with sign in on pays only for the
+// mandate owner's session.
 //
 // Every answer this file writes itself is a fixed message. Nothing a caller
 // sends, and nothing from an internal error, is echoed back or logged.
@@ -37,8 +38,15 @@ export interface McpBinding {
  * handler owns everything it answers.
  */
 export interface ExtraRoutes {
-  /** The binding for /m/<id>/mcp, or undefined when that mandate is not served here. */
-  mandateMcp(id: string, client: string): McpBinding | undefined;
+  /**
+   * The binding for /m/<id>/mcp, or undefined when that mandate is not served
+   * here. It sees the request, so what it serves can depend on who is asking.
+   */
+  mandateMcp(
+    id: string,
+    client: string,
+    req: IncomingMessage,
+  ): McpBinding | undefined | Promise<McpBinding | undefined>;
   /** Answers the request and returns true, or returns false to let the server say 404. */
   handle(req: IncomingMessage, res: ServerResponse, path: string, client: string): Promise<boolean>;
 }
@@ -140,7 +148,7 @@ export function createHttpServer(options: HttpServerOptions): Server {
     req: IncomingMessage,
     res: ServerResponse,
     path: string,
-    bind: (client: string) => McpBinding | undefined,
+    bind: (client: string) => McpBinding | undefined | Promise<McpBinding | undefined>,
   ): Promise<void> {
     // Browsers send Origin; server to server clients do not, and are let in.
     const origin = req.headers.origin;
@@ -157,7 +165,7 @@ export function createHttpServer(options: HttpServerOptions): Server {
       return;
     }
     const client = rateKey(clientAddress(req.headers, req.socket.remoteAddress, settings.clientIp));
-    const binding = bind(client);
+    const binding = await bind(client);
     if (binding === undefined) {
       rpcError(res, 404, -32000, 'This server does not serve that mandate');
       return;
@@ -230,7 +238,7 @@ export function createHttpServer(options: HttpServerOptions): Server {
     if (extra !== undefined) {
       const id = MANDATE_MCP.exec(path)?.[1];
       if (id !== undefined) {
-        await mcp(req, res, path, (client) => extra.mandateMcp(id, client));
+        await mcp(req, res, path, (client) => extra.mandateMcp(id, client, req));
         return;
       }
       if (await extra.handle(req, res, path, clientOf(req))) return;

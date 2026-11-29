@@ -7,6 +7,7 @@
 // tenant cannot read or write another's console rows, and the web role serves
 // the console from Postgres when UJIRA_STORE=postgres.
 
+import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,6 +15,8 @@ import { join } from 'node:path';
 import { StrKey } from '@stellar/stellar-sdk';
 import { afterAll, afterEach, describe, expect, inject, it } from 'vitest';
 
+import { postgresSignInStore } from '../src/auth/postgres-store.js';
+import { newSessionToken, sessionTokenHash } from '../src/auth/session-token.js';
 import { loadSettings } from '../src/config.js';
 import { PostgresRegistry } from '../src/console/postgres-registry.js';
 import {
@@ -382,6 +385,90 @@ describe('the web role with UJIRA_STORE=postgres', () => {
       expect(await answer.json()).toEqual({
         mandates: [{ id: m.id, createdAt: m.createdAt, createTx: m.createTx }],
       });
+    } finally {
+      await web.stop();
+    }
+  });
+
+  it('with sign in on, lists and pays only for sessions that may act for the mandate', async () => {
+    const on = await freshDatabase();
+    if (database === undefined) throw new Error('no database');
+    const owner = account();
+    const m = { id: contract(), principal: owner, createdAt: at(1), createTx: hash() };
+    const agent = keypair('postgres-store-agent');
+    const tenants = tenantsOn(on);
+    await (
+      await PostgresRegistry.open({ db: on, tenants, agent: agent.publicKey() })
+    ).addMandate(m);
+    // A teammate the owner let in to read, and a wallet nobody let in.
+    const teammate = account();
+    const stranger = account();
+    const tenant = await tenants.tenant({ kind: 'wallet', wallet: owner });
+    await on
+      .tenant(tenant)
+      .transaction((tx) => members.add(tx, { walletAddress: teammate, role: 'viewer' }));
+    const signIns = postgresSignInStore(on);
+    async function sessionFor(wallet: string): Promise<string> {
+      const token = newSessionToken();
+      const tokenSha256 = sessionTokenHash(token);
+      if (tokenSha256 === undefined) throw new Error('a new token did not hash');
+      await signIns.createSession({
+        tokenSha256,
+        walletAddress: wallet,
+        idleSeconds: 3_600,
+        absoluteSeconds: 86_400,
+      });
+      return token;
+    }
+
+    const d = mkdtempSync(join(tmpdir(), 'ujira-pg-web-'));
+    dirs.push(d);
+    const port = await freePort();
+    const web = await startWeb(
+      {
+        UJIRA_MANDATE_ID: MANDATE,
+        UJIRA_AGENT_SECRET: agent.secret(),
+        UJIRA_DATA_DIR: d,
+        UJIRA_CONSOLE_DIR: join(d, 'console'),
+        UJIRA_SITE_DIR: join(d, 'site'),
+        UJIRA_HTTP_HOST: '127.0.0.1',
+        UJIRA_KEEPALIVE: 'off',
+        PORT: String(port),
+        UJIRA_STORE: 'postgres',
+        UJIRA_SIGN_IN: 'on',
+        UJIRA_PUBLIC_ORIGIN: 'http://127.0.0.1',
+        UJIRA_KEY_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+        UJIRA_DB_APP_URL: roleUrl(roleUrls, 'ujira_app', database.name),
+        UJIRA_DB_WORKER_URL: roleUrl(roleUrls, 'ujira_worker', database.name),
+        UJIRA_DB_READER_URL: roleUrl(roleUrls, 'ujira_reader', database.name),
+        UJIRA_DB_MIGRATOR_URL: database.url,
+        UJIRA_DB_TLS: 'off',
+      },
+      () => undefined,
+      1_000,
+    );
+    const base = `http://127.0.0.1:${String(port)}`;
+    const cookieOf = (token: string) => ({ cookie: `ujira_session=${token}` });
+    const list = async (headers: Record<string, string> = {}) => {
+      const answer = await fetch(`${base}/api/mandates?principal=${owner}`, { headers });
+      return ((await answer.json()) as { mandates: { id: string }[] }).mandates.map((x) => x.id);
+    };
+    const pay = (headers: Record<string, string> = {}) =>
+      fetch(`${base}/api/mandates/${m.id}/agent/request`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify({ recipient: owner, amount: '1', rail: 'usdc', taskId: 't-1' }),
+      });
+    try {
+      expect(await list()).toEqual([]);
+      expect(await list(cookieOf(await sessionFor(stranger)))).toEqual([]);
+      expect(await list(cookieOf(await sessionFor(owner)))).toEqual([m.id]);
+      // Found through the principal the store filed the mandate under.
+      const viewer = cookieOf(await sessionFor(teammate));
+      expect(await list(viewer)).toEqual([m.id]);
+      expect((await pay()).status).toBe(403);
+      // A viewer may read and never pay.
+      expect((await pay(viewer)).status).toBe(403);
     } finally {
       await web.stop();
     }

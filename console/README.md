@@ -61,8 +61,9 @@ person to sign in; a 429 says how long to wait, from `Retry-After`.
 Screens move from `/api` to `/v1` one at a time, behind a build flag. `VITE_V1_SCREENS` names the
 ones that have moved, as a comma list (`payouts,receipts`) or `all`; a screen calls
 `useV1('payouts')` and gets the client only when the flag names it and someone is signed in,
-otherwise `null`, which means stay on `/api`. With the flag unset every screen reads `/api`, as
-ujira.co does today.
+otherwise `null`, which means stay on `/api`. With the flag unset every screen reads `/api`. The
+server image builds with `all`, since with sign in on `/api` shows a console mandate's recipients
+in full, and takes its payout requests, only from a client that sends the owner's session itself.
 
 ```sh
 VITE_V1_SCREENS=payouts,receipts npx vite build

@@ -7,7 +7,7 @@
 import type { Settings } from '../config.js';
 import { PostgresRegistry } from '../console/postgres-registry.js';
 import type { RegistryStore } from '../console/registry.js';
-import type { AccountParser, Database } from '../db/index.js';
+import type { AccountParser, Database, ProjectContext } from '../db/index.js';
 import type { ReceiptStore } from '../receipts/log.js';
 import { PostgresReceiptStore } from '../receipts/postgres-store.js';
 import { ConsoleTenants } from '../tenancy/console-tenants.js';
@@ -45,6 +45,11 @@ export interface ConsoleStores {
   receipts(adapter: AccountParser & { readonly network: string }): ReceiptStore;
   /** Reads the registry; called once the receipt log exists, so the two share one tenant cache. */
   registry(): Promise<RegistryStore>;
+  /**
+   * The tenant a console mandate is filed under, so its principal's members
+   * can be told from strangers; undefined for any other contract.
+   */
+  mandateTenant(contract: string): Promise<ProjectContext | undefined>;
 }
 
 export function postgresStores(o: {
@@ -71,6 +76,13 @@ export function postgresStores(o: {
         throw new Error('the receipt log is built before the registry, on the engine adapter');
       }
       return PostgresRegistry.open({ db: o.db, tenants, agent: o.settings.agent.publicKey });
+    },
+    async mandateTenant(contract) {
+      if (tenants === undefined) return undefined;
+      const ref = await tenants.ofMandate(contract);
+      return ref === undefined
+        ? undefined
+        : { principalId: ref.principalId, projectId: ref.projectId };
     },
   };
 }

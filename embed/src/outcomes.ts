@@ -13,7 +13,11 @@
 
 import { isExpiry, problemOf, referenceOf } from './api/client.js';
 import { MEMO_UNSUPPORTED } from './api/contract.js';
-import { isReceivabilityReason, type ReceivabilityReason } from './api/wallet-proof.js';
+import {
+  isReceivabilityReason,
+  SIGNER_MISMATCH,
+  type ReceivabilityReason,
+} from './api/wallet-proof.js';
 import type { MessageKey } from './i18n/catalogue.js';
 
 /** The embed token is no longer good, so nothing more can be saved. */
@@ -62,10 +66,9 @@ export function afterChallengeFailed(error: unknown): Expired | Shown {
 
 const NOT_RECEIVABLE: Readonly<Record<ReceivabilityReason, MessageKey>> = {
   ACCOUNT_NOT_FOUND: 'receive.accountNotFound',
-  DESTINATION_IS_ISSUER: 'destination.wallet.unpayable',
   NO_TRUSTLINE: 'receive.noTrustline',
-  TRUSTLINE_NOT_AUTHORIZED: 'receive.notAuthorized',
-  TRUSTLINE_LIMIT: 'receive.limit',
+  // The wallet started asking for a memo after it was saved; a payout sends none.
+  MEMO_UNSUPPORTED: 'destination.needsMemo',
 };
 
 export function receivabilityMessage(reason: ReceivabilityReason): MessageKey {
@@ -84,10 +87,11 @@ export function afterProofFailed(error: unknown): Expired | Shown {
         error,
       );
     }
-    case 'WALLET_SIGNER_NOT_AUTHORIZED':
-      return shown('receive.signerNotAuthorized', error);
     case 'WALLET_PROOF_INVALID':
-      return shown('prove.invalid', error);
+      return shown(
+        problem.reason === SIGNER_MISMATCH ? 'receive.signerNotAuthorized' : 'prove.invalid',
+        error,
+      );
     case 'WALLET_PROOF_EXPIRED':
       return shown('prove.expired', error);
     case 'FORBIDDEN':

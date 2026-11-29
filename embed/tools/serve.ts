@@ -9,9 +9,9 @@
 // browser runs the real HTTP client with no UJIRA server behind it.
 //
 // The token names the scenario: ujes_test_wallet, ujes_test_no-trustline,
-// ujes_test_closed, and ujes_test_unproven, where the proof routes answer
-// 404 as the live server does until they ship. Anything else is refused as
-// the live server refuses a lapsed token.
+// ujes_test_closed, and ujes_test_limited, where a new message to sign is
+// refused for now, as past the live server's rate limit. Anything else is
+// refused as the live server refuses a lapsed token.
 //
 // /embed/v1/example.html is the copyable example from public/, with its
 // widget address pointed here instead of ujira.co.
@@ -39,7 +39,7 @@ const SCENARIOS: Readonly<Record<string, Partial<Fake.FakeScenario>>> = {
   wallet: {},
   'no-trustline': { receivability: 'NO_TRUSTLINE' },
   closed: { methods: [] },
-  unproven: { proofRoutes: false },
+  limited: { challengeLimited: true },
 };
 
 export const EXAMPLE_PATH = '/embed/v1/example.html';

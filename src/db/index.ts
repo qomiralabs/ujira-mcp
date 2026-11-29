@@ -273,6 +273,15 @@ export {
   type ResolvedEmbedSession,
 } from './repositories/embed-sessions.js';
 export {
+  WALLET_CHALLENGE_MAX_MESSAGE,
+  WALLET_CHALLENGE_MAX_SECONDS,
+  walletChallengeRetention,
+  walletChallenges,
+  type NewWalletChallenge,
+  type SpentWalletChallenge,
+  type WalletChallenge,
+} from './repositories/wallet-challenges.js';
+export {
   SECURITY_EVENT_KINDS,
   securityEvents,
   type NewSecurityEvent,

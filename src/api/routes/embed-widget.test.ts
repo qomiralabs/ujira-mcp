@@ -2,7 +2,8 @@
 // Copyright 2026 Qomira Labs
 
 // The widget's routes with the real embed token check over a store held in
-// memory and an onboarding service stub: only an embed token gets in, only
+// memory and onboarding and wallet proof service stubs: only an embed token
+// gets in, only
 // from a page its project allows, only for its own recipient, and a page on
 // another origin can read the answer exactly when its token allows it. An
 // embed token is refused on every route that is not the widget's.
@@ -21,6 +22,11 @@ import {
   type EmbedOnboardingService,
   type WalletDestinationInput,
 } from '../../identity/embed.js';
+import {
+  WalletProofError,
+  type WalletProofInput,
+  type WalletProofService,
+} from '../../identity/wallet-proof.js';
 import { createV1App } from '../app.js';
 import { createAuthenticate } from '../authenticate.js';
 import { errorEnvelopeSchema } from '../errors.js';
@@ -36,13 +42,24 @@ const APP = 'https://ujira.co';
 const SHOP = 'https://shop.example.com';
 const ISSUER = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
 const WALLET = 'GBT7ITQKEX3Z2YWIYLPRQ5W3JLA2TJ3JTABB765ZYNG7VLX5YYUPI3DT';
+const CHALLENGE = '0b4e3c52-7f1a-4d2e-9c11-2a6f8d0e5b71';
 
 interface Added {
   readonly recipientId: string;
   readonly destination: WalletDestinationInput;
 }
 
-function harness(over: Partial<EmbedOnboardingService> = {}) {
+interface Proved {
+  readonly recipientId: string;
+  readonly methodId: string;
+  readonly proof: WalletProofInput;
+  readonly correlationId: string;
+}
+
+function harness(
+  over: Partial<EmbedOnboardingService> = {},
+  proofsOver: Partial<WalletProofService> = {},
+) {
   const issued = issueEmbedToken('test');
   const lookup: EmbedTokenLookup = {
     sessionId: randomUUID(),
@@ -82,6 +99,25 @@ function harness(over: Partial<EmbedOnboardingService> = {}) {
     },
     ...over,
   };
+  const proved: Proved[] = [];
+  const proofs: WalletProofService = {
+    challenge: (caller, recipientId) => {
+      if (recipientId !== caller.recipientId) {
+        return Promise.reject(new EmbedError('RECIPIENT_NOT_FOUND', 'x'));
+      }
+      return Promise.resolve({
+        challengeId: CHALLENGE,
+        message: 'ujira.co wants you to prove this wallet',
+        nonce: 'n'.repeat(32),
+        expiresAt: new Date('2026-11-29T10:10:00.000Z'),
+      });
+    },
+    prove: (_caller, recipientId, methodId, proof, correlationId) => {
+      proved.push({ recipientId, methodId, proof, correlationId });
+      return Promise.resolve({ verificationId: proof.challengeId });
+    },
+    ...proofsOver,
+  };
   const embed = embedAuthenticate(
     createEmbedAuthenticator({
       store: {
@@ -104,7 +140,7 @@ function harness(over: Partial<EmbedOnboardingService> = {}) {
   });
   const { app } = createV1App({
     routes: [
-      ...embedWidgetRoutes({ service, authenticate: embed }),
+      ...embedWidgetRoutes({ service, proofs, authenticate: embed }),
       ...embedSessionRoutes({
         service: {
           create: () => Promise.reject(new Error('not reached')),
@@ -139,7 +175,7 @@ function harness(over: Partial<EmbedOnboardingService> = {}) {
       body: text === '' ? undefined : (JSON.parse(text) as unknown),
     };
   };
-  return { token: issued.token, lookup, live, added, send };
+  return { token: issued.token, lookup, live, added, proved, send };
 }
 
 function codeOf(body: unknown): string {
@@ -312,10 +348,158 @@ describe('POST /v1/embed/recipients/{id}/methods', () => {
   });
 });
 
+const proofBody = {
+  challengeId: CHALLENGE,
+  message: 'ujira.co wants you to prove this wallet',
+  nonce: 'n'.repeat(32),
+  signature: 'c2ln'.repeat(22),
+};
+
+const challengePath = (recipientId: string, methodId: string = randomUUID()) =>
+  `/v1/embed/recipients/${recipientId}/methods/${methodId}/wallet-challenges`;
+const proofPath = (recipientId: string, methodId: string = randomUUID()) =>
+  `/v1/embed/recipients/${recipientId}/methods/${methodId}/wallet-proofs`;
+
+describe('POST /v1/embed/recipients/{id}/methods/{methodId}/wallet-challenges', () => {
+  it('issues a message for its own recipient, readable by the page', async () => {
+    const { token, lookup, send } = harness();
+    const answer = await send('POST', challengePath(lookup.recipientId), {
+      authorization: `Bearer ${token}`,
+      origin: SHOP,
+    });
+    expect(answer.status).toBe(201);
+    expect(answer.body).toEqual({
+      challengeId: CHALLENGE,
+      message: 'ujira.co wants you to prove this wallet',
+      nonce: 'n'.repeat(32),
+      expiresAt: '2026-11-29T10:10:00.000Z',
+    });
+    expect(answer.headers.get('access-control-allow-origin')).toBe(SHOP);
+  });
+
+  it('refuses another recipient, a page not allowed, and anything but an embed token', async () => {
+    const { token, lookup, send } = harness();
+    const other = await send('POST', challengePath(randomUUID()), {
+      authorization: `Bearer ${token}`,
+      origin: SHOP,
+    });
+    expect([other.status, codeOf(other.body)]).toEqual([404, 'NOT_FOUND']);
+    const evil = await send('POST', challengePath(lookup.recipientId), {
+      authorization: `Bearer ${token}`,
+      origin: 'https://evil.example.com',
+    });
+    expect([evil.status, codeOf(evil.body)]).toEqual([403, 'ORIGIN_NOT_ALLOWED']);
+    const key = await send('POST', challengePath(lookup.recipientId), {
+      authorization: `Bearer ${issueToken('test').token}`,
+      origin: SHOP,
+    });
+    expect([key.status, codeOf(key.body)]).toEqual([401, 'TOKEN_INVALID']);
+    const bad = await send('POST', challengePath(lookup.recipientId, 'x'), {
+      authorization: `Bearer ${token}`,
+      origin: SHOP,
+    });
+    expect(bad.status).toBe(400);
+  });
+
+  it('answers an unknown method, a recipient on hold and the rate limit with their codes', async () => {
+    for (const [code, status, wire] of [
+      ['METHOD_NOT_FOUND', 404, 'NOT_FOUND'],
+      ['RECIPIENT_SUSPENDED', 403, 'FORBIDDEN'],
+      ['RATE_LIMITED', 429, 'RATE_LIMITED'],
+    ] as const) {
+      const h = harness({}, { challenge: () => Promise.reject(new EmbedError(code, 'x')) });
+      const answer = await h.send('POST', challengePath(h.lookup.recipientId), {
+        authorization: `Bearer ${h.token}`,
+        origin: SHOP,
+      });
+      expect([answer.status, codeOf(answer.body)]).toEqual([status, wire]);
+      if (code === 'RATE_LIMITED') expect(answer.headers.get('retry-after')).toBe('1');
+    }
+  });
+});
+
+describe('POST /v1/embed/recipients/{id}/methods/{methodId}/wallet-proofs', () => {
+  it('hands the proof to the service with the request id, and says the wallet is verified', async () => {
+    const { token, lookup, proved, send } = harness();
+    const methodId = randomUUID();
+    const answer = await send(
+      'POST',
+      proofPath(lookup.recipientId, methodId),
+      { authorization: `Bearer ${token}`, origin: SHOP },
+      { ...proofBody, signer: WALLET },
+    );
+    expect(answer.status).toBe(201);
+    expect(answer.body).toEqual({ verificationId: CHALLENGE, level: 'wallet_signature' });
+    expect(proved).toHaveLength(1);
+    expect(proved[0]).toMatchObject({
+      recipientId: lookup.recipientId,
+      methodId,
+      proof: { ...proofBody, signer: WALLET },
+    });
+    expect(proved[0]?.correlationId).toMatch(/.+/);
+  });
+
+  it('refuses a body outside the contract before the service sees it', async () => {
+    const { token, lookup, proved, send } = harness();
+    const path = proofPath(lookup.recipientId);
+    const headers = { authorization: `Bearer ${token}`, origin: SHOP };
+    for (const body of [
+      {},
+      { ...proofBody, challengeId: 'x' },
+      { ...proofBody, signature: '' },
+      { ...proofBody, signature: 's'.repeat(257) },
+      { ...proofBody, message: 'm'.repeat(1025) },
+      { ...proofBody, extra: true },
+    ]) {
+      expect((await send('POST', path, headers, body)).status).toBe(400);
+    }
+    expect(proved).toEqual([]);
+  });
+
+  it('answers a refusal with its code and reason, and the page can read both', async () => {
+    for (const [code, reason] of [
+      ['WALLET_PROOF_INVALID', 'SIGNATURE_INVALID'],
+      ['WALLET_PROOF_EXPIRED', 'CHALLENGE_USED'],
+      ['DESTINATION_NOT_RECEIVABLE', 'NO_TRUSTLINE'],
+    ] as const) {
+      const h = harness({}, { prove: () => Promise.reject(new WalletProofError(code, reason)) });
+      const answer = await h.send(
+        'POST',
+        proofPath(h.lookup.recipientId),
+        { authorization: `Bearer ${h.token}`, origin: SHOP },
+        proofBody,
+      );
+      expect(answer.status).toBe(422);
+      expect(errorEnvelopeSchema.parse(answer.body).error).toMatchObject({ code, reason });
+      expect(answer.headers.get('access-control-allow-origin')).toBe(SHOP);
+    }
+  });
+
+  it('answers a chain outage as unavailable', async () => {
+    const h = harness(
+      {},
+      { prove: () => Promise.reject(new EmbedError('CHAIN_UNAVAILABLE', 'x')) },
+    );
+    const answer = await h.send(
+      'POST',
+      proofPath(h.lookup.recipientId),
+      { authorization: `Bearer ${h.token}`, origin: SHOP },
+      proofBody,
+    );
+    expect([answer.status, codeOf(answer.body)]).toEqual([503, 'CHAIN_UNAVAILABLE']);
+  });
+});
+
 describe('cross origin', () => {
   it('answers the preflight of the widget routes, and of no other route', async () => {
     const { send } = harness();
-    for (const path of ['/v1/embed/onboarding', `/v1/embed/recipients/${randomUUID()}/methods`]) {
+    const method = `/v1/embed/recipients/${randomUUID()}/methods/${randomUUID()}`;
+    for (const path of [
+      '/v1/embed/onboarding',
+      `/v1/embed/recipients/${randomUUID()}/methods`,
+      `${method}/wallet-challenges`,
+      `${method}/wallet-proofs`,
+    ]) {
       const answer = await send('OPTIONS', path, {
         origin: SHOP,
         'access-control-request-method': 'POST',

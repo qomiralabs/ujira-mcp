@@ -8,8 +8,8 @@
 // recipient's wallet, and nothing else.
 //
 // A wallet saved here is unproven. Proving it belongs to the recipient, and
-// marking it verified, is the wallet proof's job, which runs on the same
-// token after this.
+// marking it verified, is the wallet proof's job (wallet-proof.ts), which runs
+// on the same token after this.
 
 import { callOptions, ChainError, type ChainAdapter } from '../chain/adapter.js';
 import {
@@ -33,7 +33,9 @@ export type EmbedErrorCode =
   | 'RECIPIENT_NOT_FOUND'
   | 'RECIPIENT_SUSPENDED'
   | 'SESSION_NOT_FOUND'
+  | 'METHOD_NOT_FOUND'
   | 'DESTINATION_INVALID'
+  | 'RATE_LIMITED'
   | 'CHAIN_UNAVAILABLE';
 
 /** Narrows DESTINATION_INVALID for the widget, which tells the person what to fix. */

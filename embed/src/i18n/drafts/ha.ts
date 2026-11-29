@@ -154,11 +154,7 @@ export const ha: Draft = {
   'receive.accountNotFound': null,
   // Your wallet is not ready for this payout yet. In your wallet app, add the currency you are paid in, then try again.
   'receive.noTrustline': null,
-  // Your wallet provider has not turned on this currency for you yet. Ask them, then try again.
-  'receive.notAuthorized': null,
-  // Your wallet has a limit on this currency that is too low. Raise it in your wallet app.
-  'receive.limit': null,
-  // This key cannot sign for this wallet any more. Sign with a key that is a current signer of the wallet.
+  // This key cannot sign for this wallet. Sign the message with the key of the address you entered.
   'receive.signerNotAuthorized': null,
   // You are set up.
   'done.heading': null,

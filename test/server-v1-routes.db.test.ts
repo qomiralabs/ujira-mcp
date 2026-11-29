@@ -17,8 +17,10 @@ import { StellarAgentAccounts } from '../src/chain/stellar/agent-accounts.js';
 import { TESTNET_USDC_ISSUER } from '../src/chain/stellar/testnet.js';
 import {
   agentKeys,
+  audit,
   entryPoints,
   mandates,
+  payoutMethods,
   type Database,
   type ProjectContext,
 } from '../src/db/index.js';
@@ -414,6 +416,160 @@ describe('recipients as the web role serves them', () => {
       key: bobKey,
     });
     expect(bobsList.json?.['items']).toEqual([]);
+  });
+
+  it("proves the widget's wallet once, waits on a trustline, and keeps it to the token's recipient", async () => {
+    const alice = await owner();
+    const key = await keyFor(alice, ['recipients:read', 'recipients:write']);
+    const made = await request('POST', '/v1/recipients', {
+      key,
+      body: { mandateId: alice.mandateId, label: `Prover ${randomUUID().slice(0, 6)}` },
+    });
+    const recipientId = (made.json?.['recipient'] as { id: string }).id;
+    const session = await request('POST', '/v1/embed/sessions', { key, body: { recipientId } });
+    const token = String(session.json?.['token']);
+    const kp = wallet();
+    const address = kp.publicKey();
+    const canReceive = (yes: boolean) => {
+      network.facts.set(address, {
+        exists: true,
+        trustlines: yes ? [RECIPIENT_DESTINATION_ASSET] : [],
+        memoRequired: false,
+      });
+    };
+    canReceive(true);
+    const saved = await request('POST', `/v1/embed/recipients/${recipientId}/methods`, {
+      key: token,
+      origin: ORIGIN,
+      body: { method: 'stellar_wallet', destination: { network: TESTNET, address } },
+    });
+    expect(saved.status).toBe(201);
+    const methodId = String(saved.json?.['id']);
+    const base = `/v1/embed/recipients/${recipientId}/methods/${methodId}`;
+    const verifiedAt = async () =>
+      (await db.tenant(alice).transaction((tx) => payoutMethods.get(tx, methodId)))?.verifiedAt;
+    const challenge = async () => {
+      const issued = await request('POST', `${base}/wallet-challenges`, {
+        key: token,
+        origin: ORIGIN,
+      });
+      expect(issued.status).toBe(201);
+      return issued.json as { challengeId: string; message: string; nonce: string };
+    };
+    const sign = (message: string, signer = kp) =>
+      Buffer.from(signer.signMessage(message)).toString('base64');
+    // What the widget sends back: the challenge's own fields and the
+    // signature, nothing else, as the body is strict.
+    const proofOf = (
+      issued: { challengeId: string; message: string; nonce: string },
+      signature: string,
+    ) => ({
+      challengeId: issued.challengeId,
+      message: issued.message,
+      nonce: issued.nonce,
+      signature,
+    });
+
+    // Signed by another wallet: refused with a reason, and the challenge is spent.
+    const wrong = await challenge();
+    const forged = proofOf(wrong, sign(wrong.message, wallet()));
+    const refused = await request('POST', `${base}/wallet-proofs`, {
+      key: token,
+      origin: ORIGIN,
+      body: forged,
+    });
+    expect([refused.status, codeOf(refused)]).toEqual([422, 'WALLET_PROOF_INVALID']);
+    expect((refused.json?.['error'] as { reason?: string }).reason).toBe('SIGNATURE_INVALID');
+    const spent = await request('POST', `${base}/wallet-proofs`, {
+      key: token,
+      origin: ORIGIN,
+      body: proofOf(wrong, sign(wrong.message)),
+    });
+    expect(codeOf(spent)).toBe('WALLET_PROOF_EXPIRED');
+
+    // A good signature for a wallet without the trustline waits, unverified.
+    canReceive(false);
+    const issued = await challenge();
+    const proof = proofOf(issued, sign(issued.message));
+    const waiting = await request('POST', `${base}/wallet-proofs`, {
+      key: token,
+      origin: ORIGIN,
+      body: proof,
+    });
+    expect([waiting.status, codeOf(waiting)]).toEqual([422, 'DESTINATION_NOT_RECEIVABLE']);
+    expect((waiting.json?.['error'] as { reason?: string }).reason).toBe('NO_TRUSTLINE');
+    expect(await verifiedAt()).toBeNull();
+
+    // Once the trustline is there, the very same proof verifies, once.
+    canReceive(true);
+    const accepted = await request('POST', `${base}/wallet-proofs`, {
+      key: token,
+      origin: ORIGIN,
+      body: proof,
+    });
+    expect(accepted.status).toBe(201);
+    expect(accepted.json).toEqual({
+      verificationId: issued.challengeId,
+      level: 'wallet_signature',
+    });
+    const first = await verifiedAt();
+    expect(first).toBeInstanceOf(Date);
+    const replay = await request('POST', `${base}/wallet-proofs`, {
+      key: token,
+      origin: ORIGIN,
+      body: proof,
+    });
+    expect(replay.json).toEqual(accepted.json);
+    expect(await verifiedAt()).toEqual(first);
+    const entries = await db.tenant(alice).transaction((tx) => audit.list(tx, { limit: 100 }));
+    expect(
+      entries.items.filter(
+        (e) =>
+          e.action === 'identity.verification_completed' &&
+          (e.metadata as { target_id?: string }).target_id === methodId,
+      ),
+    ).toHaveLength(1);
+    // This owner's mandate is one the chain never sees, so its allowlist
+    // request cannot be prepared. That is best effort: it is logged, by code
+    // alone, and the proof stands.
+    expect(lines.filter((line) => line.includes('wallet_allowlist'))).toEqual([
+      expect.stringMatching(
+        /^event=wallet_allowlist_prepare_failed correlationId=\S+ error=ChainError code=INVALID_ADDRESS$/,
+      ),
+    ]);
+    for (const line of lines) {
+      expect(line).not.toContain(proof.signature);
+      expect(line).not.toContain(proof.nonce);
+      expect(line).not.toContain(address);
+    }
+
+    // Another principal's token reaches none of it.
+    const bob = await owner(testContract());
+    const bobKey = await keyFor(bob, ['recipients:read', 'recipients:write']);
+    const bobs = await request('POST', '/v1/recipients', {
+      key: bobKey,
+      body: { mandateId: bob.mandateId, label: `Bob's ${randomUUID().slice(0, 6)}` },
+    });
+    const bobRecipient = (bobs.json?.['recipient'] as { id: string }).id;
+    const bobSession = await request('POST', '/v1/embed/sessions', {
+      key: bobKey,
+      body: { recipientId: bobRecipient },
+    });
+    const bobToken = String(bobSession.json?.['token']);
+    const across = await request('POST', `${base}/wallet-challenges`, {
+      key: bobToken,
+      origin: ORIGIN,
+    });
+    expect([across.status, codeOf(across)]).toEqual([404, 'NOT_FOUND']);
+    const ownRecipientOtherMethod = await request(
+      'POST',
+      `/v1/embed/recipients/${bobRecipient}/methods/${methodId}/wallet-proofs`,
+      { key: bobToken, origin: ORIGIN, body: proof },
+    );
+    expect([ownRecipientOtherMethod.status, codeOf(ownRecipientOtherMethod)]).toEqual([
+      404,
+      'NOT_FOUND',
+    ]);
   });
 
   it('never logs the key encryption key, an API key or an email', () => {

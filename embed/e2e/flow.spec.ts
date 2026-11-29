@@ -101,10 +101,10 @@ test('a refused address says why in plain words, with the reference to quote', a
   await expect(heading(page)).toHaveText(en['destination.wallet.heading']);
 });
 
-test('until the proof routes are live, the address is saved and a retry is offered', async ({
+test('when no message to sign can be had yet, the address is saved and a retry is offered', async ({
   page,
 }) => {
-  await start(page, { token: 'ujes_test_unproven' });
+  await start(page, { token: 'ujes_test_limited' });
   await page.getByRole('radio', { name: en['wallet.other.name'] }).check();
   await primary(page).click();
   await page.getByLabel(en['destination.wallet.label']).fill(WALLET);

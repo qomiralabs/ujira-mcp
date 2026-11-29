@@ -58,12 +58,15 @@ describe('error codes', () => {
       CONTRACT_REFUSED: 422,
       TX_FAILED: 422,
       DESTINATION_INVALID: 422,
+      DESTINATION_NOT_RECEIVABLE: 422,
+      WALLET_PROOF_INVALID: 422,
+      WALLET_PROOF_EXPIRED: 422,
       RATE_LIMITED: 429,
       INTERNAL: 500,
       CHAIN_UNAVAILABLE: 503,
       DB_UNAVAILABLE: 503,
     });
-    expect(API_ERROR_CODES).toHaveLength(34);
+    expect(API_ERROR_CODES).toHaveLength(37);
     expect(new ApiError('RATE_LIMITED', 'slow down').status).toBe(429);
   });
 

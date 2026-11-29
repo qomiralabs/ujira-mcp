@@ -111,6 +111,36 @@ function targetOf(key: string, raw: string): ResetTarget {
 
 // The database the reset and the seed may write to, or a ResetRefusedError
 // saying why not.
+/** Where a database URL points: this machine, a hosted provider, or some other host. */
+export type DatabaseHostKind = 'loopback' | 'hosted' | 'remote';
+
+export function databaseHostKind(host: string): DatabaseHostKind {
+  if (HOSTED_DATABASES.some((pattern) => pattern.test(host))) return 'hosted';
+  return LOOPBACK_HOSTS.has(host) ? 'loopback' : 'remote';
+}
+
+export interface DatabaseTarget extends ResetTarget {
+  /** The setting the URL came from. */
+  readonly key: string;
+  readonly kind: DatabaseHostKind;
+}
+
+/**
+ * Every database URL that is set, by host and database name only, so a
+ * command that writes can say where it would write without repeating a
+ * password. A value that is not a postgresql URL is refused.
+ */
+export function databaseTargets(env: CliEnvironment): DatabaseTarget[] {
+  const found: DatabaseTarget[] = [];
+  for (const key of URL_KEYS) {
+    const raw = env[key];
+    if (!isSet(raw)) continue;
+    const target = targetOf(key, raw);
+    found.push({ ...target, key, kind: databaseHostKind(target.host) });
+  }
+  return found;
+}
+
 export function resetTarget(env: CliEnvironment): ResetTarget {
   if (env['NODE_ENV'] === 'production') refuse('NODE_ENV is production');
   const network = env['UJIRA_NETWORK'];

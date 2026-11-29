@@ -69,6 +69,8 @@ export const OUTSIDE_TENANCY: Readonly<Record<string, string>> = {
     'finds or makes the tenant of a console wallet or mandate, in db.unscoped(), through definer functions, before any tenant is known',
   'console-store#faucetClaims':
     'demo.faucet_claims, outside schema ujira: test USDC any wallet may ask for, with no tenant',
+  'test-wallets#testWallets':
+    'demo.test_wallets, outside schema ujira: the testnet demo test recipient wallets, which belong to no tenant',
   'rate-limits#rateLimits': 'the sealed table ujira.rate_limit_buckets, keyed by digests',
   'security-events#securityEvents': 'ops.security_events, which holds no tenant data',
 };

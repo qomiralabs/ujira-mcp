@@ -440,6 +440,10 @@ The seed (`src/db/seed.ts`) writes two principals, Acacia Labs with the projects
 
 Both commands refuse to run unless every URL names the same database on a loopback host, or on the one host named in `UJIRA_DB_RESET_ALLOW_HOST` for a shared development server. A Render, Railway or Supabase host is refused even when named there, as are `NODE_ENV=production`, a `UJIRA_NETWORK` other than `testnet` and the server's own `postgres` and template databases. The reset drops the database with `DROP DATABASE ... WITH (FORCE)`, so it needs a login that may drop and create it.
 
+### Importing the console's JSON files
+
+`npm run db:import-files -- --data-dir <dir>` (or `node dist/server/import-file-stores.js` in the image) brings `console-registry.json`, `receipts.json` and `test-wallets.json` into Postgres for the move to `UJIRA_STORE=postgres`: each console wallet becomes a principal with a `Main` project and itself as owner, receipts follow their mandate, the public demo's receipts go to their own principal, and test wallet keys are sealed under `UJIRA_KEY_ENCRYPTION_KEY`. It is idempotent, has `--dry-run`, prints counts per table from the files and from the database side by side with a digest of each, and exits 0 only when they match. It writes only to a database on this machine unless `--allow-remote-database` is given, and refuses once `UJIRA_STORE` is `postgres`. The cutover is in `docs/runbooks/import-file-stores.md`.
+
 ### Migrations on deploy
 
 The server runs the pending migrations up before any role starts (`src/db/migrate-start.ts`), so the web role only takes traffic on a schema that is up to date:

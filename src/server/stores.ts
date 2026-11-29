@@ -15,6 +15,31 @@ import { ConsoleTenants } from '../tenancy/console-tenants.js';
 /** USDC's scale on Stellar, the one token the console's mandates hold. */
 const STELLAR_USDC_SCALE = 7;
 
+/** The network id the engine's adapter answers to, from the settings it is built from. */
+export function consoleNetwork(settings: Pick<Settings, 'network'>): string {
+  return `stellar:${settings.network}`;
+}
+
+/**
+ * Who each console mandate belongs to, as the server and the import of the
+ * old files both find it, so the two can never put a wallet under different
+ * tenants.
+ */
+export function consoleTenantsFor(o: {
+  readonly db: Database;
+  readonly settings: Pick<Settings, 'assetCode'>;
+  readonly accounts: AccountParser;
+  readonly network: string;
+}): ConsoleTenants {
+  return new ConsoleTenants({
+    db: o.db,
+    accounts: o.accounts,
+    network: o.network,
+    asset: o.settings.assetCode,
+    scale: STELLAR_USDC_SCALE,
+  });
+}
+
 export interface ConsoleStores {
   /** The receipt log, built on the engine's adapter so every address is written its way. */
   receipts(adapter: AccountParser & { readonly network: string }): ReceiptStore;
@@ -29,12 +54,11 @@ export function postgresStores(o: {
   let tenants: ConsoleTenants | undefined;
   return {
     receipts(adapter) {
-      tenants = new ConsoleTenants({
+      tenants = consoleTenantsFor({
         db: o.db,
+        settings: o.settings,
         accounts: adapter,
         network: adapter.network,
-        asset: o.settings.assetCode,
-        scale: STELLAR_USDC_SCALE,
       });
       return new PostgresReceiptStore({
         db: o.db,

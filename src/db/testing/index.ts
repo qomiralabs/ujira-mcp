@@ -9,6 +9,7 @@
 export { testAccount, testContract } from './accounts.js';
 export { createTestDatabase, roleUrl, type TestDatabase } from './harness.js';
 export { databaseAsServiceRoles } from './databases.js';
+export { ownerQuery } from './owner.js';
 export { queueFixture, type QueueFixture, type QueueRow } from './queue-fixture.js';
 export {
   newPayout,

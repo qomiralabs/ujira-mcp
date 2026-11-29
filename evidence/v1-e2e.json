@@ -1,0 +1,104 @@
+{
+  "network": "testnet",
+  "run": "rmx1esu0u",
+  "startedAt": "2026-11-29T05:39:13.278Z",
+  "treasury": "GDJG3QIJXKM72SNQQKPEJ2EN6IZMMRPCH7WE6PAY7S2QJPQHWJJSWZFG",
+  "principal": "GCC43H64PVRIWSZJ7PBET6QP7R4RUAWVTXLWXYXGLQS2Z6ZGPQD26X7I",
+  "recipient": "GDFCAPDRGT5SEJNYUFHK2GB5NIDIIV54EKJMVD2SPGWOSAVYOHAGXWCN",
+  "principalId": "c0c534a3-d573-4838-8bbb-5e0fd9acda06",
+  "projectId": "8ce5a221-99c7-4ef7-bb14-42f35a9ca382",
+  "apiKeyId": "e1a9e424-80e5-4dd6-a295-3e189470bed1",
+  "mandate": {
+    "id": "705011d9-23e8-471f-805f-a857a6e0edce",
+    "contractId": "CAE3GRNBYOML5QNOAQ6Q4Z5SMTGUADD22Q2SGK2JIZNDKXCW6XYSULEF"
+  },
+  "recipientId": "14c8f9bf-cfd3-43c5-8b8a-1bdd0631e46c",
+  "result": "passed",
+  "finishedAt": "2026-11-29T05:41:14.495Z",
+  "payouts": [
+    {
+      "name": "small",
+      "id": "548f3fd0-36b5-47a1-ae48-93cb5dcaef0b",
+      "taskId": "nightly-rmx1esu0u-small",
+      "amount": "5000000",
+      "status": "paid",
+      "receiptId": "984521db-5053-4645-81ce-2218e09497ee",
+      "documentSha256": "cb0487d6f3c5717a5c749d6bc11ad3ba55787114b8dbc27a754efcf8dc67279b",
+      "verified": true,
+      "txHash": "27b53071cd57454940962d0c91a2295bef0ba571ab2268fb4c1be306032c8b18"
+    },
+    {
+      "name": "large",
+      "id": "2cc58454-b2a1-4212-a83f-47b56530ae2e",
+      "taskId": "nightly-rmx1esu0u-large",
+      "amount": "15000000",
+      "status": "paid",
+      "receiptId": "94ca7cc5-ce90-488c-a4f0-f960acb076dd",
+      "documentSha256": "c3fbc19df444dc99b16829d0510d60f499dc9e48b25581ab9f93ebdf863a9e4e",
+      "verified": true,
+      "txHash": "75eb5d0b945708c7cdb56e4330ede93471269e0aa9477fd49859117c4f9a9912"
+    }
+  ],
+  "transactions": [
+    {
+      "step": "principal_trustline",
+      "hash": "63d9be75ff4a852f208524810572703c595d4c5a46cb5bf19912a1c3cf10d9cb"
+    },
+    {
+      "step": "recipient_trustline",
+      "hash": "ff2698ac0f4dc545f356a7843dba1d5dead85d4ca3bf9df8bf7ed2310c1aae0d"
+    },
+    {
+      "step": "treasury_top_up",
+      "hash": "c73a32b81402c93b9705b33fa73354a4abbb30b2b89d1f6f5c5d8054b5eba377"
+    },
+    {
+      "step": "create_mandate",
+      "hash": "b225f95872c81566f8ddb667eb651b2f6d60fa6d70968836a41ec6f666c04cf7"
+    },
+    {
+      "step": "fund_mandate",
+      "hash": "b47346c1cca459c75428c96b03131ec1e8fe6f6ff0f23f19b559afb75bc7b0f0"
+    },
+    {
+      "step": "allow_recipient",
+      "hash": "86827e77210884b81e2d6a1437af2cc6521ba321cfb207e67302536ea39fd554"
+    },
+    {
+      "step": "approve",
+      "hash": "1090ec452caf5a88c1e016f92a5da6080de6deff6468f90c702f93c590529689"
+    },
+    {
+      "step": "payout_small_request",
+      "hash": "827da3db79f1e018da3ebd03c44780cd9eabe0c01b51465f7d18cdea84685294"
+    },
+    {
+      "step": "payout_small_paid",
+      "hash": "27b53071cd57454940962d0c91a2295bef0ba571ab2268fb4c1be306032c8b18"
+    },
+    {
+      "step": "payout_large_request",
+      "hash": "d2474767dbd18aa9443cd7ab8ff7942cc63f19759625aca82db9cef5601e7022"
+    },
+    {
+      "step": "payout_large_paid",
+      "hash": "75eb5d0b945708c7cdb56e4330ede93471269e0aa9477fd49859117c4f9a9912"
+    },
+    {
+      "step": "withdraw",
+      "hash": "1befbeeafe17359c36cd97ae9d288321b5ccbc4a582ac92112ec6ffc4785da60"
+    },
+    {
+      "step": "revoke",
+      "hash": "9d43cf5601ea908a06aa524cd512c581a388c52d46d5cda830aaba260dc698b3"
+    },
+    {
+      "step": "recipient_return_to_treasury",
+      "hash": "5c07eb57fa16b0e724958decccca3716f4e8414d52230332095b6e36510cc305"
+    },
+    {
+      "step": "principal_return_to_treasury",
+      "hash": "135061d5dab3f26f09a8966e642bf650d6d812c173ef5fb33a7d19b4273ac257"
+    }
+  ]
+}

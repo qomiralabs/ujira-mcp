@@ -66,6 +66,15 @@ jobs:
           scripts/check-workflow-downloads.sh
           scripts/check-workflow-downloads.test.sh
 
+      # The two checks the server job runs on its test run must fail when they
+      # should: a database suite that did not run or pass, and a database
+      # credential in the output. jq comes with the runner image.
+      - name: Test the test run checks
+        if: ${{ !cancelled() }}
+        run: |
+          scripts/check-db-suites.test.sh
+          scripts/check-test-output.test.sh
+
   # Scans the whole history, not only the change, so it checks out every
   # commit. A key that was committed and later deleted, or added in a merge
   # resolution, still fails.
@@ -203,10 +212,18 @@ jobs:
   # lockfile exactly, with no install scripts, the same way the image builds.
   # Every step after the install reports even when an earlier one fails, so one
   # run shows every problem.
+  #
+  # The tests are one vitest run of two projects with one coverage report: the
+  # unit tests, and the database suites (src/db and every *.db.test.ts), which
+  # start one Postgres container through the runner's docker and migrate a
+  # template database from db/migrations. A migration that fails fails every
+  # database suite. After the run, every database suite must have run and
+  # passed with nothing skipped, and the output must carry no database
+  # credential.
   server:
     name: server
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     defaults:
       run:
         shell: bash --noprofile --norc -euo pipefail {0}
@@ -237,9 +254,37 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run format:check
 
-      - name: Test with coverage
+      # The database suites need the docker daemon and the pinned Postgres
+      # image. Pulling it here, with retries, makes a registry hiccup read as
+      # one failed pull rather than as every database suite failing.
+      - name: Pull the test Postgres
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: npm test
+        run: |
+          docker version --format 'docker server {{.Server.Version}}'
+          image=$(node --input-type=module --eval \
+            "import { POSTGRES_IMAGE } from './src/db/testing/image.ts'; console.log(POSTGRES_IMAGE);")
+          [ -n "$image" ] || { echo "no POSTGRES_IMAGE in src/db/testing/image.ts" >&2; exit 1; }
+          for attempt in 1 2 3 4 5; do
+            docker pull --quiet "$image" && break
+            [ "$attempt" -lt 5 ] || exit 1
+            sleep 10
+          done
+
+      - name: Test with coverage
+        id: test
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          npm test -- --reporter=default --reporter=github-actions \
+            --reporter=json --outputFile.json="${RUNNER_TEMP}/vitest.json" 2>&1 |
+            tee "${RUNNER_TEMP}/test-output.log"
+
+      - name: Check every database suite ran and passed
+        if: ${{ !cancelled() && (steps.test.outcome == 'success' || steps.test.outcome == 'failure') }}
+        run: scripts/check-db-suites.sh "${RUNNER_TEMP}/vitest.json"
+
+      - name: Check the test output for database credentials
+        if: ${{ !cancelled() && (steps.test.outcome == 'success' || steps.test.outcome == 'failure') }}
+        run: scripts/check-test-output.sh "${RUNNER_TEMP}/test-output.log"
 
       # Only what ships in the image. Dev tools never reach production, and
       # their advisories are handled through Dependabot.

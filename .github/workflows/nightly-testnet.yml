@@ -1,0 +1,169 @@
+name: Nightly testnet
+
+# The product story end to end on Stellar testnet, every night and on demand:
+# the built server with both roles and a Postgres service, driven through /v1
+# and the MCP at /v1/mcp by examples/v1-e2e.ts with throwaway wallets. The
+# keys live in the testnet-nightly environment, which only development may
+# use. Until a repository admin creates it and adds its secrets, the run skips
+# with a notice saying what is missing and passes.
+on:
+  schedule:
+    # 02:17 UTC, off the hour when scheduled runs queue up.
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time: two would share the treasury and the agent account.
+concurrency:
+  group: nightly-testnet
+  cancel-in-progress: false
+
+env:
+  ENVIRONMENT_NAME: testnet-nightly
+  # The Node line the image runs, at an exact release, as in ci.yml.
+  NODE_VERSION: 22.23.5
+
+jobs:
+  # Without the environment the run job is skipped, so no deployment is ever
+  # made to an environment that does not exist. The notice says why.
+  preflight:
+    name: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      # Reading whether the environment exists.
+      actions: read
+    outputs:
+      ready: ${{ steps.environment.outputs.ready }}
+    defaults:
+      run:
+        shell: bash --noprofile --norc -euo pipefail {0}
+    steps:
+      - name: Check the environment
+        id: environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.ref }}
+        run: |
+          skip() {
+            echo "::notice title=Nightly testnet skipped::$1"
+            echo "### Nightly testnet skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "$1" >> "$GITHUB_STEP_SUMMARY"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          }
+          if [ "$REF" != refs/heads/development ]; then
+            skip "The $ENVIRONMENT_NAME environment only serves development; this run is on $REF."
+            exit 0
+          fi
+          if answer=$(gh api "repos/$GITHUB_REPOSITORY/environments/$ENVIRONMENT_NAME" --jq .name 2>&1); then
+            echo "environment $answer found"
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          elif grep -q 'HTTP 404' <<<"$answer"; then
+            skip "The $ENVIRONMENT_NAME environment does not exist yet. A repository admin creates it, limited to development, with the secrets UJIRA_AGENT_SECRET, UJIRA_EXECUTOR_SECRET, UJIRA_FEE_SPONSOR_SECRET, UJIRA_TREASURY_SECRET and UJIRA_KEY_ENCRYPTION_KEY."
+          else
+            echo "could not read the $ENVIRONMENT_NAME environment: $answer" >&2
+            exit 1
+          fi
+
+  e2e:
+    name: e2e
+    needs: preflight
+    if: ${{ needs.preflight.outputs.ready == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: testnet-nightly
+    defaults:
+      run:
+        shell: bash --noprofile --norc -euo pipefail {0}
+    services:
+      postgres:
+        # The release the database harness and docker-compose.yml pin, by digest.
+        image: postgres:17.6@sha256:00bc86618629af00d2937fdc5a5d63db3ff8450acf52f0636ec813c7f4902929
+        env:
+          # A fixed value for a server that lives for this job on the runner's
+          # loopback address only; it protects nothing and is not a secret.
+          POSTGRES_PASSWORD: ujira-e2e-admin-not-secret
+          POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -h 127.0.0.1"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      # Each value is only tested for being set; the names of the missing ones
+      # are printed, never a value.
+      - name: Check the secrets
+        id: secrets
+        env:
+          UJIRA_AGENT_SECRET: ${{ secrets.UJIRA_AGENT_SECRET }}
+          UJIRA_EXECUTOR_SECRET: ${{ secrets.UJIRA_EXECUTOR_SECRET }}
+          UJIRA_FEE_SPONSOR_SECRET: ${{ secrets.UJIRA_FEE_SPONSOR_SECRET }}
+          UJIRA_TREASURY_SECRET: ${{ secrets.UJIRA_TREASURY_SECRET }}
+          UJIRA_KEY_ENCRYPTION_KEY: ${{ secrets.UJIRA_KEY_ENCRYPTION_KEY }}
+        run: |
+          missing=()
+          for name in UJIRA_AGENT_SECRET UJIRA_EXECUTOR_SECRET UJIRA_FEE_SPONSOR_SECRET UJIRA_TREASURY_SECRET UJIRA_KEY_ENCRYPTION_KEY; do
+            [ -n "${!name}" ] || missing+=("$name")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            message="The $ENVIRONMENT_NAME environment is missing these secrets: ${missing[*]}. The run is skipped."
+            echo "::notice title=Nightly testnet skipped::$message"
+            { echo "### Nightly testnet skipped"; echo "$message"; } >> "$GITHUB_STEP_SUMMARY"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out
+        if: ${{ steps.secrets.outputs.ready == 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        if: ${{ steps.secrets.outputs.ready == 'true' }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Install
+        if: ${{ steps.secrets.outputs.ready == 'true' }}
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Build
+        if: ${{ steps.secrets.outputs.ready == 'true' }}
+        run: npm run build
+
+      - name: Prepare the database
+        if: ${{ steps.secrets.outputs.ready == 'true' }}
+        env:
+          UJIRA_E2E_DB_ADMIN_URL: postgresql://postgres:ujira-e2e-admin-not-secret@127.0.0.1:5432/postgres
+        run: scripts/v1-e2e-db.sh "$GITHUB_ENV"
+
+      - name: Run the story on testnet
+        if: ${{ steps.secrets.outputs.ready == 'true' }}
+        env:
+          UJIRA_AGENT_SECRET: ${{ secrets.UJIRA_AGENT_SECRET }}
+          UJIRA_EXECUTOR_SECRET: ${{ secrets.UJIRA_EXECUTOR_SECRET }}
+          UJIRA_FEE_SPONSOR_SECRET: ${{ secrets.UJIRA_FEE_SPONSOR_SECRET }}
+          UJIRA_TREASURY_SECRET: ${{ secrets.UJIRA_TREASURY_SECRET }}
+          UJIRA_KEY_ENCRYPTION_KEY: ${{ secrets.UJIRA_KEY_ENCRYPTION_KEY }}
+          UJIRA_E2E_EVIDENCE: ${{ runner.temp }}/evidence/v1-e2e.json
+        run: scripts/v1-e2e-run.sh
+
+      # Public ids and transaction hashes only: the run checks every value
+      # against an allowlist of shapes before it writes the file. Kept even when
+      # the run fails, to show how far it got.
+      - name: Keep the evidence
+        if: ${{ !cancelled() && steps.secrets.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: v1-e2e-evidence
+          path: ${{ runner.temp }}/evidence/v1-e2e.json
+          if-no-files-found: warn
+          retention-days: 30

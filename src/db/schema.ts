@@ -417,6 +417,61 @@ export interface ReceiptsTable {
   readonly created_at: Generated<Date>;
 }
 
+// The old console's registry and receipt log, for UJIRA_STORE=postgres.
+export interface ConsoleTenantsTable {
+  readonly principal_id: string;
+  readonly project_id: string;
+  readonly tenant_key: string;
+  readonly created_at: Generated<Date>;
+}
+
+export interface ConsoleMandatesTable {
+  readonly principal_id: string;
+  readonly project_id: string;
+  readonly mandate_id: string;
+  readonly kind: string;
+  readonly seq: DatabaseOnly<string>;
+  readonly recipients: ColumnType<unknown, string | undefined, string>;
+  readonly created_at: Generated<Date>;
+  readonly updated_at: Generated<Date>;
+}
+
+export interface ReceiptLogTable {
+  readonly principal_id: string;
+  readonly project_id: string;
+  readonly id: Generated<string>;
+  readonly mandate_id: string;
+  readonly task_id: string;
+  readonly seq: DatabaseOnly<string>;
+  readonly principal_wallet: string;
+  readonly agent: string;
+  readonly network: string;
+  readonly recipient: string;
+  readonly destination: string;
+  readonly amount: string;
+  readonly asset: string;
+  readonly rail: string;
+  readonly outcome: string;
+  readonly reason: string | null;
+  readonly blocked_by: string | null;
+  readonly contract_error: NullableInt8;
+  readonly payout_id: Buffer | null;
+  readonly tx_hash: Buffer | null;
+  readonly request_tx_hash: Buffer | null;
+  readonly sdp_disbursement_id: string | null;
+  readonly sdp_payment_id: string | null;
+  readonly sdp_tx_hash: Buffer | null;
+  readonly settles_as: string | null;
+  readonly created_at: Timestamp;
+  readonly updated_at: Timestamp;
+}
+
+export interface FaucetClaimsTable {
+  readonly address: string;
+  readonly tx_hash: Buffer;
+  readonly claimed_at: Timestamp;
+}
+
 export interface Schema {
   'ujira.chains': ChainsTable;
   'ujira.currencies': CurrenciesTable;
@@ -451,6 +506,10 @@ export interface Schema {
   'ujira.payouts': PayoutsTable;
   'ujira.payout_legs': PayoutLegsTable;
   'ujira.receipts': ReceiptsTable;
+  'ujira.console_tenants': ConsoleTenantsTable;
+  'ujira.console_mandates': ConsoleMandatesTable;
+  'ujira.receipt_log': ReceiptLogTable;
+  'demo.faucet_claims': FaucetClaimsTable;
 }
 
 // Every column above, by table, for the schema test. Checked against the
@@ -758,4 +817,50 @@ export const SCHEMA_COLUMNS = {
     settled_at: true,
     created_at: true,
   },
+  'ujira.console_tenants': {
+    principal_id: true,
+    project_id: true,
+    tenant_key: true,
+    created_at: true,
+  },
+  'ujira.console_mandates': {
+    principal_id: true,
+    project_id: true,
+    mandate_id: true,
+    kind: true,
+    seq: true,
+    recipients: true,
+    created_at: true,
+    updated_at: true,
+  },
+  'ujira.receipt_log': {
+    principal_id: true,
+    project_id: true,
+    id: true,
+    mandate_id: true,
+    task_id: true,
+    seq: true,
+    principal_wallet: true,
+    agent: true,
+    network: true,
+    recipient: true,
+    destination: true,
+    amount: true,
+    asset: true,
+    rail: true,
+    outcome: true,
+    reason: true,
+    blocked_by: true,
+    contract_error: true,
+    payout_id: true,
+    tx_hash: true,
+    request_tx_hash: true,
+    sdp_disbursement_id: true,
+    sdp_payment_id: true,
+    sdp_tx_hash: true,
+    settles_as: true,
+    created_at: true,
+    updated_at: true,
+  },
+  'demo.faucet_claims': { address: true, tx_hash: true, claimed_at: true },
 } as const satisfies { readonly [T in keyof Schema]: Record<keyof Schema[T], true> };

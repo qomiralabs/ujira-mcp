@@ -49,6 +49,9 @@ export interface NewMandate {
   readonly agent: MandateAgent;
   readonly principalWallet: string;
   readonly createdTxHash?: string;
+  // When the chain made it, for a mandate recorded after the fact, such as one
+  // the old console made and an import brings in. Now when left out.
+  readonly createdAt?: Date;
 }
 
 const mandateColumns = [
@@ -128,6 +131,7 @@ export const mandates = {
         ...agent,
         principal_wallet: accounts.parseAccount(input.principalWallet),
         created_tx_hash: createdTxHash,
+        ...(input.createdAt === undefined ? {} : { created_at: input.createdAt }),
       })
       .returning(mandateColumns)
       .executeTakeFirstOrThrow();

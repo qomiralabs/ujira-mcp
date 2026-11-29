@@ -19,14 +19,20 @@ import { createV1App } from '../api/app.js';
 import { nodeHandler } from '../api/node.js';
 import type { V1RateLimit } from '../api/rate-limit.js';
 import type { Route } from '../api/route.js';
-import { loadRateLimitSettings } from '../auth/rate-limit.js';
+import { loadRateLimitSettings, type RateLimitSettings } from '../auth/rate-limit.js';
 import { loadSignInSettings, type SignInSettings } from '../auth/settings.js';
 import type { WalletProofVerifier } from '../auth/wallet-message.js';
 import type { ChainAdapter } from '../chain/adapter.js';
 import type { AgentAccounts } from '../chain/agent-accounts.js';
 import { createEngine, demoFeatures, loadSettings } from '../config.js';
 import { consoleFromEnv } from '../console/index.js';
-import { createDatabase, DatabaseConfigError, loadDatabaseConfig } from '../db/index.js';
+import type { RegistryStore } from '../console/registry.js';
+import {
+  createDatabase,
+  DatabaseConfigError,
+  loadDatabaseConfig,
+  type Database,
+} from '../db/index.js';
 import { createDemo } from '../demo/index.js';
 import { EngineError } from '../errors.js';
 import type { AgentKeyService } from '../keys/agent-keys.js';
@@ -34,9 +40,11 @@ import { requireSealer, requireSubkey, sealerFromEnv } from '../keys/settings.js
 import { createHttpServer } from '../mcp/http.js';
 import { loadHttpSettings } from '../mcp/public.js';
 import { loadFeeSponsorSettings } from '../payouts/fee-sponsorship.js';
+import type { Sealer } from '../keys/sealer.js';
 import type { Heartbeats } from '../worker/heartbeat.js';
 import { observabilityFromEnv } from './observability.js';
 import type { RoleHandle } from './run.js';
+import { postgresStores } from './stores.js';
 import { v1Routes } from './v1-routes.js';
 
 interface SignInWiring {
@@ -44,28 +52,12 @@ interface SignInWiring {
   readonly crossOrigin: readonly string[];
   readonly agentKeys: AgentKeyService;
   readonly rateLimit: V1RateLimit;
-  readonly close: () => Promise<void>;
 }
 
-/**
- * The /v1 routes that need a database, and the database behind them, only
- * when UJIRA_SIGN_IN is on. Off, the web role needs no database at all, as
- * before. Keys and recipients are managed from a session, so they cannot be
- * served without one.
- */
-function signInWiring(
-  settings: SignInSettings,
-  env: Env,
-  adapter: ChainAdapter & WalletProofVerifier,
-  network: 'testnet' | 'pubnet',
-  executor: string,
-  log: (line: string) => void,
-  agentAccounts: AgentAccounts,
-): SignInWiring | undefined {
-  if (!settings.enabled) return undefined;
-  let config: ReturnType<typeof loadDatabaseConfig>;
+/** The database settings, read before anything opens. */
+function databaseConfig(env: Env): ReturnType<typeof loadDatabaseConfig> {
   try {
-    config = loadDatabaseConfig(env);
+    return loadDatabaseConfig(env);
   } catch (error) {
     // Its message names the variable that is wrong, never the value, so the
     // entry points may print it as they print any other setting error.
@@ -74,12 +66,41 @@ function signInWiring(
     }
     throw error;
   }
-  // Before the database, so a missing key stops the server with nothing open.
-  const sealer = requireSealer(env, 'UJIRA_SIGN_IN=on');
-  const addressKey = requireSubkey(env, 'rate_limit_address', 'UJIRA_SIGN_IN=on');
-  const rateLimits = loadRateLimitSettings(env);
-  const db = createDatabase(config);
-  const v1 = v1Routes({
+}
+
+/** What sign in needs from the environment, read before the database opens. */
+interface SignInKeys {
+  readonly sealer: Sealer;
+  readonly addressKey: Buffer;
+  readonly rateLimits: RateLimitSettings;
+}
+
+function signInKeys(env: Env): SignInKeys {
+  return {
+    sealer: requireSealer(env, 'UJIRA_SIGN_IN=on'),
+    addressKey: requireSubkey(env, 'rate_limit_address', 'UJIRA_SIGN_IN=on'),
+    rateLimits: loadRateLimitSettings(env),
+  };
+}
+
+/**
+ * The /v1 routes that need a database, only when UJIRA_SIGN_IN is on. Keys
+ * and recipients are managed from a session, so they cannot be served
+ * without one.
+ */
+function signInWiring(
+  db: Database,
+  keys: SignInKeys,
+  settings: Extract<SignInSettings, { readonly enabled: true }>,
+  env: Env,
+  adapter: ChainAdapter & WalletProofVerifier,
+  network: 'testnet' | 'pubnet',
+  executor: string,
+  log: (line: string) => void,
+  agentAccounts: AgentAccounts,
+): SignInWiring {
+  const { sealer, addressKey, rateLimits } = keys;
+  return v1Routes({
     db,
     adapter,
     origin: settings.origin,
@@ -92,7 +113,6 @@ function signInWiring(
     addressKey,
     rateLimits,
   });
-  return { ...v1, close: () => db.close() };
 }
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -194,12 +214,29 @@ export async function startWeb(
   const signInSettings = loadSignInSettings(env);
   // Read even while sign in is off, so a bad limit is found when it is set.
   loadRateLimitSettings(env);
-  checkReceiptsWritable(settings.receiptsPath);
+  const postgresStore = settings.store === 'postgres';
+  if (!postgresStore) checkReceiptsWritable(settings.receiptsPath);
+  // Sign in and the Postgres store share one database, opened only when either
+  // needs it; with both off the web role needs no database at all, as before.
+  // Every setting is read first, so a missing one stops the server with
+  // nothing open.
+  const dbConfig = signInSettings.enabled || postgresStore ? databaseConfig(env) : undefined;
+  const keys = signInSettings.enabled ? signInKeys(env) : undefined;
+  const db = dbConfig === undefined ? undefined : createDatabase(dbConfig);
+  const stores = postgresStore && db !== undefined ? postgresStores({ db, settings }) : undefined;
   const demo = withDemo ? createDemo({ base: settings, env, log }) : undefined;
   const wiring = createEngine(settings, {
     log,
     ...(demo === undefined ? {} : { extraRails: (mandate) => demo.rails(mandate) }),
+    ...(stores === undefined ? {} : { receipts: (adapter) => stores.receipts(adapter) }),
   });
+  let registry: RegistryStore | undefined;
+  try {
+    registry = await stores?.registry();
+  } catch (error) {
+    await db?.close();
+    throw error;
+  }
   const observe = observabilityFromEnv({
     env,
     settings,
@@ -213,17 +250,23 @@ export async function startWeb(
     http,
     log,
     env,
+    ...(registry === undefined ? {} : { registry }),
     ...(demo === undefined ? {} : { extend: (parts) => demo.console(parts) }),
   });
-  const signIn = signInWiring(
-    signInSettings,
-    env,
-    wiring.adapter,
-    settings.network,
-    settings.executor.publicKey,
-    log,
-    wiring.agentAccounts,
-  );
+  const signIn =
+    db === undefined || keys === undefined || !signInSettings.enabled
+      ? undefined
+      : signInWiring(
+          db,
+          keys,
+          signInSettings,
+          env,
+          wiring.adapter,
+          settings.network,
+          settings.executor.publicKey,
+          log,
+          wiring.agentAccounts,
+        );
   const server = createHttpServer({
     settings: http,
     log,
@@ -248,6 +291,7 @@ export async function startWeb(
   };
   log(demo === undefined ? 'demo off' : demo.summary());
   log(`sign in: ${signIn === undefined ? 'off' : 'on'}`);
+  log(`store: ${postgresStore ? 'postgres' : 'file'}`);
   demo?.start();
   log(`keep alive: ${keepAlive === undefined ? 'off' : 'on'}`);
   keepAlive?.start();
@@ -256,7 +300,7 @@ export async function startWeb(
     await listen(server, http.port, http.host);
   } catch (error) {
     await stopTimers();
-    await signIn?.close();
+    await db?.close();
     throw error;
   }
   log(
@@ -270,7 +314,7 @@ export async function startWeb(
       await closed;
       await timers;
       // After the server, so a request still in its grace can finish its query.
-      await signIn?.close();
+      await db?.close();
     },
   };
 }

@@ -16,7 +16,7 @@ import { MandateKeepAlive, loadKeepAliveSettings } from '../worker/keep-alive.js
 import { createConsole } from './app.js';
 import { StellarConsoleChain, type ConsoleChain } from './chain.js';
 import type { ConsoleExtension } from './extension.js';
-import { ConsoleRegistry } from './registry.js';
+import { ConsoleRegistry, type RegistryStore } from './registry.js';
 import { loadConsoleSettings, registryPath, type ConsoleSettings } from './settings.js';
 
 export { createConsole } from './app.js';
@@ -30,7 +30,7 @@ export interface ConsoleParts {
   readonly settings: ConsoleSettings;
   readonly http: HttpSettings;
   readonly chain: ConsoleChain;
-  readonly registry: ConsoleRegistry;
+  readonly registry: RegistryStore;
 }
 
 export interface ConsoleFromEnv {
@@ -39,6 +39,8 @@ export interface ConsoleFromEnv {
   readonly http: HttpSettings;
   readonly log: (line: string) => void;
   readonly env?: Env;
+  /** The registry, already open; without one the console opens its file. */
+  readonly registry?: RegistryStore;
   /** Builds the extension once the console's chain and registry exist. */
   readonly extend?: (parts: ConsoleParts) => ConsoleExtension;
 }
@@ -50,7 +52,7 @@ export interface ConsoleFromEnv {
 function keepAliveFrom(
   base: Settings,
   settings: ConsoleSettings,
-  registry: ConsoleRegistry,
+  registry: RegistryStore,
   adapter: StellarChainAdapter,
   chain: StellarConsoleChain,
   log: (line: string) => void,
@@ -108,7 +110,7 @@ export function consoleFromEnv(o: ConsoleFromEnv): {
     factory: settings.factory,
     asset: settings.usdc,
   });
-  const registry = ConsoleRegistry.open(registryPath(settings));
+  const registry = o.registry ?? ConsoleRegistry.open(registryPath(settings));
   const keepAlive = keepAliveFrom(o.base, settings, registry, adapter, chain, o.log, env);
   const extension = o.extend?.({ settings, http: o.http, chain, registry });
   const routes = createConsole({

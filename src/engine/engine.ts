@@ -34,7 +34,7 @@ import {
   receiptToJson,
   type Outcome,
   type Receipt,
-  type ReceiptLog,
+  type ReceiptStore,
 } from '../receipts/log.js';
 import { quote, type Quote, type QuoteFacts } from './quote.js';
 
@@ -63,7 +63,7 @@ export interface EngineOptions {
   readonly mandate: MandateContract;
   readonly agent: TxSigner;
   readonly rails: readonly PayoutRail[];
-  readonly receipts: ReceiptLog;
+  readonly receipts: ReceiptStore;
   /** The asset code receipts name, such as USDC. */
   readonly assetCode: string;
   readonly network: string;

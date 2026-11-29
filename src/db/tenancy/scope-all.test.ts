@@ -25,6 +25,11 @@ import { afterAll, beforeAll, describe, expect, inject, it, vi } from 'vitest';
 import type { Database, DatabaseRole, ProjectContext } from '../database.js';
 import { agentKeys } from '../repositories/agent-keys.js';
 import { audit } from '../repositories/audit.js';
+import {
+  consoleMandates,
+  receiptLog,
+  type ReceiptLogEntry,
+} from '../repositories/console-store.js';
 import { embedSessions, embedSettings } from '../repositories/embed-sessions.js';
 import { entryPoints } from '../repositories/entry-points.js';
 import { feeSponsorships } from '../repositories/fee-sponsorships.js';
@@ -69,6 +74,26 @@ type Tx = Kysely<Schema>;
 
 const EXPIRES_AT = new Date('2100-01-01T00:00:00Z');
 const FEE_DAY = '2026-11-29';
+const CONSOLE_TASK = 'console-task';
+
+function consoleReceipt(over: Partial<ReceiptLogEntry> = {}): ReceiptLogEntry {
+  const at = new Date('2026-11-29T10:00:00Z');
+  return {
+    taskId: CONSOLE_TASK,
+    principalWallet: testAccount(),
+    agent: testAccount(),
+    network: 'testnet',
+    recipient: 'alice',
+    destination: testAccount(),
+    amount: 25_000_000n,
+    asset: 'USDC',
+    rail: 'stellar.wallet',
+    outcome: 'paid',
+    createdAt: at,
+    updatedAt: at,
+    ...over,
+  };
+}
 
 // One project's rows, one in every tenant table.
 interface Rows {
@@ -176,6 +201,9 @@ async function rows(context: ProjectContext): Promise<Rows> {
       lifetimeSeconds: 1800,
     });
     await embedSettings.setAllowedOrigins(tx, [origin]);
+    await consoleMandates.register(tx, { mandateId: world.mandateId, kind: 'registry' });
+    await consoleMandates.setRecipients(tx, world.mandateId, [{ label: 'alice' }]);
+    await receiptLog.upsert(tx, world.mandateId, consoleReceipt());
     return {
       tokenId: created.id,
       signingRequestId: request.id,
@@ -187,6 +215,12 @@ async function rows(context: ProjectContext): Promise<Rows> {
       sessionId: session.id,
     };
   });
+  // Only the console's definer functions reach this table, so the world plants
+  // its row as the owner, as a console wallet's first mandate would.
+  await admin.query(
+    'insert into ujira.console_tenants (principal_id, project_id, tenant_key) values ($1, $2, $3)',
+    [context.principalId, context.projectId, `wallet:${testAccount()}`],
+  );
   const create = async () =>
     db
       .tenant(context)
@@ -1163,6 +1197,46 @@ const cases: Record<string, () => Promise<void>> = {
     );
     expect(counted).toBe(stored.rows[0]?.count);
     expect(stats.approvalsWaiting).toBe(2);
+  },
+
+  // Console store.
+  'consoleMandates.register': async () => {
+    await refused(async (tx) =>
+      consoleMandates.register(tx, { mandateId: a.first.world.mandateId, kind: 'registry' }),
+    );
+  },
+  'consoleMandates.get': async () => {
+    await reaches(
+      async (tx, id) => consoleMandates.get(tx, id),
+      (r) => r.world.mandateId,
+    );
+  },
+  'consoleMandates.setRecipients': async () => {
+    await refused(async (tx) =>
+      consoleMandates.setRecipients(tx, a.first.world.mandateId, [{ label: 'all' }]),
+    );
+  },
+  'receiptLog.upsert': async () => {
+    await refused(async (tx) =>
+      receiptLog.upsert(tx, a.first.world.mandateId, consoleReceipt({ outcome: 'blocked' })),
+    );
+  },
+  'receiptLog.find': async () => {
+    await reaches(
+      async (tx, id) => receiptLog.find(tx, id, CONSOLE_TASK),
+      (r) => r.world.mandateId,
+    );
+  },
+  'receiptLog.list': async () => {
+    const list = async (rows: Rows) =>
+      acrossA(async (tx) => receiptLog.list(tx, rows.world.mandateId));
+    expect((await list(a.second)).map((r) => r.taskId)).toEqual([CONSOLE_TASK]);
+    expect(await list(b.first)).toEqual([]);
+    expect(await list(b.second)).toEqual([]);
+  },
+  'receiptLog.count': async () => {
+    // One receipt per project: both of A's under scope all, none of B's.
+    expect(await acrossA(async (tx) => receiptLog.count(tx))).toBe(2);
   },
 
   // Embed.

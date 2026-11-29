@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Qomira Labs
+
+// The console registry and the receipt log in Postgres, for UJIRA_STORE=postgres.
+// With the files, nothing here runs and the server builds both as it always has.
+
+import type { Settings } from '../config.js';
+import { PostgresRegistry } from '../console/postgres-registry.js';
+import type { RegistryStore } from '../console/registry.js';
+import type { AccountParser, Database } from '../db/index.js';
+import type { ReceiptStore } from '../receipts/log.js';
+import { PostgresReceiptStore } from '../receipts/postgres-store.js';
+import { ConsoleTenants } from '../tenancy/console-tenants.js';
+
+/** USDC's scale on Stellar, the one token the console's mandates hold. */
+const STELLAR_USDC_SCALE = 7;
+
+export interface ConsoleStores {
+  /** The receipt log, built on the engine's adapter so every address is written its way. */
+  receipts(adapter: AccountParser & { readonly network: string }): ReceiptStore;
+  /** Reads the registry; called once the receipt log exists, so the two share one tenant cache. */
+  registry(): Promise<RegistryStore>;
+}
+
+export function postgresStores(o: {
+  readonly db: Database;
+  readonly settings: Settings;
+}): ConsoleStores {
+  let tenants: ConsoleTenants | undefined;
+  return {
+    receipts(adapter) {
+      tenants = new ConsoleTenants({
+        db: o.db,
+        accounts: adapter,
+        network: adapter.network,
+        asset: o.settings.assetCode,
+        scale: STELLAR_USDC_SCALE,
+      });
+      return new PostgresReceiptStore({
+        db: o.db,
+        tenants,
+        publicDemo: (contract) => contract === o.settings.mandateId,
+      });
+    },
+    async registry() {
+      if (tenants === undefined) {
+        throw new Error('the receipt log is built before the registry, on the engine adapter');
+      }
+      return PostgresRegistry.open({ db: o.db, tenants, agent: o.settings.agent.publicKey });
+    },
+  };
+}

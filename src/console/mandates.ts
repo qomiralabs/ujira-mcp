@@ -14,13 +14,13 @@ import { PayoutEngine } from '../engine/engine.js';
 import type { Log } from '../log.js';
 import { legacyRailName, type PayoutRail } from '../rails/rail.js';
 import { WalletRail } from '../rails/wallet.js';
-import type { Receipt, ReceiptLog } from '../receipts/log.js';
+import type { Receipt, ReceiptStore } from '../receipts/log.js';
 import type { ConsoleExtension } from './extension.js';
 import type { MandateEntry } from './registry.js';
 
 export interface MandateServices {
   readonly adapter: StellarChainAdapter;
-  readonly receipts: ReceiptLog;
+  readonly receipts: ReceiptStore;
   readonly agent: TxSigner;
   readonly executor: TxSigner;
   /** Rails beyond the wallet rail come only from here. */

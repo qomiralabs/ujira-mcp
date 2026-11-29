@@ -74,6 +74,23 @@ export interface Answer {
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
+export interface Clock {
+  now(): number;
+  sleep(ms: number): Promise<void>;
+}
+
+export const realClock: Clock = {
+  now: () => Date.now(),
+  sleep: (ms) =>
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, ms);
+    }),
+};
+
+/** A read answered 503 is tried this many times in all, waiting longer each time. */
+export const READ_ATTEMPTS = 4;
+export const READ_RETRY_MS = 5_000;
+
 /** A small /v1 client. The base URL is also the origin the server was told it is served from. */
 export class V1Client {
   readonly origin: string;
@@ -82,6 +99,7 @@ export class V1Client {
     base: string,
     private readonly fetcher: Fetch = (url, init) => fetch(url, init),
     private readonly timeoutMs = 180_000,
+    private readonly clock: Clock = realClock,
   ) {
     this.origin = new URL(base).origin;
   }
@@ -116,9 +134,18 @@ export class V1Client {
     return { status: res.status, json, cookies: res.headers.getSetCookie() };
   }
 
-  /** Throws ApiFailure on any answer outside 2xx. */
+  /**
+   * Throws ApiFailure on any answer outside 2xx. A read answered 503, when
+   * the chain or the database did not answer in time, is asked again a few
+   * times first; a write never is, since it may have happened.
+   */
   async call(method: string, path: string, o: CallOptions = {}): Promise<Json> {
-    const answer = await this.raw(method, path, o);
+    let answer = await this.raw(method, path, o);
+    for (let attempt = 1; attempt < READ_ATTEMPTS; attempt++) {
+      if (method.toUpperCase() !== 'GET' || answer.status !== 503) break;
+      await this.clock.sleep(READ_RETRY_MS * attempt);
+      answer = await this.raw(method, path, o);
+    }
     if (answer.status < 200 || answer.status > 299) {
       const error = answer.json['error'] as { code?: unknown } | undefined;
       const code = typeof error?.code === 'string' ? error.code : 'UNKNOWN';
@@ -131,19 +158,6 @@ export class V1Client {
     return answer.json;
   }
 }
-
-export interface Clock {
-  now(): number;
-  sleep(ms: number): Promise<void>;
-}
-
-export const realClock: Clock = {
-  now: () => Date.now(),
-  sleep: (ms) =>
-    new Promise<void>((resolve) => {
-      setTimeout(resolve, ms);
-    }),
-};
 
 export class WaitTimeout extends Error {
   constructor(what: string, last: string) {
@@ -182,6 +196,49 @@ export async function waitFor<T>(o: WaitOptions<T>): Promise<T> {
     if (verdict === 'stop') throw new WaitStopped(o.what, o.describe(value));
     if (clock.now() >= deadline) throw new WaitTimeout(o.what, o.describe(value));
     await clock.sleep(o.intervalMs);
+  }
+}
+
+/**
+ * A request that got no answer at all: a dropped connection, a name that did
+ * not resolve, a time out. An HTTP answer, even an error, is never one.
+ */
+export function isNetworkFailure(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if ('response' in error && (error as { response?: unknown }).response !== undefined) {
+    return false;
+  }
+  const code = (error as { code?: unknown }).code;
+  return (
+    (error instanceof TypeError && error.message === 'fetch failed') ||
+    error.name === 'TimeoutError' ||
+    error.name === 'AbortError' ||
+    (typeof code === 'string' &&
+      /^(ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH)$/.test(code))
+  );
+}
+
+/** A short public reason for an error: its message and, for a network failure, its code. */
+export function reasonOf(error: unknown): string {
+  if (!(error instanceof Error)) return 'failed';
+  const cause = error.cause as { code?: unknown } | undefined;
+  const code = typeof cause?.code === 'string' ? ` (${cause.code})` : '';
+  return `${error.message}${code}`;
+}
+
+/** Runs `work` again after a network failure, up to `attempts` times in all. */
+export async function retryNetwork<T>(
+  work: () => Promise<T>,
+  attempts = 4,
+  clock: Clock = realClock,
+): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await work();
+    } catch (error) {
+      if (!isNetworkFailure(error) || attempt >= attempts) throw error;
+      await clock.sleep(3_000 * attempt);
+    }
   }
 }
 

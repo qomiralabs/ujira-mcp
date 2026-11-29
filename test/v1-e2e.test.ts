@@ -18,8 +18,13 @@ import {
   evidenceText,
   horizonAmount,
   horizonMinor,
+  isNetworkFailure,
   missingSettings,
   payoutVerdict,
+  READ_ATTEMPTS,
+  READ_RETRY_MS,
+  reasonOf,
+  retryNetwork,
   sessionCookieFrom,
   V1Client,
   waitFor,
@@ -177,6 +182,50 @@ describe('V1Client', () => {
     expect((failure as Error).message).toBe('NOT_FOUND (HTTP 404) from GET /v1/receipts');
   });
 
+  const unavailable = { error: { code: 'CHAIN_UNAVAILABLE', message: 'try again' } };
+
+  function sequence(statuses: number[]): { fetcher: Fetch; calls: () => number } {
+    let calls = 0;
+    return {
+      calls: () => calls,
+      fetcher: () => {
+        const status = statuses[Math.min(calls, statuses.length - 1)] ?? 500;
+        calls += 1;
+        return Promise.resolve(
+          new Response(JSON.stringify(status === 503 ? unavailable : { ok: true }), { status }),
+        );
+      },
+    };
+  }
+
+  it('asks a read again after a 503, waiting longer each time', async () => {
+    const clock = fakeClock();
+    const { fetcher, calls } = sequence([503, 503, 200]);
+    const api = new V1Client('http://127.0.0.1:8080', fetcher, 1_000, clock);
+    expect(await api.call('GET', '/v1/mandates/x', { key: 'k' })).toEqual({ ok: true });
+    expect(calls()).toBe(3);
+    expect(clock.slept).toEqual([READ_RETRY_MS, 2 * READ_RETRY_MS]);
+  });
+
+  it('gives up on a read after its attempts, with the code', async () => {
+    const { fetcher, calls } = sequence([503]);
+    const api = new V1Client('http://127.0.0.1:8080', fetcher, 1_000, fakeClock());
+    await expect(api.call('GET', '/v1/mandates/x', { key: 'k' })).rejects.toMatchObject({
+      status: 503,
+      code: 'CHAIN_UNAVAILABLE',
+    });
+    expect(calls()).toBe(READ_ATTEMPTS);
+  });
+
+  it('never sends a write twice', async () => {
+    const { fetcher, calls } = sequence([503, 200]);
+    const api = new V1Client('http://127.0.0.1:8080', fetcher, 1_000, fakeClock());
+    await expect(api.call('POST', '/v1/payouts', { key: 'k', body: {} })).rejects.toMatchObject({
+      status: 503,
+    });
+    expect(calls()).toBe(1);
+  });
+
   it('reads an answer that is not JSON as UNKNOWN', async () => {
     const fetcher: Fetch = () => Promise.resolve(new Response('bad gateway', { status: 502 }));
     await expect(
@@ -228,6 +277,67 @@ describe('waitFor', () => {
     }).catch((e: unknown) => e);
     expect(failure).toBeInstanceOf(WaitTimeout);
     expect((failure as Error).message).toContain('pending_approval');
+  });
+});
+
+describe('retryNetwork', () => {
+  const dropped = () => new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
+
+  it('tries again after a dropped connection, then answers', async () => {
+    const clock = fakeClock();
+    let calls = 0;
+    const got = await retryNetwork(
+      () => {
+        calls += 1;
+        return calls < 3 ? Promise.reject(dropped()) : Promise.resolve('ok');
+      },
+      4,
+      clock,
+    );
+    expect(got).toBe('ok');
+    expect(clock.slept).toEqual([3_000, 6_000]);
+  });
+
+  it('gives up after its attempts with the last failure', async () => {
+    let calls = 0;
+    const failure = await retryNetwork(
+      () => {
+        calls += 1;
+        return Promise.reject(dropped());
+      },
+      3,
+      fakeClock(),
+    ).catch((e: unknown) => e);
+    expect(calls).toBe(3);
+    expect(reasonOf(failure)).toBe('fetch failed (ECONNRESET)');
+  });
+
+  it('never repeats a request that got an answer', async () => {
+    let calls = 0;
+    const answered = Object.assign(new Error('Request failed with status code 400'), {
+      response: { status: 400 },
+    });
+    await expect(
+      retryNetwork(
+        () => {
+          calls += 1;
+          return Promise.reject(answered);
+        },
+        4,
+        fakeClock(),
+      ),
+    ).rejects.toBe(answered);
+    expect(calls).toBe(1);
+  });
+
+  it('knows a network failure from anything else', () => {
+    expect(isNetworkFailure(dropped())).toBe(true);
+    expect(isNetworkFailure(new DOMException('late', 'TimeoutError'))).toBe(true);
+    expect(isNetworkFailure(Object.assign(new Error('x'), { code: 'EAI_AGAIN' }))).toBe(true);
+    expect(isNetworkFailure(new Error('check failed: something'))).toBe(false);
+    expect(isNetworkFailure(new TypeError('not a function'))).toBe(false);
+    expect(isNetworkFailure('fetch failed')).toBe(false);
+    expect(reasonOf('x')).toBe('failed');
   });
 });
 

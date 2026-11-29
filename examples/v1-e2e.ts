@@ -52,13 +52,14 @@ import {
 import { TESTNET_FRIENDBOT_URL, TESTNET_HORIZON_URL } from '../src/chain/stellar/network.js';
 import { TESTNET_USDC_ISSUER } from '../src/chain/stellar/testnet.js';
 import {
-  ApiFailure,
+  reasonOf,
   evidenceText,
   horizonAmount,
   horizonMinor,
   missingSettings,
   payoutVerdict,
   realClock,
+  retryNetwork,
   RUN_SECRET_NAMES,
   sessionCookieFrom,
   USDC_UNIT,
@@ -118,9 +119,11 @@ async function friendbot(address: string): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     let status: number;
     try {
-      const res = await fetch(`${TESTNET_FRIENDBOT_URL}/?addr=${encodeURIComponent(address)}`, {
-        signal: AbortSignal.timeout(60_000),
-      });
+      const res = await retryNetwork(() =>
+        fetch(`${TESTNET_FRIENDBOT_URL}/?addr=${encodeURIComponent(address)}`, {
+          signal: AbortSignal.timeout(60_000),
+        }),
+      );
       status = res.status;
     } catch {
       status = 0;
@@ -134,7 +137,7 @@ async function friendbot(address: string): Promise<void> {
 
 /** A classic transaction from `source`, paid by it, through Horizon. */
 async function classic(source: Keypair, ops: readonly xdr.Operation[]): Promise<string> {
-  const account = await horizon.loadAccount(source.publicKey());
+  const account = await retryNetwork(() => horizon.loadAccount(source.publicKey()));
   const builder = new TransactionBuilder(account, {
     fee: '10000',
     networkPassphrase: Networks.TESTNET,
@@ -143,7 +146,9 @@ async function classic(source: Keypair, ops: readonly xdr.Operation[]): Promise<
   const tx = builder.setTimeout(120).build();
   tx.sign(source);
   try {
-    const sent = await horizon.submitTransaction(tx);
+    // Sending the same signed envelope again cannot apply it twice: its
+    // sequence number is spent by the first that lands.
+    const sent = await retryNetwork(() => horizon.submitTransaction(tx));
     return sent.hash;
   } catch (error) {
     // Only the result codes reach the message: they are public and say what
@@ -158,7 +163,7 @@ async function classic(source: Keypair, ops: readonly xdr.Operation[]): Promise<
 }
 
 async function usdcOf(address: string): Promise<bigint> {
-  const account = await horizon.loadAccount(address);
+  const account = await retryNetwork(() => horizon.loadAccount(address));
   const line = account.balances.find(
     (b) =>
       'asset_code' in b &&
@@ -580,18 +585,15 @@ async function main(): Promise<number> {
     );
     result = 'passed';
   } catch (error) {
-    const message =
-      error instanceof ApiFailure || error instanceof Error ? error.message : 'failed';
-    process.stderr.write(`v1-e2e: failed at "${currentStep}": ${message}\n`);
+    // An ApiFailure says its code, status and path; nothing else is shown.
+    process.stderr.write(`v1-e2e: failed at "${currentStep}": ${reasonOf(error)}\n`);
   } finally {
     // Each runs even when one before it fails, so test USDC goes back to the treasury.
     for (const cleanup of cleanups) {
       try {
         await cleanup.work();
       } catch (error) {
-        process.stderr.write(
-          `v1-e2e: cleanup ${cleanup.name} failed: ${error instanceof Error ? error.message : 'unknown'}\n`,
-        );
+        process.stderr.write(`v1-e2e: cleanup ${cleanup.name} failed: ${reasonOf(error)}\n`);
       }
     }
   }
@@ -616,7 +618,7 @@ main().then(
     process.exit(code);
   },
   (error: unknown) => {
-    process.stderr.write(`v1-e2e: ${error instanceof Error ? error.message : 'failed'}\n`);
+    process.stderr.write(`v1-e2e: ${reasonOf(error)}\n`);
     process.exit(1);
   },
 );

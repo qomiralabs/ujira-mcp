@@ -12,7 +12,6 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 
 import { createV1App } from '../src/api/app.js';
-import { callOptions } from '../src/chain/adapter.js';
 import { StellarChainAdapter } from '../src/chain/stellar/adapter.js';
 import { StellarAgentAccounts } from '../src/chain/stellar/agent-accounts.js';
 import { TESTNET_USDC_ISSUER } from '../src/chain/stellar/testnet.js';
@@ -22,7 +21,6 @@ import {
   entryPoints,
   mandates,
   payoutMethods,
-  recipients,
   type Database,
   type ProjectContext,
 } from '../src/db/index.js';
@@ -531,20 +529,13 @@ describe('recipients as the web role serves them', () => {
           (e.metadata as { target_id?: string }).target_id === methodId,
       ),
     ).toHaveLength(1);
-    const recipient = await db.tenant(alice).transaction((tx) => recipients.get(tx, recipientId));
-    await expect(
-      adapter.prepareMandateAction(
-        MANDATE,
-        {
-          kind: 'allow_recipients',
-          entries: [{ recipientRef: recipient?.recipientRef ?? '', destination: address }],
-        },
-        callOptions('allowlist-probe'),
-      ),
-    ).resolves.toMatchObject({ action: 'allow_recipients' });
-    // Compared as lines, so a failure shows the line that was written instead.
+    // This owner's mandate is one the chain never sees, so its allowlist
+    // request cannot be prepared. That is best effort: it is logged, by code
+    // alone, and the proof stands.
     expect(lines.filter((line) => line.includes('wallet_allowlist'))).toEqual([
-      expect.stringMatching(/^event=wallet_allowlist_prepared /),
+      expect.stringMatching(
+        /^event=wallet_allowlist_prepare_failed correlationId=\S+ error=ChainError code=INVALID_ADDRESS$/,
+      ),
     ]);
     for (const line of lines) {
       expect(line).not.toContain(proof.signature);

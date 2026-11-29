@@ -18,6 +18,7 @@
 // accepts.
 
 import { createAuthenticate } from '../api/authenticate.js';
+import type { V1Context } from '../api/context.js';
 import { databaseIdempotencyStore } from '../api/idempotency-store.js';
 import type { V1RateLimit } from '../api/rate-limit.js';
 import type { Route } from '../api/route.js';
@@ -27,6 +28,7 @@ import { embedSessionRoutes } from '../api/routes/embed-sessions.js';
 import {
   EMBED_WIDGET_PATHS,
   embedAuthenticate,
+  embedRefusalOrigin,
   embedWidgetRoutes,
 } from '../api/routes/embed-widget.js';
 import { mandateRoutes } from '../api/routes/mandates.js';
@@ -119,6 +121,8 @@ export interface V1Routes {
   readonly agentKeys: AgentKeyService;
   /** The paths a page on another origin may call: the embed widget's. */
   readonly crossOrigin: readonly string[];
+  /** Which page may read a refusal on those paths that no route decided on. */
+  readonly refusalOrigin: (c: V1Context) => Promise<string | undefined>;
   /** For createV1App, which puts it in front of every /v1 request. */
   readonly rateLimit: V1RateLimit;
 }
@@ -247,6 +251,13 @@ export function v1Routes(o: V1RoutesOptions): V1Routes {
     }),
   );
 
+  // One check for the widget's routes and for refusals made before them, so
+  // the page that may read a 429 is the page that may read the answer.
+  const embedTokens = createEmbedAuthenticator({
+    store: databaseEmbedTokenStore(db),
+    environment,
+    appOrigin: o.origin,
+  });
   routes.push(
     ...embedSessionRoutes({
       service: createEmbedSessionService({ db, environment }),
@@ -270,15 +281,15 @@ export function v1Routes(o: V1RoutesOptions): V1Routes {
         destinationAsset: RECIPIENT_DESTINATION_ASSET,
         log,
       }),
-      authenticate: embedAuthenticate(
-        createEmbedAuthenticator({
-          store: databaseEmbedTokenStore(db),
-          environment,
-          appOrigin: o.origin,
-        }),
-      ),
+      authenticate: embedAuthenticate(embedTokens),
     }),
   );
   const limiter = createRateLimiter(databaseBucketStore(db), o.addressKey, o.rateLimits);
-  return { routes, agentKeys, crossOrigin: EMBED_WIDGET_PATHS, rateLimit: { limiter, tokens } };
+  return {
+    routes,
+    agentKeys,
+    crossOrigin: EMBED_WIDGET_PATHS,
+    refusalOrigin: embedRefusalOrigin(embedTokens, log),
+    rateLimit: { limiter, tokens },
+  };
 }

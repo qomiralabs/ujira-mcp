@@ -259,7 +259,13 @@ export function stepView(step: StepId, ctx: StepContext): TemplateResult {
 /** Before the first question, or instead of it. */
 export type Waiting =
   | { kind: 'loading' }
-  | { kind: 'failed'; retry: () => void; reference: string }
+  | {
+      kind: 'failed';
+      retry: () => void;
+      reference: string;
+      /** Why, such as how long to wait; could not connect when left out. */
+      message?: { key: MessageKey; values?: Readonly<Record<string, string>> };
+    }
   | { kind: 'stopped'; key: MessageKey; reference: string };
 
 /** A refusal's reference with the words around it, or nothing when UJIRA gave none. */
@@ -284,7 +290,10 @@ export function waitingView(t: Translate, state: Waiting): TemplateResult {
       state.retry();
     }}
   >
-    ${alertBlock(t('widget.loadFailed'), withReference(t, state.reference))}
+    ${alertBlock(
+      t(state.message?.key ?? 'widget.loadFailed', state.message?.values),
+      withReference(t, state.reference),
+    )}
     ${primaryAction({ label: t('widget.retry'), busy: false })}
   </form>`;
 }

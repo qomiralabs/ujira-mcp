@@ -610,6 +610,36 @@ describe('when it cannot start', () => {
     expect(referenceText()).toBe('r-503');
   });
 
+  it('says how many seconds to wait when UJIRA is taking too many requests', async () => {
+    const limited = (seconds: number) =>
+      Promise.reject(
+        new ApiProblem({
+          status: 429,
+          code: 'RATE_LIMITED',
+          requestId: 'r-429',
+          retryAfterSeconds: seconds,
+        }),
+      );
+    const client = fakeClient();
+    let session = true;
+    widget = document.createElement(TAG_NAME);
+    widget.client = {
+      ...client,
+      session: () => (session ? limited(20) : client.session()),
+      addMethod: () => limited(1),
+    };
+    document.body.replaceChildren(widget);
+    await settle();
+    expect(alertText()).toBe('Too many requests just now. Try again in 20 seconds.');
+    expect(referenceText()).toBe('r-429');
+    session = false;
+    await submit();
+    await typeAddress();
+    expect(widget.currentStep).toBe('address');
+    expect(alertText()).toBe('Too many requests just now. Try again in 1 second.');
+    expect(referenceText()).toBe('r-429');
+  });
+
   it('says so when UJIRA cannot be reached, and tries again when asked', async () => {
     const client = fakeClient();
     let fail = true;

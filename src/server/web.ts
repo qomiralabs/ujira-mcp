@@ -45,11 +45,12 @@ import type { Heartbeats } from '../worker/heartbeat.js';
 import { observabilityFromEnv } from './observability.js';
 import type { RoleHandle } from './run.js';
 import { postgresStores } from './stores.js';
-import { v1Routes } from './v1-routes.js';
+import { v1Routes, type V1Routes } from './v1-routes.js';
 
 interface SignInWiring {
   readonly routes: Route[];
   readonly crossOrigin: readonly string[];
+  readonly refusalOrigin: V1Routes['refusalOrigin'];
   readonly agentKeys: AgentKeyService;
   readonly rateLimit: V1RateLimit;
 }
@@ -278,7 +279,9 @@ export async function startWeb(
         log,
         routes: signIn?.routes ?? [],
         crossOrigin: signIn?.crossOrigin ?? [],
-        ...(signIn === undefined ? {} : { rateLimit: signIn.rateLimit }),
+        ...(signIn === undefined
+          ? {}
+          : { rateLimit: signIn.rateLimit, refusalOrigin: signIn.refusalOrigin }),
       }).app,
     ),
     deepHealth: observe.deepHealth,

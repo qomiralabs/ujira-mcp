@@ -18,6 +18,7 @@ import type * as z from 'zod/mini';
 
 import {
   ErrorEnvelope,
+  MAX_RETRY_AFTER_SECONDS,
   OnboardingSession,
   Problem,
   SavedMethod,
@@ -94,6 +95,18 @@ export type Call = <T>(
   body?: unknown,
 ) => Promise<T>;
 
+/**
+ * Retry-After as a whole number of seconds the widget can say out loud. UJIRA
+ * sends seconds; a date, a fraction or a wait past the cap reads as no count.
+ * A page on another origin sees the header only because UJIRA exposes it.
+ */
+function retryAfterOf(headers: Headers): number | undefined {
+  const raw = headers.get('retry-after')?.trim() ?? '';
+  if (!/^\d{1,5}$/.test(raw)) return undefined;
+  const seconds = Number(raw);
+  return seconds >= 1 && seconds <= MAX_RETRY_AFTER_SECONDS ? seconds : undefined;
+}
+
 function segment(value: string): string {
   return encodeURIComponent(value);
 }
@@ -127,11 +140,13 @@ export function httpClient(options: HttpClientOptions): OnboardingClient {
         throw new ApiUnreachable(`status ${String(response.status)} without an error body`);
       }
       const { code, reason, requestId } = envelope.data.error;
+      const retryAfterSeconds = retryAfterOf(response.headers);
       throw new ApiProblem({
         status: response.status,
         code,
         ...(reason === undefined ? {} : { reason }),
         ...(requestId === undefined ? {} : { requestId }),
+        ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
       });
     }
     const parsed = schema.safeParse(json);

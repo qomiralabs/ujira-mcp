@@ -5,7 +5,8 @@
 // memory and onboarding and wallet proof service stubs: only an embed token
 // gets in, only
 // from a page its project allows, only for its own recipient, and a page on
-// another origin can read the answer exactly when its token allows it. An
+// another origin can read the answer exactly when its token allows it, a
+// refusal made before the route ran included, such as the rate limit's. An
 // embed token is refused on every route that is not the widget's.
 
 import { randomUUID } from 'node:crypto';
@@ -14,9 +15,10 @@ import { describe, expect, it } from 'vitest';
 
 import { createEmbedAuthenticator, type EmbedTokenLookup } from '../../auth/embed-auth.js';
 import { issueEmbedToken } from '../../auth/embed-token.js';
+import { createRateLimiter, type BucketStore } from '../../auth/rate-limit.js';
 import { createTokenAuthenticator } from '../../auth/token-auth.js';
 import { issueToken } from '../../auth/token.js';
-import type { PayoutMethod } from '../../db/index.js';
+import { DatabaseUnavailableError, type PayoutMethod } from '../../db/index.js';
 import {
   EmbedError,
   type EmbedOnboardingService,
@@ -34,6 +36,7 @@ import { embedSessionRoutes } from './embed-sessions.js';
 import {
   EMBED_WIDGET_PATHS,
   embedAuthenticate,
+  embedRefusalOrigin,
   embedWidgetApiError,
   embedWidgetRoutes,
 } from './embed-widget.js';
@@ -56,9 +59,32 @@ interface Proved {
   readonly correlationId: string;
 }
 
+/** Buckets that never refill, so a test spends a budget and sees the next request refused. */
+function drainingBuckets(): BucketStore {
+  const left = new Map<string, number>();
+  return {
+    take: (buckets) =>
+      Promise.resolve(
+        buckets.map((b) => {
+          const tokens = left.get(b.key) ?? b.capacity;
+          const allowed = tokens >= 1;
+          const after = allowed ? tokens - 1 : tokens;
+          left.set(b.key, after);
+          return { key: b.key, allowed, tokens: after };
+        }),
+      ),
+  };
+}
+
+interface HarnessOptions {
+  /** Requests one client address may make before it is refused; unlimited when left out. */
+  readonly addressBudget?: number;
+}
+
 function harness(
   over: Partial<EmbedOnboardingService> = {},
   proofsOver: Partial<WalletProofService> = {},
+  options: HarnessOptions = {},
 ) {
   const issued = issueEmbedToken('test');
   const lookup: EmbedTokenLookup = {
@@ -118,16 +144,23 @@ function harness(
     },
     ...proofsOver,
   };
-  const embed = embedAuthenticate(
-    createEmbedAuthenticator({
-      store: {
-        find: (hash) =>
-          Promise.resolve(live.value && hash.equals(issued.secretSha256) ? lookup : undefined),
+  const store = { finds: 0, down: false };
+  const authenticator = createEmbedAuthenticator({
+    store: {
+      find: (hash) => {
+        store.finds += 1;
+        if (store.down) return Promise.reject(new DatabaseUnavailableError('connect_failed'));
+        return Promise.resolve(live.value && hash.equals(issued.secretSha256) ? lookup : undefined);
       },
-      environment: 'test',
-      appOrigin: APP,
-    }),
-  );
+    },
+    environment: 'test',
+    appOrigin: APP,
+  });
+  const embed = embedAuthenticate(authenticator);
+  const lines: string[] = [];
+  const log = (line: string): void => {
+    lines.push(line);
+  };
   // Keys and sessions as the server wires them, with no key known at all.
   const tokens = createTokenAuthenticator({
     store: {
@@ -153,6 +186,19 @@ function harness(
       }),
     ],
     crossOrigin: EMBED_WIDGET_PATHS,
+    refusalOrigin: embedRefusalOrigin(authenticator, log),
+    log,
+    ...(options.addressBudget === undefined
+      ? {}
+      : {
+          rateLimit: {
+            limiter: createRateLimiter(drainingBuckets(), new Uint8Array(32), {
+              apiKey: { capacity: 100, refillPerSecond: 1 },
+              clientAddress: { capacity: options.addressBudget, refillPerSecond: 1 },
+            }),
+            tokens,
+          },
+        }),
   });
   const send = async (
     method: string,
@@ -175,7 +221,7 @@ function harness(
       body: text === '' ? undefined : (JSON.parse(text) as unknown),
     };
   };
-  return { token: issued.token, lookup, live, added, proved, send };
+  return { token: issued.token, lookup, live, store, added, proved, lines, send };
 }
 
 function codeOf(body: unknown): string {
@@ -512,6 +558,103 @@ describe('cross origin', () => {
     const other = await send('OPTIONS', '/v1/embed/sessions', { origin: SHOP });
     expect(other.status).toBe(404);
     expect(other.headers.get('access-control-allow-origin')).toBeNull();
+  });
+});
+
+describe('a refusal made before the route ran', () => {
+  const allowed = (token: string) => ({ authorization: `Bearer ${token}`, origin: SHOP });
+
+  function expectReadable(headers: Headers, origin: string): void {
+    expect(headers.get('access-control-allow-origin')).toBe(origin);
+    expect(headers.get('vary')).toBe('Origin');
+    const exposed = (headers.get('access-control-expose-headers') ?? '')
+      .split(',')
+      .map((name) => name.trim().toLowerCase());
+    expect(exposed).toEqual(expect.arrayContaining(['retry-after', 'ujira-request-id']));
+  }
+
+  it('lets a page its project allows read the 429 once its address spent its budget', async () => {
+    const { token, lookup, send } = harness({}, {}, { addressBudget: 2 });
+    const path = `/v1/embed/recipients/${lookup.recipientId}/methods`;
+    expect((await send('GET', '/v1/embed/onboarding', allowed(token))).status).toBe(200);
+    expect((await send('POST', path, allowed(token), wallet)).status).toBe(201);
+    for (const [method, at, body] of [
+      ['GET', '/v1/embed/onboarding', undefined],
+      ['POST', path, wallet],
+    ] as const) {
+      const answer = await send(method, at, allowed(token), body);
+      expect([answer.status, codeOf(answer.body)]).toEqual([429, 'RATE_LIMITED']);
+      expect(answer.headers.get('retry-after')).toBe('1');
+      expectReadable(answer.headers, SHOP);
+    }
+  });
+
+  it('exposes Retry-After on every answer the page may read, not only refusals', async () => {
+    const { token, send } = harness({}, {}, { addressBudget: 5 });
+    const answer = await send('GET', '/v1/embed/onboarding', allowed(token));
+    expect(answer.status).toBe(200);
+    expectReadable(answer.headers, SHOP);
+  });
+
+  it('lets no page its project did not allow read the 429', async () => {
+    const { token, send } = harness({}, {}, { addressBudget: 1 });
+    const evil = { authorization: `Bearer ${token}`, origin: 'https://evil.example.com' };
+    expect((await send('GET', '/v1/embed/onboarding', evil)).status).toBe(403);
+    const answer = await send('GET', '/v1/embed/onboarding', evil);
+    expect([answer.status, codeOf(answer.body)]).toEqual([429, 'RATE_LIMITED']);
+    expect(answer.headers.get('access-control-allow-origin')).toBeNull();
+    expect(answer.headers.get('access-control-expose-headers')).toBeNull();
+  });
+
+  it('lets no page read a 429 sent with a token that is not live, or with none', async () => {
+    const { token, live, send } = harness({}, {}, { addressBudget: 0 });
+    live.value = false;
+    for (const headers of [allowed(token), { origin: SHOP }]) {
+      const answer = await send('GET', '/v1/embed/onboarding', headers);
+      expect(answer.status).toBe(429);
+      expect(answer.headers.get('access-control-allow-origin')).toBeNull();
+    }
+  });
+
+  it('lets an allowed page read a body refused before the route looked at the token', async () => {
+    const { token, lookup, send } = harness();
+    const path = `/v1/embed/recipients/${lookup.recipientId}/methods`;
+    const tooLarge = await send('POST', path, allowed(token), { pad: 'x'.repeat(70_000) });
+    expect([tooLarge.status, codeOf(tooLarge.body)]).toEqual([413, 'PAYLOAD_TOO_LARGE']);
+    expectReadable(tooLarge.headers, SHOP);
+    const outside = await send('POST', path, allowed(token), {});
+    expect([outside.status, codeOf(outside.body)]).toEqual([400, 'INVALID_REQUEST']);
+    expectReadable(outside.headers, SHOP);
+  });
+
+  it("never checks a token twice when the route's own check refused it", async () => {
+    const { token, store, send } = harness();
+    const evil = { authorization: `Bearer ${token}`, origin: 'https://evil.example.com' };
+    expect((await send('GET', '/v1/embed/onboarding', evil)).status).toBe(403);
+    expect(store.finds).toBe(1);
+    store.down = true;
+    const outage = await send('GET', '/v1/embed/onboarding', allowed(token));
+    expect([outage.status, codeOf(outage.body)]).toEqual([503, 'DB_UNAVAILABLE']);
+    expect(store.finds).toBe(2);
+  });
+
+  it('leaves a refusal unreadable when the token cannot be checked, and says so', async () => {
+    const { token, store, lines, send } = harness({}, {}, { addressBudget: 0 });
+    store.down = true;
+    const answer = await send('GET', '/v1/embed/onboarding', allowed(token));
+    expect([answer.status, codeOf(answer.body)]).toEqual([429, 'RATE_LIMITED']);
+    expect(answer.headers.get('access-control-allow-origin')).toBeNull();
+    const failed = lines.filter((l) => l.startsWith('event=v1_refusal_cors_failed'));
+    expect(failed).toHaveLength(1);
+    expect(failed[0]).toContain('reason=connect_failed');
+    expect(failed[0]).not.toContain(token);
+  });
+
+  it('answers a preflight the same, whoever asks', async () => {
+    const { send } = harness({}, {}, { addressBudget: 5 });
+    const answer = await send('OPTIONS', '/v1/embed/onboarding', { origin: SHOP });
+    expect(answer.status).toBe(204);
+    expect(answer.headers.get('access-control-allow-origin')).toBe('*');
   });
 });
 

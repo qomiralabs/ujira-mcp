@@ -11,7 +11,7 @@
 
 import { randomUUID } from 'node:crypto';
 
-import { Hono } from 'hono';
+import { Hono, type MiddlewareHandler } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { routePath } from 'hono/route';
 
@@ -34,9 +34,16 @@ export interface V1AppOptions {
   /**
    * Paths, as Hono patterns, that a page on another origin may call: the
    * embed widget's. Their CORS preflight is answered here. Whether a page may
-   * read the answer is each route's decision, through `corsOrigin`.
+   * read the answer is each route's decision, through `corsOrigin`, or for a
+   * refusal no route made, `refusalOrigin`'s.
    */
   readonly crossOrigin?: readonly string[];
+  /**
+   * For a refusal on a cross origin path that no route decided on, such as
+   * the rate limit's: the page origin that may read it, or undefined. Without
+   * it the page sees no answer at all, only a network error.
+   */
+  readonly refusalOrigin?: (c: V1Context) => Promise<string | undefined>;
   /**
    * Limits every request, matched or not. Left out only where there is no
    * database to keep buckets in, which also means no route that needs one.
@@ -52,6 +59,17 @@ const PREFLIGHT_HEADERS: Readonly<Record<string, string>> = {
   'access-control-allow-headers': 'authorization, content-type, accept',
   'access-control-max-age': '600',
 };
+
+// A browser hides every other header from a page on another origin. The
+// widget needs Retry-After to say how long to wait, and the request id is
+// the reference a person quotes.
+const EXPOSED_HEADERS = [
+  'Retry-After',
+  REQUEST_ID_HEADER,
+  'RateLimit-Limit',
+  'RateLimit-Remaining',
+  'RateLimit-Reset',
+].join(', ');
 
 export interface V1App {
   readonly app: Hono<V1Env>;
@@ -149,9 +167,26 @@ export function createV1App(options: V1AppOptions = {}): V1App {
     const allowed = c.get('corsOrigin');
     if (allowed !== undefined) {
       c.header('access-control-allow-origin', allowed);
+      c.header('access-control-expose-headers', EXPOSED_HEADERS);
       c.header('vary', 'Origin');
     }
   });
+  // Outside the rate limit and the body guard, so a refusal either makes is
+  // already an answer by the time it is seen here.
+  const refusalOrigin = options.refusalOrigin;
+  if (refusalOrigin !== undefined) {
+    const readableRefusal: MiddlewareHandler<V1Env> = async (c, next) => {
+      await next();
+      // A preflight answers every page alike, and a route that checked the
+      // token has already said which page may read it, if any.
+      if (c.req.method === 'OPTIONS' || c.res.status < 400 || c.get('corsChecked') === true) {
+        return;
+      }
+      const origin = await refusalOrigin(c);
+      if (origin !== undefined) c.set('corsOrigin', origin);
+    };
+    for (const path of options.crossOrigin ?? []) app.use(path, readableRefusal);
+  }
   // Before the preflights, which answer without going further, and before
   // the body guard, so even a refused oversized body spends a token.
   if (options.rateLimit !== undefined) app.use(rateLimitMiddleware(options.rateLimit, log));

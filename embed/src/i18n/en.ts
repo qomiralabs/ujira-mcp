@@ -21,6 +21,8 @@ export const en = {
   'widget.loadFailed': 'We could not connect. Check your internet connection, then try again.',
   'widget.retry': 'Try again',
   'widget.saveFailed': 'We could not save that. Try again in a moment.',
+  'widget.rateLimited': 'Too many requests just now. Try again in {seconds} seconds.',
+  'widget.rateLimited.one': 'Too many requests just now. Try again in 1 second.',
   'widget.expired': 'This setup link has expired. Ask the people paying you for a new one.',
   'widget.notReady': 'This setup link is not complete. Ask the people paying you for a new one.',
   'widget.closed': 'Wallet payouts are not open for you yet. Ask the people paying you.',

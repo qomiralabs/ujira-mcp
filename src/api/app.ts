@@ -45,8 +45,9 @@ export interface V1AppOptions {
    */
   readonly refusalOrigin?: (c: V1Context) => Promise<string | undefined>;
   /**
-   * Limits every request, matched or not. Left out only where there is no
-   * database to keep buckets in, which also means no route that needs one.
+   * Limits every request, matched or not, except the preflights of the
+   * `crossOrigin` paths. Left out only where there is no database to keep
+   * buckets in, which also means no route that needs one.
    */
   readonly rateLimit?: V1RateLimit;
 }
@@ -187,12 +188,16 @@ export function createV1App(options: V1AppOptions = {}): V1App {
     };
     for (const path of options.crossOrigin ?? []) app.use(path, readableRefusal);
   }
-  // Before the preflights, which answer without going further, and before
-  // the body guard, so even a refused oversized body spends a token.
-  if (options.rateLimit !== undefined) app.use(rateLimitMiddleware(options.rateLimit, log));
+  // Ahead of the rate limit. A browser drops the request behind a preflight
+  // that is not a 2xx, so a limited preflight would leave the widget no
+  // readable refusal at all. Answering one is fixed headers and no store, so
+  // the exemption gives nobody a way to load the database, and the request
+  // the browser sends next is still limited.
   for (const path of options.crossOrigin ?? []) {
     app.options(path, (c) => c.body(null, 204, { ...PREFLIGHT_HEADERS }));
   }
+  // Before the body guard, so even a refused oversized body spends a token.
+  if (options.rateLimit !== undefined) app.use(rateLimitMiddleware(options.rateLimit, log));
   app.use(bodyGuard(options.maxBodyBytes ?? MAX_BODY_BYTES));
 
   for (const route of routes) {

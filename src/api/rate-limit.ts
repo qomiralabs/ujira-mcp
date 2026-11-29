@@ -2,7 +2,9 @@
 // Copyright 2026 Qomira Labs
 
 // The rate limit every /v1 request passes before its route runs, the MCP at
-// /v1/mcp and unknown paths included. A request with a valid API key spends
+// /v1/mcp and unknown paths included. Only the embed widget's CORS preflights
+// are answered ahead of it, since they cost no store work and a browser cannot
+// read a refused one. A request with a valid API key spends
 // that key's budget, so one busy key never slows another. Anything else, a
 // session, no credential, or a key that is not valid, spends the budget of
 // the client address it came from: sending junk keys earns no fresh bucket.

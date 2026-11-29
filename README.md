@@ -351,6 +351,23 @@ With SDP configured, the console allows each recipient twice, once at their own 
 
 `UJIRA_CONSOLE_URL=http://127.0.0.1:8080 npm run console:e2e` walks the whole console story against a running server with a throwaway wallet that signs the server-built transactions: onboard, create, allow, fund, pay, an approval, SDP when the server has it, pause and resume, receipts over the API and the mandate's MCP URL, then revoke and sweep, then waits for the test recipient's USDC to be recycled to the treasury and for the faucet cooldown, and tops up again. It saves the public transaction hashes to `evidence/console-e2e.json`.
 
+### The nightly testnet run
+
+`.github/workflows/nightly-testnet.yml` walks the product story on Stellar testnet every night at 02:17 UTC and on demand (`gh workflow run nightly-testnet.yml --ref development`). It builds the server, prepares a Postgres service container with `scripts/v1-e2e-db.sh`, and runs `scripts/v1-e2e-run.sh`, which starts both roles on `127.0.0.1` and runs `examples/v1-e2e.ts` against them. A throwaway principal wallet signs in, creates an organisation, a project and an API key, prepares, signs and funds a mandate, and the key adds a throwaway recipient. A 0.5 USDC payout goes in over HTTP (sent twice with one Idempotency-Key) and a 1.5 USDC payout over the MCP at `/v1/mcp`, above the 1 USDC approval threshold; the principal approves it with its wallet, the worker pays both, and both receipts are read and verified against the chain over HTTP and MCP. The principal then withdraws the rest and revokes the mandate, and both wallets send their test USDC back to the treasury. The evidence, ids and transaction hashes only, is kept as the `v1-e2e-evidence` artifact; every value is checked against an allowlist of public shapes before the file is written.
+
+The keys come from the GitHub environment `testnet-nightly`, which only `development` may use: `UJIRA_AGENT_SECRET`, `UJIRA_EXECUTOR_SECRET`, `UJIRA_FEE_SPONSOR_SECRET`, `UJIRA_KEY_ENCRYPTION_KEY` for the server, and `UJIRA_TREASURY_SECRET`, which tops up the principal with 2.5 test USDC, for the run. These are testnet keys used only by this run. Without the environment, or with a secret missing, the run skips with a notice naming what is missing (never a value) and passes. The server never sees the treasury key and the run never sees the server's keys.
+
+The same run works on a laptop with a local Postgres and `psql`:
+
+```sh
+UJIRA_E2E_DB_ADMIN_URL=postgresql://ujira:ujira@127.0.0.1:54329/ujira scripts/v1-e2e-db.sh ./e2e.env
+npm run build
+set -a; . ./e2e.env; . /path/to/testnet-secrets.env; set +a
+UJIRA_E2E_PORT=18080 scripts/v1-e2e-run.sh   # writes evidence/v1-e2e.json
+```
+
+`scripts/v1-e2e-db.sh` only accepts a loopback database: it migrates as that superuser and sets fixed, published passwords on the service logins. A run takes about two minutes and moves 2 test USDC through the mandate.
+
 ### Public API (`/v1`)
 
 The versioned public API is being built under `/v1`, beside the routes above, which it does not change. Today it serves `GET /v1/ping` and `GET /v1/openapi.json`, the OpenAPI 3.1 document generated from the route schemas.

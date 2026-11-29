@@ -3,9 +3,8 @@
 
 // Wallet challenges against a real database, as the app and the worker reach
 // them: a challenge spends once, records one proof, is accepted once, keeps
-// its history, is pruned only when it never proved anything, and no method
-// reaches another tenant's rows. Two principals with two projects each; the
-// matrix fails when a method is added without a case.
+// its history, and is pruned only when it never proved anything. That no
+// method reaches another tenant's rows is src/db/tenancy/identity.test.ts.
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
@@ -17,17 +16,12 @@ import type { Database, ProjectContext } from '../database.js';
 import type { Schema } from '../schema.js';
 import { testAccount, testAccounts, testContract, testHex32 } from '../testing/accounts.js';
 import { insertProject, insertTenant } from '../testing/admin-tenants.js';
-import { caseProblems } from '../testing/cross-tenant.js';
 import { databaseAsServiceRoles } from '../testing/databases.js';
 import { createTestDatabase, type TestDatabase } from '../testing/harness.js';
 import { mandates } from './mandates.js';
 import { payoutMethods, recipients } from './recipients.js';
 import { RepositoryInputError } from './values.js';
-import {
-  walletChallengeRepositories,
-  walletChallengeRetention,
-  walletChallenges,
-} from './wallet-challenges.js';
+import { walletChallengeRetention, walletChallenges } from './wallet-challenges.js';
 
 const adminUrl = inject('dbAdminUrl');
 const roleUrls = inject('dbRoleUrls');
@@ -42,7 +36,6 @@ let database: TestDatabase;
 let admin: pg.Client;
 let db: Database;
 let a: { first: Rows; second: Rows };
-let b: { first: Rows; second: Rows };
 
 async function codeOf(promise: Promise<unknown>): Promise<string | undefined> {
   try {
@@ -116,7 +109,6 @@ async function world(name: string) {
 
 const asA = async <T>(work: (tx: Kysely<Schema>) => Promise<T>): Promise<T> =>
   db.tenant(a.first.context).transaction(work);
-const foreign = (): readonly Rows[] => [b.first, b.second, a.second];
 
 interface Stored {
   consumed_at: Date | null;
@@ -138,7 +130,6 @@ beforeAll(async () => {
   await admin.connect();
   db = databaseAsServiceRoles(roleUrls, database);
   a = await world('alpha');
-  b = await world('bravo');
 });
 
 afterAll(async () => {
@@ -324,72 +315,5 @@ describe('the wallet challenge prune', () => {
     expect(
       await codeOf(db.unscoped(async (tx) => walletChallengeRetention.deleteExpired(tx, 1))),
     ).toBe('42501');
-  });
-});
-
-const cases: Record<string, () => Promise<void>> = {
-  'walletChallenges.create': async () => {
-    for (const other of foreign()) {
-      const planted = asA(async (tx) =>
-        walletChallenges.create(tx, {
-          payoutMethodId: other.methodId,
-          message: 'x',
-          lifetimeSeconds: 60,
-        }),
-      );
-      expect(await codeOf(planted)).toBe('23503');
-    }
-  },
-  'walletChallenges.get': async () => {
-    for (const other of foreign()) {
-      expect(await asA(async (tx) => walletChallenges.get(tx, other.challengeId))).toBeUndefined();
-    }
-    expect(await asA(async (tx) => walletChallenges.get(tx, a.first.challengeId))).toBeDefined();
-  },
-  'walletChallenges.consume': async () => {
-    for (const other of foreign()) {
-      expect(
-        await asA(async (tx) => walletChallenges.consume(tx, other.challengeId, other.methodId)),
-      ).toBeUndefined();
-      expect((await stored(other.challengeId))?.consumed_at).toBeNull();
-    }
-  },
-  'walletChallenges.recordProof': async () => {
-    for (const other of foreign()) {
-      await admin.query(
-        'update ujira.wallet_challenges set consumed_at = now() where id = $1 and consumed_at is null',
-        [other.challengeId],
-      );
-      expect(
-        await asA(async (tx) => walletChallenges.recordProof(tx, other.challengeId, proof())),
-      ).toBe(false);
-      expect((await stored(other.challengeId))?.proven_at).toBeNull();
-    }
-  },
-  'walletChallenges.accept': async () => {
-    for (const other of foreign()) {
-      await admin.query(
-        `update ujira.wallet_challenges
-            set consumed_at = coalesce(consumed_at, now()),
-                proof_sha256 = coalesce(proof_sha256, decode($2, 'hex')),
-                proven_at = coalesce(proven_at, now())
-          where id = $1`,
-        [other.challengeId, proof()],
-      );
-      expect(await asA(async (tx) => walletChallenges.accept(tx, other.challengeId))).toBe(false);
-      expect((await stored(other.challengeId))?.accepted_at).toBeNull();
-    }
-  },
-};
-
-describe('across tenants', () => {
-  it('has a case for every repository method, and no case without one', () => {
-    expect(caseProblems(walletChallengeRepositories, Object.keys(cases))).toEqual([]);
-  });
-
-  it.each(Object.keys(cases))('%s cannot reach another tenant', async (name) => {
-    const run = cases[name];
-    if (run === undefined) throw new Error(`no case named ${name}`);
-    await run();
   });
 });

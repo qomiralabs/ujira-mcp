@@ -180,6 +180,3 @@ export const walletChallengeRetention = {
     return result.rows[0]?.removed ?? 0;
   },
 };
-
-// For the cross-tenant matrix, which requires a case for each method here.
-export const walletChallengeRepositories = { walletChallenges } as const;

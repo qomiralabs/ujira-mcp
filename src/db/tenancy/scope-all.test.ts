@@ -45,6 +45,7 @@ import { receipts } from '../repositories/receipts.js';
 import { payoutMethods, recipientPii, recipients } from '../repositories/recipients.js';
 import { signingRequests } from '../repositories/signing-requests.js';
 import { apiTokens, members, principals, projects } from '../repositories/tenancy.js';
+import { walletChallenges } from '../repositories/wallet-challenges.js';
 import type { Schema } from '../schema.js';
 import {
   nonce,
@@ -115,6 +116,7 @@ interface Rows {
   readonly endpointId: string;
   readonly sessionId: string;
   readonly origin: string;
+  readonly challengeId: string;
 }
 
 interface Tenant {
@@ -204,6 +206,11 @@ async function rows(context: ProjectContext): Promise<Rows> {
     await consoleMandates.register(tx, { mandateId: world.mandateId, kind: 'registry' });
     await consoleMandates.setRecipients(tx, world.mandateId, [{ label: 'alice' }]);
     await receiptLog.upsert(tx, world.mandateId, consoleReceipt());
+    const challenge = await walletChallenges.create(tx, {
+      payoutMethodId: world.methodId,
+      message: 'sign me',
+      lifetimeSeconds: 600,
+    });
     return {
       tokenId: created.id,
       signingRequestId: request.id,
@@ -213,6 +220,7 @@ async function rows(context: ProjectContext): Promise<Rows> {
       eventId: event.id,
       endpointId: endpoint.id,
       sessionId: session.id,
+      challengeId: challenge.id,
     };
   });
   // Only the console's definer functions reach this table, so the world plants
@@ -1271,6 +1279,34 @@ const cases: Record<string, () => Promise<void>> = {
   },
   'embedSettings.setAllowedOrigins': async () => {
     await refused(async (tx) => embedSettings.setAllowedOrigins(tx, ['https://all.example.com']));
+  },
+
+  // Identity.
+  'walletChallenges.create': async () => {
+    await refused(async (tx) =>
+      walletChallenges.create(tx, {
+        payoutMethodId: a.first.world.methodId,
+        message: 'sign me',
+        lifetimeSeconds: 600,
+      }),
+    );
+  },
+  'walletChallenges.get': async () => {
+    await reaches(
+      async (tx, id) => walletChallenges.get(tx, id),
+      (r) => r.challengeId,
+    );
+  },
+  'walletChallenges.consume': async () => {
+    await refused(async (tx) =>
+      walletChallenges.consume(tx, a.first.challengeId, a.first.world.methodId),
+    );
+  },
+  'walletChallenges.recordProof': async () => {
+    await refused(async (tx) => walletChallenges.recordProof(tx, a.first.challengeId, txHash()));
+  },
+  'walletChallenges.accept': async () => {
+    await refused(async (tx) => walletChallenges.accept(tx, a.first.challengeId));
   },
 
   // Jobs. A job belongs to one project, so the database refuses scope all

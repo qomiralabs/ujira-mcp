@@ -26,6 +26,7 @@ import { receipts } from '../repositories/receipts.js';
 import { payoutMethods, recipientPii, recipients } from '../repositories/recipients.js';
 import { signingRequests } from '../repositories/signing-requests.js';
 import { apiTokens, members, principals, projects } from '../repositories/tenancy.js';
+import { walletChallenges } from '../repositories/wallet-challenges.js';
 import type { Repositories } from '../testing/cross-tenant.js';
 
 // Each matrix by the file it runs in, src/db/tenancy/<name>.test.ts.
@@ -36,6 +37,7 @@ export const CROSS_TENANT_SUITES = {
   payouts: { payouts, payoutLegs, receipts, payoutViews, payoutStats },
   embed: { embedSessions, embedSettings },
   console: { consoleMandates, receiptLog },
+  identity: { walletChallenges },
   jobs: { jobs, payoutJobQueue, unwiredJobQueue },
 } as const satisfies Readonly<Record<string, Repositories>>;
 
@@ -57,6 +59,8 @@ export const OUTSIDE_TENANCY: Readonly<Record<string, string>> = {
     'the worker prune of lapsed sessions, one definer function across every tenant by design',
   'jobs#reconcileTargets':
     'the reconcile sweep, in db.unscoped() as the worker: one definer function across every tenant by design, answering only payout ids, their tenants and when each last moved; the app and tenant transactions are refused, as test/reconcile.db.test.ts shows',
+  'wallet-challenges#walletChallengeRetention':
+    'the worker prune of challenges that proved nothing, one definer function across every tenant by design',
   'sessions#authChallenges':
     'the sealed table ujira.auth_challenges, issued before anyone is known',
   'sessions#sessions': 'the sealed table ujira.sessions, which resolves to a tenant',

@@ -13,12 +13,25 @@
 // compares a digest of both sides, so a count that matches over different
 // rows is still caught.
 //
+// The files sit on a volume anyone with a shell on the service can edit, so
+// the registry's word for who owns a mandate is not taken: each mandate is
+// read from the chain first, and one the chain gives to another wallet, or
+// does not hold at all, is left out with its receipts rather than handed to
+// whoever the file names.
+//
 // What it reports is counts and digests only. A record's values, addresses
 // included, never reach its output, and a test wallet's key never leaves
 // memory except as ciphertext.
 
 import { createHash } from 'node:crypto';
 
+import {
+  callOptions,
+  ChainError,
+  DEFAULT_CALL_TIMEOUT_MS,
+  type ChainAdapter,
+  type ChainErrorCode,
+} from '../chain/adapter.js';
 import { PostgresRegistry } from '../console/postgres-registry.js';
 import type { FaucetClaim, MandateEntry, RegistryData } from '../console/registry.js';
 import {
@@ -71,9 +84,35 @@ export interface TableReport {
   readonly unchanged: number;
 }
 
+/** Reads a mandate's configuration from the chain; a chain adapter is one. */
+export type MandateReader = Pick<ChainAdapter, 'readMandate'>;
+
+/** The console mandates the chain did not vouch for, in counts. */
+export interface Skipped {
+  /** The chain names another wallet as the mandate's principal than the registry does. */
+  readonly otherOwner: number;
+  /** The chain holds no mandate at the registry's address. */
+  readonly unknown: number;
+  /** The receipts of those mandates, left out with them. */
+  readonly receipts: number;
+}
+
+export const NO_SKIPS: Skipped = { otherOwner: 0, unknown: 0, receipts: 0 };
+
+export function skippedMandates(s: Skipped): number {
+  return s.otherOwner + s.unknown;
+}
+
+/** The files as the chain vouches for them, and what was left out. */
+export interface OwnerCheck {
+  readonly files: FileStores;
+  readonly skipped: Skipped;
+}
+
 export interface ImportReport {
   readonly dryRun: boolean;
   readonly tables: readonly TableReport[];
+  readonly skipped: Skipped;
   /** SHA-256 of the registry, faucet claims and receipts, from each side. */
   readonly digest?: { readonly files: string; readonly database: string };
   /** Why the database does not hold exactly what the files hold, in counts. */
@@ -88,6 +127,95 @@ export interface ImportOptions {
   readonly agent: string;
   /** Seals the test wallets' keys; required when there are any to import. */
   readonly sealer?: Sealer;
+  /** Where each console mandate's principal is checked before it is registered. */
+  readonly chain: MandateReader;
+  /** Imports the rest when the chain does not vouch for some mandates; otherwise nothing is written. */
+  readonly allowSkips?: boolean;
+  /** How long one mandate read may take. */
+  readonly chainTimeoutMs?: number;
+}
+
+// What the chain answers for an address it holds no mandate at. A missing
+// contract fails its read in simulation, which the adapter reports as
+// TX_FAILED; a contract that is not a mandate may refuse instead. Everything
+// else, timeouts and outages included, says nothing about the mandate.
+const NOT_A_MANDATE: ReadonlySet<ChainErrorCode> = new Set<ChainErrorCode>([
+  'TX_FAILED',
+  'CONTRACT_REFUSED',
+  'INVALID_ADDRESS',
+]);
+
+/**
+ * Reads every console mandate from the chain and keeps only those whose
+ * principal there is the wallet the registry names. A skipped mandate takes
+ * its recipient names and receipts with it: left behind, its receipts would
+ * be filed under the public demo principal. The public demo mandates are not
+ * read: they belong to UJIRA, not to a wallet the file could name.
+ *
+ * Throws, so nothing is written, when the chain does not answer: a mandate
+ * that could not be read is never taken as one the chain does not know.
+ */
+export async function checkOwners(
+  files: FileStores,
+  chain: MandateReader,
+  timeoutMs = DEFAULT_CALL_TIMEOUT_MS,
+): Promise<OwnerCheck> {
+  const kept: MandateEntry[] = [];
+  const dropped = new Set<string>();
+  let otherOwner = 0;
+  let unknown = 0;
+  for (const m of files.registry.mandates) {
+    let principal: string;
+    try {
+      // The correlation id reaches logs, so it names the run, not the mandate.
+      const read = await chain.readMandate(m.id, callOptions('import-file-stores', timeoutMs));
+      principal = read.config.principal;
+    } catch (error) {
+      if (error instanceof ChainError && NOT_A_MANDATE.has(error.code)) {
+        unknown += 1;
+        dropped.add(m.id);
+        continue;
+      }
+      const code = error instanceof ChainError ? error.code : 'an unexpected error';
+      throw new EngineError(
+        'rpc_unavailable',
+        `the chain did not answer a mandate read (${code}); nothing was imported, run the import again once the chain answers`,
+        { cause: error },
+      );
+    }
+    if (principal === m.principal) {
+      kept.push(m);
+    } else {
+      otherOwner += 1;
+      dropped.add(m.id);
+    }
+  }
+  const receipts = files.receipts.filter((r) => !dropped.has(r.mandate));
+  return {
+    files: {
+      ...files,
+      registry: { ...files.registry, mandates: kept },
+      receipts,
+    },
+    skipped: { otherOwner, unknown, receipts: files.receipts.length - receipts.length },
+  };
+}
+
+/** What was skipped, in counts, one line each; empty when nothing was. */
+export function skipLines(s: Skipped): string[] {
+  const lines: string[] = [];
+  if (s.otherOwner > 0) {
+    lines.push(
+      `${String(s.otherOwner)} console mandate(s) skipped: the chain names another principal than the registry`,
+    );
+  }
+  if (s.unknown > 0) {
+    lines.push(`${String(s.unknown)} console mandate(s) skipped: the chain holds no such mandate`);
+  }
+  if (s.receipts > 0) {
+    lines.push(`${String(s.receipts)} receipt(s) of the skipped mandates left out with them`);
+  }
+  return lines;
 }
 
 /** What a test wallet's ciphertext is sealed to, so it opens on its own row only. */
@@ -221,13 +349,23 @@ function tallied(t: Tally, result: UpsertResult, n = 1): void {
   t[result] += n;
 }
 
-/** The report of a dry run: what the files hold, with nothing written or read back. */
-export function dryRunReport(files: FileStores): ImportReport {
-  const counts = fileCounts(files);
+/**
+ * The report of a dry run: what the files hold once the chain has vouched for
+ * each console mandate, with nothing written or read back. It reads the chain
+ * as the import does, so a skip or an outage shows here first.
+ */
+export async function dryRunReport(
+  files: FileStores,
+  chain: MandateReader,
+  timeoutMs?: number,
+): Promise<ImportReport> {
   const problems = checkFiles(files);
+  const checked = await checkOwners(files, chain, timeoutMs);
+  const counts = fileCounts(checked.files);
   return {
     dryRun: true,
     tables: TABLES.map((table) => ({ table, files: counts[table], ...emptyTally() })),
+    skipped: checked.skipped,
     problems,
     verified: false,
   };
@@ -235,21 +373,34 @@ export function dryRunReport(files: FileStores): ImportReport {
 
 /**
  * Imports the files, then reads everything back and compares. Refuses before
- * writing anything when the files do not check out, or when there are test
- * wallets and no key to seal them with.
+ * writing anything when the files do not check out, when there are test
+ * wallets and no key to seal them with, when the chain does not answer, or
+ * when it does not vouch for a console mandate and skips were not allowed.
  */
-export async function importFileStores(files: FileStores, o: ImportOptions): Promise<ImportReport> {
-  const problems = checkFiles(files);
+export async function importFileStores(
+  original: FileStores,
+  o: ImportOptions,
+): Promise<ImportReport> {
+  const problems = checkFiles(original);
   if (problems.length > 0) {
     throw new EngineError(
       'input_invalid',
       `the files do not check out, nothing was imported: ${problems.join('; ')}`,
     );
   }
-  if (files.testWallets.length > 0 && o.sealer === undefined) {
+  if (original.testWallets.length > 0 && o.sealer === undefined) {
     throw new EngineError(
       'config_invalid',
       'there are test wallets to import and no key encryption key to seal them with',
+    );
+  }
+  // Every mandate is read before the first write, so an outage partway
+  // through leaves the database as it was.
+  const { files, skipped } = await checkOwners(original, o.chain, o.chainTimeoutMs);
+  if (skippedMandates(skipped) > 0 && o.allowSkips !== true) {
+    throw new EngineError(
+      'input_invalid',
+      `${skipLines(skipped).join('; ')}; nothing was imported, pass --allow-skips to import the rest`,
     );
   }
   const { db, tenants } = o;
@@ -340,6 +491,7 @@ export async function importFileStores(files: FileStores, o: ImportOptions): Pro
     found.push('the digests of the files and the database differ');
   return {
     dryRun: false,
+    skipped,
     tables: TABLES.map((table) => ({
       table,
       files: counts[table],

@@ -2,9 +2,10 @@
 // Copyright 2026 Qomira Labs
 
 // The import of the console's JSON files, as far as it goes without a
-// database: reading and checking the files, the digest, the dry run, and every
-// refusal that comes before anything is opened. The import itself runs on a
-// database in import-file-stores.db.test.ts.
+// database: reading and checking the files, the check of each mandate's owner
+// against a fake chain, the digest, the dry run, and every refusal that comes
+// before anything is opened. The import itself runs on a database in
+// import-file-stores.db.test.ts.
 
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -13,22 +14,35 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { ChainError } from '../src/chain/adapter.js';
 import { createEngine, loadSettings } from '../src/config.js';
 import { readRegistryFile } from '../src/console/registry.js';
 import { readTestWalletFile } from '../src/demo/wallets.js';
+import { EngineError } from '../src/errors.js';
 import {
   checkFiles,
+  checkOwners,
   dryRunReport,
   fileCounts,
+  NO_SKIPS,
+  publicDemoMandates,
+  skipLines,
   storesDigest,
   type FileStores,
+  type MandateReader,
 } from '../src/import/file-stores.js';
 import { ReceiptLog } from '../src/receipts/log.js';
 import { runImport } from '../src/server/import-file-stores.js';
 import { consoleNetwork } from '../src/server/stores.js';
 import { keypair } from './console-helpers.js';
 import { MANDATE } from './fake-rpc.js';
-import { writeFixture, type Fixture } from './import-fixtures.js';
+import {
+  ABSENT,
+  fakeChain,
+  strangerWallet,
+  writeFixture,
+  type Fixture,
+} from './import-fixtures.js';
 
 const fixtures: Fixture[] = [];
 const dirs: string[] = [];
@@ -62,13 +76,28 @@ function withoutKey(env: Record<string, string>): Record<string, string> {
   return Object.fromEntries(Object.entries(env).filter(([k]) => k !== 'UJIRA_KEY_ENCRYPTION_KEY'));
 }
 
-async function run(argv: readonly string[], env: Record<string, string> = ENV) {
+// A run that reaches the chain without a fake of its own fails loudly, so no
+// test can read the real network by accident.
+const NO_CHAIN: MandateReader = {
+  readMandate: () => Promise.reject(new Error('this test reads no chain')),
+};
+
+async function run(
+  argv: readonly string[],
+  env: Record<string, string> = ENV,
+  chain: MandateReader = NO_CHAIN,
+) {
   const out: string[] = [];
   const err: string[] = [];
-  const code = await runImport(argv, env, {
-    out: (l) => out.push(l),
-    err: (l) => err.push(l),
-  });
+  const code = await runImport(
+    argv,
+    env,
+    {
+      out: (l) => out.push(l),
+      err: (l) => err.push(l),
+    },
+    { chain: () => chain },
+  );
   return { code, out, err, all: [...out, ...err].join('\n') };
 }
 
@@ -99,14 +128,15 @@ describe('reading the files', () => {
       statSync(p).mtimeMs,
     ]);
     await filesOf(f);
-    await run(['--data-dir', f.dir, '--dry-run']);
+    expect((await run(['--data-dir', f.dir, '--dry-run'], ENV, fakeChain(f))).code).toBe(0);
     expect(
       paths.map((p) => [readFileSync(p, 'utf8'), statSync(p).mode, statSync(p).mtimeMs]),
     ).toEqual(before);
   });
 
   it('names, in counts, every record a hand edit could have doubled or broken', async () => {
-    const files = await filesOf(await fixture());
+    const f = await fixture();
+    const files = await filesOf(f);
     const [m] = files.registry.mandates;
     const [r] = files.receipts;
     const [w] = files.testWallets;
@@ -130,7 +160,157 @@ describe('reading the files', () => {
       '1 test wallet(s) appear twice',
       '1 time(s) are not timestamps',
     ]);
-    expect(dryRunReport(doubled).problems).toHaveLength(5);
+    expect((await dryRunReport(doubled, fakeChain(f))).problems).toHaveLength(5);
+  });
+});
+
+describe('checking each console mandate against the chain', () => {
+  it('keeps every mandate the chain gives to the wallet the registry names', async () => {
+    const f = await fixture();
+    const files = await filesOf(f);
+    const chain = fakeChain(f);
+    const checked = await checkOwners(files, chain);
+    expect(checked.skipped).toEqual(NO_SKIPS);
+    expect(checked.files).toEqual(files);
+    // Only the registry's mandates are read; the public demo mandate is UJIRA's.
+    expect(chain.reads).toEqual(f.mandates.map((m) => m.id));
+    expect(skipLines(checked.skipped)).toEqual([]);
+  });
+
+  it('skips and counts a mandate the chain gives to another wallet, with its receipts', async () => {
+    const f = await fixture();
+    const files = await filesOf(f);
+    const [, bea] = f.mandates;
+    if (bea === undefined) throw new Error('the fixture is missing mandates');
+    const checked = await checkOwners(files, fakeChain(f, { [bea.id]: strangerWallet() }));
+    expect(checked.skipped).toEqual({ otherOwner: 1, unknown: 0, receipts: 1 });
+    expect(checked.files.registry.mandates.map((m) => m.id)).toEqual(
+      f.mandates.filter((m) => m.id !== bea.id).map((m) => m.id),
+    );
+    expect(checked.files.receipts.some((r) => r.mandate === bea.id)).toBe(false);
+    // Its receipts do not fall through to the public demo principal either.
+    expect(publicDemoMandates(checked.files)).toEqual(publicDemoMandates(files));
+    expect(fileCounts(checked.files)).toMatchObject({
+      principals: 2,
+      'console mandates': 2,
+      'public demo mandates': 1,
+      receipts: 4,
+    });
+    expect(checked.files.registry.faucet).toEqual(files.registry.faucet);
+    expect(checked.files.testWallets).toEqual(files.testWallets);
+    expect(skipLines(checked.skipped)).toEqual([
+      '1 console mandate(s) skipped: the chain names another principal than the registry',
+      '1 receipt(s) of the skipped mandates left out with them',
+    ]);
+  });
+
+  it('skips a mandate the chain does not hold, or a contract that is not a mandate', async () => {
+    const f = await fixture();
+    const files = await filesOf(f);
+    const [first, , last] = f.mandates;
+    if (first === undefined || last === undefined)
+      throw new Error('the fixture is missing mandates');
+    const absent = await checkOwners(files, fakeChain(f, { [last.id]: ABSENT }));
+    expect(absent.skipped).toEqual({ otherOwner: 0, unknown: 1, receipts: 0 });
+    expect(absent.files.registry.mandates).toHaveLength(2);
+    expect(skipLines(absent.skipped)).toEqual([
+      '1 console mandate(s) skipped: the chain holds no such mandate',
+    ]);
+    const refused = await checkOwners(
+      files,
+      fakeChain(f, {
+        [first.id]: new ChainError('CONTRACT_REFUSED', 'refused', { specError: 'NOT_FOUND' }),
+        [last.id]: new ChainError('INVALID_ADDRESS', 'not a contract'),
+      }),
+    );
+    expect(refused.skipped).toEqual({ otherOwner: 0, unknown: 2, receipts: 2 });
+  });
+
+  it('stops the whole run when the chain does not answer, naming no mandate', async () => {
+    const f = await fixture();
+    const files = await filesOf(f);
+    const [, bea] = f.mandates;
+    if (bea === undefined) throw new Error('the fixture is missing mandates');
+    for (const [failure, code] of [
+      [new ChainError('UNAVAILABLE', 'read the mandate failed'), 'UNAVAILABLE'],
+      [new ChainError('TIMEOUT', 'read the mandate did not finish'), 'TIMEOUT'],
+      [new TypeError('boom'), 'an unexpected error'],
+    ] as const) {
+      const chain = fakeChain(f, { [bea.id]: failure });
+      const stopped = await checkOwners(files, chain).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(stopped).toBeInstanceOf(EngineError);
+      const error = stopped as EngineError;
+      expect(error.code).toBe('rpc_unavailable');
+      expect(error.message).toBe(
+        `the chain did not answer a mandate read (${code}); nothing was imported, run the import again once the chain answers`,
+      );
+      for (const v of f.values) expect(error.message).not.toContain(v);
+      // It stops at the failure rather than reading on and skipping it.
+      expect(chain.reads).toEqual([f.mandates[0]?.id, bea.id]);
+    }
+  });
+
+  it('bounds every read with the deadline it is given', async () => {
+    const f = await fixture();
+    const files = await filesOf(f);
+    const hanging: MandateReader = {
+      readMandate: (_contract, o) =>
+        new Promise((_, reject) => {
+          o.signal.addEventListener('abort', () => {
+            reject(
+              new ChainError('TIMEOUT', 'read the mandate did not finish before its deadline'),
+            );
+          });
+        }),
+    };
+    await expect(checkOwners(files, hanging, 20)).rejects.toThrow(/\(TIMEOUT\)/);
+  });
+});
+
+describe('the command checks the chain', () => {
+  it('refuses a dry run that would skip mandates, in counts, unless skips are allowed', async () => {
+    const f = await fixture();
+    const [, bea, last] = f.mandates;
+    if (bea === undefined || last === undefined) throw new Error('the fixture is missing mandates');
+    const chain = () => fakeChain(f, { [bea.id]: strangerWallet(), [last.id]: ABSENT });
+    const refused = await run(['--data-dir', f.dir, '--dry-run'], ENV, chain());
+    expect(refused.code).toBe(1);
+    expect(refused.err).toEqual([
+      'import: 1 console mandate(s) skipped: the chain names another principal than the registry',
+      'import: 1 console mandate(s) skipped: the chain holds no such mandate',
+      'import: 1 receipt(s) of the skipped mandates left out with them',
+      'import: the import would skip mandates and write nothing; pass --allow-skips to import the rest',
+    ]);
+    for (const v of [...f.values, ...f.secrets]) expect(refused.all).not.toContain(v);
+
+    const allowed = await run(['--data-dir', f.dir, '--dry-run', '--allow-skips'], ENV, chain());
+    expect(allowed.err).toEqual([]);
+    expect(allowed.code).toBe(0);
+    expect(allowed.out).toContain(
+      'import: 1 console mandate(s) skipped: the chain names another principal than the registry',
+    );
+    expect(allowed.out.find((l) => l.startsWith('console mandates '))).toMatch(
+      /^console mandates\s+1\s+-/,
+    );
+    expect(allowed.out.find((l) => l.startsWith('receipts '))).toMatch(/^receipts\s+4\s+-/);
+    expect(allowed.out.at(-1)).toBe('import: dry run, nothing was written');
+    for (const v of [...f.values, ...f.secrets]) expect(allowed.all).not.toContain(v);
+  });
+
+  it('stops a dry run with a clear message when the chain is down, even with skips allowed', async () => {
+    const f = await fixture();
+    const [first] = f.mandates;
+    if (first === undefined) throw new Error('the fixture is missing mandates');
+    const down = fakeChain(f, { [first.id]: new ChainError('UNAVAILABLE', 'rpc down') });
+    const r = await run(['--data-dir', f.dir, '--dry-run', '--allow-skips'], ENV, down);
+    expect(r.code).toBe(1);
+    expect(r.err).toEqual([
+      'import: the chain did not answer a mandate read (UNAVAILABLE); nothing was imported, run the import again once the chain answers',
+    ]);
+    expect(r.out.some((l) => l.startsWith('table '))).toBe(false);
   });
 });
 
@@ -175,9 +355,11 @@ describe('the command, before any database', () => {
 
   it('dry runs the files: counts per table, nothing written, no value printed', async () => {
     const f = await fixture();
-    const r = await run(['--data-dir', f.dir, '--dry-run']);
+    const chain = fakeChain(f);
+    const r = await run(['--data-dir', f.dir, '--dry-run'], ENV, chain);
     expect(r.err).toEqual([]);
     expect(r.code).toBe(0);
+    expect(chain.reads).toEqual(f.mandates.map((m) => m.id));
     expect(r.out).toContain('import: no database is set');
     expect(r.out).toContain(
       'import: console-registry.json found, receipts found, test-wallets.json found',
@@ -208,6 +390,7 @@ describe('the command, before any database', () => {
     const allowed = await run(
       ['--data-dir', f.dir, '--dry-run', '--allow-remote-database'],
       hosted,
+      fakeChain(f),
     );
     expect(allowed.code).toBe(0);
     expect(allowed.out).toContain(
@@ -229,7 +412,11 @@ describe('the command, before any database', () => {
     const refused = await run(['--data-dir', f.dir, '--dry-run'], noKey);
     expect(refused.code).toBe(1);
     expect(refused.err[0]).toMatch(/UJIRA_KEY_ENCRYPTION_KEY/);
-    const without = await run(['--data-dir', f.dir, '--dry-run', '--without-test-wallets'], noKey);
+    const without = await run(
+      ['--data-dir', f.dir, '--dry-run', '--without-test-wallets'],
+      noKey,
+      fakeChain(f),
+    );
     expect(without.code).toBe(0);
     expect(without.out).toContain(
       'import: console-registry.json found, receipts found, test-wallets.json left out',

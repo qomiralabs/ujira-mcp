@@ -78,14 +78,14 @@ try {
       await press(page);
       await page.locator(`${WIDGET} .statement`).waitFor();
       await shoot(page, shot('4-done'));
-      // While the proof routes are not live: the address saved, a retry offered.
-      await page.goto(`${running.url}/host.html?mode=${mode}&token=ujes_test_unproven`);
+      // No message to sign for now: the address saved, a retry offered.
+      await page.goto(`${running.url}/host.html?mode=${mode}&token=ujes_test_limited`);
       await page.locator(`${WIDGET} input[value="other"]`).check();
       await press(page);
       await page.locator(`${WIDGET} input#answer`).fill(WALLET);
       await press(page);
       await page.locator(`${WIDGET} .reference`).waitFor();
-      await shoot(page, shot('3-unproven'));
+      await shoot(page, shot('3-limited'));
       await context.close();
     }
   }

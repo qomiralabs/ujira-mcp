@@ -120,16 +120,18 @@ describe('a refused proof', () => {
     ).toMatchObject({ key: 'destination.refused' });
   });
 
-  it('names a bad, an expired and an unauthorised signature', () => {
-    expect(afterProofFailed(refused(422, 'WALLET_PROOF_INVALID'))).toMatchObject({
-      key: 'prove.invalid',
-    });
-    expect(afterProofFailed(refused(422, 'WALLET_PROOF_EXPIRED'))).toMatchObject({
+  it('names a bad, an expired and a foreign signature, by the reasons the server gives', () => {
+    for (const reason of [undefined, 'SIGNATURE_INVALID', 'MESSAGE_MISMATCH']) {
+      expect(afterProofFailed(refused(422, 'WALLET_PROOF_INVALID', reason))).toMatchObject({
+        key: 'prove.invalid',
+      });
+    }
+    expect(afterProofFailed(refused(422, 'WALLET_PROOF_EXPIRED', 'CHALLENGE_USED'))).toMatchObject({
       key: 'prove.expired',
     });
-    expect(afterProofFailed(refused(422, 'WALLET_SIGNER_NOT_AUTHORIZED'))).toMatchObject({
-      key: 'receive.signerNotAuthorized',
-    });
+    expect(
+      afterProofFailed(refused(422, 'WALLET_PROOF_INVALID', 'ADDRESS_MISMATCH')),
+    ).toMatchObject({ key: 'receive.signerNotAuthorized' });
     expect(afterProofFailed(refused(403, 'FORBIDDEN'))).toMatchObject({ key: 'widget.closed' });
     expect(afterProofFailed(refused(401, 'TOKEN_INVALID'))).toMatchObject({ kind: 'expired' });
     expect(afterProofFailed(new Error('boom'))).toEqual({

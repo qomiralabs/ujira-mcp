@@ -446,8 +446,7 @@ describe('with another wallet', () => {
     for (const [receivability, key] of [
       ['ACCOUNT_NOT_FOUND', 'receive.accountNotFound'],
       ['NO_TRUSTLINE', 'receive.noTrustline'],
-      ['TRUSTLINE_LIMIT', 'receive.limit'],
-      ['TRUSTLINE_NOT_AUTHORIZED', 'receive.notAuthorized'],
+      ['MEMO_UNSUPPORTED', 'destination.needsMemo'],
     ] as const) {
       await open({ receivability });
       await typeAddress();
@@ -459,7 +458,7 @@ describe('with another wallet', () => {
     }
   });
 
-  it('explains a key that no longer signs for the wallet', async () => {
+  it("explains a key that is not the wallet's own", async () => {
     await open({ signerAuthorized: false });
     await typeAddress();
     await type('#signature', 'c2lnbmVk');
@@ -644,8 +643,8 @@ describe('when it cannot start', () => {
     expect(root().querySelector('.primary')).toBeNull();
   });
 
-  it('keeps the address saved and offers a retry while the proof routes are not live', async () => {
-    const client = await open({ proofRoutes: false });
+  it('keeps the address saved and offers a retry while no message to sign can be had', async () => {
+    const client = await open({ challengeLimited: true });
     await typeAddress();
     expect(names(client)).toContain('addMethod');
     expect(widget.currentStep).toBe('prove');

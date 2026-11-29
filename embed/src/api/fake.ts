@@ -5,10 +5,8 @@
 // pages. It keeps the live routes' rules: it refuses what the real onboarding
 // refuses (an address that is not a G account, one a payout would burn, a
 // memo), answers with the same codes and a request id on every refusal, and
-// gives a challenge one try. Nothing here is imported by the widget itself.
-//
-// The proof routes are not live yet. `proofRoutes: false` answers them the
-// way the live server does today, with its 404 for a route it does not have.
+// gives a challenge one try, with the reasons the live proof routes give.
+// Nothing here is imported by the widget itself.
 
 import { encodeAccountAddress, readWalletDestination } from '../destination.js';
 import { ApiProblem, type OnboardingClient } from './client.js';
@@ -32,17 +30,17 @@ export interface FakeScenario {
   methods: readonly string[];
   /** Why the wallet cannot receive, or null when it can. */
   receivability: ReceivabilityReason | null;
-  /** Whether the signing key is a current signer of the account. */
+  /** Whether the signing key is the account's own, the only key the server accepts. */
   signerAuthorized: boolean;
-  /** Whether the wallet proof routes answer, or 404 as the live server does until they ship. */
-  proofRoutes: boolean;
+  /** Whether the server refuses a new challenge for now, as it does past its rate limit. */
+  challengeLimited: boolean;
 }
 
 export const BASE_SCENARIO: FakeScenario = {
   methods: [WALLET_METHOD],
   receivability: null,
   signerAuthorized: true,
-  proofRoutes: true,
+  challengeLimited: false,
 };
 
 /** The request id the fake puts on every refusal, shaped like the live server's. */
@@ -88,7 +86,6 @@ export function fakeClient(scenario: Partial<FakeScenario> = {}): FakeClient {
     if (recipientId !== FAKE_RECIPIENT) throw problem(404, 'NOT_FOUND');
   };
   const knownMethod = (recipientId: string, methodId: string): void => {
-    if (!world.proofRoutes) throw problem(404, 'NOT_FOUND');
     knownRecipient(recipientId);
     if (!methods.has(methodId)) throw problem(404, 'NOT_FOUND');
   };
@@ -131,6 +128,7 @@ export function fakeClient(scenario: Partial<FakeScenario> = {}): FakeClient {
       settle(() => {
         calls.push({ name: 'createWalletChallenge', args: [recipientId, methodId] });
         knownMethod(recipientId, methodId);
+        if (world.challengeLimited) throw problem(429, 'RATE_LIMITED');
         const challengeId = next('challenge');
         challenges.add(challengeId);
         return {
@@ -144,9 +142,14 @@ export function fakeClient(scenario: Partial<FakeScenario> = {}): FakeClient {
       settle(() => {
         calls.push({ name: 'submitWalletProof', args: [recipientId, methodId, proof] });
         knownMethod(recipientId, methodId);
-        if (!challenges.delete(proof.challengeId)) throw problem(422, 'WALLET_PROOF_EXPIRED');
-        if (proof.signature === WRONG_SIGNATURE) throw problem(422, 'WALLET_PROOF_INVALID');
-        if (!world.signerAuthorized) throw problem(422, 'WALLET_SIGNER_NOT_AUTHORIZED');
+        // Spent before anything is checked, so every try uses its challenge up.
+        if (!challenges.delete(proof.challengeId)) {
+          throw problem(422, 'WALLET_PROOF_EXPIRED', 'CHALLENGE_USED');
+        }
+        if (proof.signature === WRONG_SIGNATURE) {
+          throw problem(422, 'WALLET_PROOF_INVALID', 'SIGNATURE_INVALID');
+        }
+        if (!world.signerAuthorized) throw problem(422, 'WALLET_PROOF_INVALID', 'ADDRESS_MISMATCH');
         if (world.receivability !== null) {
           throw problem(422, 'DESTINATION_NOT_RECEIVABLE', world.receivability);
         }

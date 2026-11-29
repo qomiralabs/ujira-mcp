@@ -77,13 +77,21 @@ describe('harness', () => {
   });
 
   it('runs the server the image pins, not whatever is newest', async () => {
-    // The tag is the whole reason this harness behaves the same on a
+    // The pin is the whole reason this harness behaves the same on a
     // developer machine as in CI. Reading the server version proves the pin
     // is what started, rather than only that a constant says so.
-    const [, version] = /^postgres:(\d+\.\d+)$/.exec(POSTGRES_IMAGE) ?? [];
+    const [, version] = /^postgres:(\d+\.\d+)@sha256:[0-9a-f]{64}$/.exec(POSTGRES_IMAGE) ?? [];
     expect(version).toBeDefined();
     const reported = await client.query<{ version: string }>('select version() as version');
     expect(reported.rows[0]?.version).toContain(`PostgreSQL ${String(version)}`);
+  });
+
+  it('pins the same image as the local Postgres in docker-compose.yml', () => {
+    const compose = readFileSync(new URL('../../../docker-compose.yml', import.meta.url), 'utf8');
+    const images = [...compose.matchAll(/^\s+image:\s+(postgres:\S+)$/gm)].map(
+      ([, image]) => image,
+    );
+    expect(images).toEqual([POSTGRES_IMAGE]);
   });
 
   it('refuses an identifier that is not a plain lower case name', () => {

@@ -32,6 +32,7 @@ import {
   type CheckResult,
   type FeeBudget,
   type Hex32,
+  type LapsedCancel,
   type MandateAction,
   type NetworkId,
   type PayoutIntent,
@@ -70,6 +71,12 @@ const PASSPHRASES: Record<NetworkId, string> = {
 
 const HEX32 = /^[0-9a-f]{64}$/;
 const ASSET_CODE = /^[A-Za-z0-9]{1,12}$/;
+
+/** An open payout at or past its expiry, which anyone may now cancel. */
+interface Lapsed {
+  readonly kind: 'lapsed';
+  readonly expiresAt: bigint;
+}
 
 /** What request_payout returns, by the contract's status number. */
 const REQUESTED_STATES: ReadonlyMap<number, RequestedState> = new Map([
@@ -693,14 +700,16 @@ export class StellarChainAdapter implements ChainAdapter {
       async (): Promise<ChainPayoutState> => {
         const entry = await m.payout(id);
         if (entry === null) return { kind: 'absent' };
+        const lapses = entry.kind === 'record' ? { expiresAt: entry.expiresAt } : {};
         switch (entry.status) {
           case PAYOUT_STATUS.pending:
             return {
               kind: 'pending',
               approvals: entry.kind === 'record' ? entry.approvals.length : 0,
+              ...lapses,
             };
           case PAYOUT_STATUS.approved:
-            return { kind: 'approved' };
+            return { kind: 'approved', ...lapses };
           case PAYOUT_STATUS.executed:
             return { kind: 'executed' };
           case PAYOUT_STATUS.rejected:
@@ -715,6 +724,68 @@ export class StellarChainAdapter implements ChainAdapter {
         }
       },
       (e) => toChainError(e, 'read the payout'),
+    );
+  }
+
+  /** Where a payout stands for a cancel: finished, absent, open, or open and lapsed. */
+  private async lapseOf(m: MandateClient, id: Hex32): Promise<LapsedCancel | Lapsed> {
+    const entry = await m.payout(id);
+    if (entry === null) return { kind: 'absent' };
+    switch (entry.status) {
+      case PAYOUT_STATUS.executed:
+        return { kind: 'closed', status: 'executed' };
+      case PAYOUT_STATUS.rejected:
+        return { kind: 'closed', status: 'rejected' };
+      case PAYOUT_STATUS.cancelled:
+        return { kind: 'cancelled' };
+      case PAYOUT_STATUS.pending:
+      case PAYOUT_STATUS.approved:
+        break;
+      default:
+        throw new ChainError(
+          'UNAVAILABLE',
+          `The mandate answered an unknown payout status (${String(entry.status)})`,
+        );
+    }
+    // An open payout is always a record; a tombstone carries a finished status.
+    if (entry.kind !== 'record') {
+      throw new ChainError('UNAVAILABLE', 'The mandate answered an open payout with no record');
+    }
+    const nowSeconds = BigInt(Math.floor(this.now() / 1000));
+    return nowSeconds < entry.expiresAt
+      ? { kind: 'not_lapsed', expiresAt: entry.expiresAt }
+      : { kind: 'lapsed', expiresAt: entry.expiresAt };
+  }
+
+  async cancelLapsedPayout(
+    contract: string,
+    payoutId: Hex32,
+    caller: TxSigner,
+    o: CallOptions,
+  ): Promise<LapsedCancel> {
+    const m = this.mandate(this.parseContract(contract));
+    const id = hex32Of(payoutId, 'payoutId');
+    return withDeadline(
+      o,
+      'cancel the lapsed payout',
+      async (): Promise<LapsedCancel> => {
+        // Read first, so a payout that is not ours to cancel costs no fee.
+        const before = await this.lapseOf(m, id);
+        if (before.kind !== 'lapsed') return before;
+        try {
+          const sent = await m.cancel(caller, id);
+          return { kind: 'cancelled', txHash: sent.txHash };
+        } catch (error) {
+          if (!(error instanceof ContractRefusedError)) throw error;
+          // Refused because it finished meanwhile is an answer, not a failure.
+          // Still open, the refusal stands: the ledger's clock may be behind
+          // ours, or the mandate takes no cancel at all, as after a revoke.
+          const after = await this.lapseOf(m, id);
+          if (after.kind === 'lapsed' || after.kind === 'not_lapsed') throw error;
+          return after;
+        }
+      },
+      (e) => toChainError(e, 'cancel the lapsed payout'),
     );
   }
 

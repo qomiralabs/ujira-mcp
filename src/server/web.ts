@@ -32,6 +32,7 @@ import { requireSealer, sealerFromEnv } from '../keys/settings.js';
 import { createHttpServer } from '../mcp/http.js';
 import { loadHttpSettings } from '../mcp/public.js';
 import { loadFeeSponsorSettings } from '../payouts/fee-sponsorship.js';
+import type { Heartbeats } from '../worker/heartbeat.js';
 import { observabilityFromEnv } from './observability.js';
 import type { RoleHandle } from './run.js';
 import { v1Routes } from './v1-routes.js';
@@ -165,11 +166,16 @@ function listen(server: Server, port: number, host: string): Promise<void> {
   });
 }
 
-/** Builds everything the web role serves from `env`, listens, and resolves once it does. */
+/**
+ * Builds everything the web role serves from `env`, listens, and resolves once
+ * it does. `heartbeats` is the record the worker role beats when it runs in
+ * the same process; the deep health check reads it.
+ */
 export async function startWeb(
   env: Env,
   log: (line: string) => void,
   graceMs: number = WEB_GRACE_MS,
+  heartbeats?: Heartbeats,
 ): Promise<RoleHandle> {
   // First, so a demo asked for on another network stops the server before anything else.
   const withDemo = demoFeatures(env);
@@ -185,7 +191,13 @@ export async function startWeb(
     log,
     ...(demo === undefined ? {} : { extraRails: (mandate) => demo.rails(mandate) }),
   });
-  const observe = observabilityFromEnv({ env, settings, wiring, log });
+  const observe = observabilityFromEnv({
+    env,
+    settings,
+    wiring,
+    log,
+    ...(heartbeats === undefined ? {} : { heartbeats }),
+  });
   const { routes, keepAlive } = consoleFromEnv({
     base: settings,
     wiring,

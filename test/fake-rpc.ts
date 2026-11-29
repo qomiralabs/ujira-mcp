@@ -80,6 +80,8 @@ export class FakeMandateRpc implements SorobanGateway {
   paid: { destination: string; amount: bigint }[] = [];
   txs = new Map<string, 'SUCCESS' | 'FAILED'>();
   calls: string[] = [];
+  /** Who sent each cancel that landed, in order. */
+  cancelledBy: string[] = [];
   /** Makes the next invoke of this method land but lose its answer. */
   loseAnswerOf: string | undefined;
   /** Makes the next invoke of this method land and fail on chain, with no contract error. */
@@ -284,7 +286,20 @@ export class FakeMandateRpc implements SorobanGateway {
       const rec = this.payouts.get(hexOf(a[1]));
       if (rec === undefined) return 61;
       if ('tombstone' in rec || rec.status !== 2) return 62;
+      if (this.now >= rec.expiresAt) return 63;
     }
+    if (method === 'cancel') return this.cancelRefusal(caller, hexOf(a[1]));
+    return undefined;
+  }
+
+  /** The cancel checks in the contract's order: open, then who may cancel it. */
+  private cancelRefusal(caller: string, id: string): Code | undefined {
+    if (this.revoked) return 20;
+    const rec = this.payouts.get(id);
+    if (rec === undefined) return 61;
+    if ('tombstone' in rec || (rec.status !== 1 && rec.status !== 2)) return 62;
+    const lapsed = this.now >= rec.expiresAt;
+    if (caller !== principal.publicKey && caller !== rec.agent && !lapsed) return 10;
     return undefined;
   }
 
@@ -305,6 +320,7 @@ export class FakeMandateRpc implements SorobanGateway {
         const rec = this.payouts.get(hexOf(a[1]));
         if (rec === undefined) return 61;
         if ('tombstone' in rec || rec.status !== 1) return 62;
+        if (this.now >= rec.expiresAt) return 63;
         rec.approvals.push(caller);
         rec.status = 2;
         this.pending -= rec.total + rec.fee;
@@ -317,6 +333,7 @@ export class FakeMandateRpc implements SorobanGateway {
         const rec = this.payouts.get(id);
         if (rec === undefined) return 61;
         if ('tombstone' in rec || rec.status !== 2) return 62;
+        if (this.now >= rec.expiresAt) return 63;
         const used = this.daily.get(rec.recipientRef) ?? 0n;
         if (rec.total > this.limits.perRecipientDailyCap - used) return 42;
         this.committed -= rec.total + rec.fee;
@@ -333,6 +350,19 @@ export class FakeMandateRpc implements SorobanGateway {
         if (rec === undefined || 'tombstone' in rec) return 62;
         this.pending -= rec.total + rec.fee;
         this.payouts.set(id, { tombstone: 4 });
+        return undefined;
+      }
+      case 'cancel': {
+        const id = hexOf(a[1]);
+        const refused = this.cancelRefusal(caller, id);
+        if (refused !== undefined) return refused;
+        const rec = this.payouts.get(id);
+        if (rec === undefined || 'tombstone' in rec) return 62;
+        // What it held goes back to free, whichever of the two it was counted in.
+        if (rec.status === 1) this.pending -= rec.total + rec.fee;
+        else this.committed -= rec.total + rec.fee;
+        this.cancelledBy.push(caller);
+        this.payouts.set(id, { tombstone: 5 });
         return undefined;
       }
       default:

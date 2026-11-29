@@ -17,6 +17,13 @@
 //
 // Database writes are short transactions between chain calls, each moving the
 // payout only from the status it was read in, so a stale run changes nothing.
+//
+// Two more steps mend what those leave behind. Reconcile looks at a payout no
+// job has moved for a while, a lost job or a dead letter, and records what the
+// chain shows, never sending a request or an execute. A payout that lapsed on
+// chain holds its funds until something cancels it, and the agent key never
+// does, so reconcile hands it to the executor's cancel, which the contract
+// takes from anyone once a payout has lapsed.
 
 import {
   ChainError,
@@ -24,6 +31,7 @@ import {
   type CallOptions,
   type ChainAdapter,
   type ChainPayoutState,
+  type LapsedCancel,
   type PayoutIntent,
 } from '../chain/adapter.js';
 import type {
@@ -96,6 +104,8 @@ export type StepOutcome =
   | 'blocked'
   | 'rejected'
   | 'cancelled'
+  | 'failed'
+  | 'lapsed'
   | 'paid'
   | 'needs_attention'
   | 'drift';
@@ -117,11 +127,28 @@ export interface WorkflowOptions {
    * well inside this.
    */
   readonly sendWindowMs?: number;
+  /**
+   * How long a payout may sit unmoved in a status a job is working on before
+   * reconcile stops waiting for that job and hands the payout to a person.
+   */
+  readonly stuckAfterMs?: number;
 }
 
 export const DEFAULT_REQUEST_TTL_SECONDS = 300;
 export const DEFAULT_SEND_TIMEOUT_MS = 120_000;
 export const DEFAULT_SEND_WINDOW_MS = 5 * 60_000;
+
+/**
+ * Longer than every retry of one job takes, about 3.6 hours of backoff over
+ * ten tries, so a payout unmoved for this long has no job left on it.
+ */
+export const DEFAULT_STUCK_AFTER_MS = 4 * 60 * 60_000;
+
+/**
+ * Reconcile counts a payout as lapsed this long after its expiry, so a chain
+ * clock a little behind ours does not refuse the cancel.
+ */
+export const LAPSE_MARGIN_SECONDS = 60n;
 
 /** A payout waiting for approvers is looked at again this often, at the least and the most. */
 export const APPROVAL_RECHECK_MIN_SECONDS = 15;
@@ -158,6 +185,48 @@ export function deadLetterPath(status: PayoutStatus): readonly PayoutTransition[
       ];
     case 'settling':
       return [{ from: 'settling', to: 'needs_attention' }];
+    default:
+      return [];
+  }
+}
+
+/**
+ * The moves that finish a payout the chain closed unpaid, from each open
+ * status. Before approval that is the chain's own outcome. After it the status
+ * machine has no way to rejected or cancelled, so the payout ends failed,
+ * through needs_attention, in one write: nothing was paid and nothing can be.
+ */
+export function closedPath(
+  status: PayoutStatus,
+  outcome: 'rejected' | 'cancelled',
+): readonly PayoutTransition[] {
+  switch (status) {
+    case 'queued':
+      return [
+        { from: 'queued', to: 'submitting' },
+        { from: 'submitting', to: 'pending_approval' },
+        { from: 'pending_approval', to: outcome },
+      ];
+    case 'submitting':
+      return [
+        { from: 'submitting', to: 'pending_approval' },
+        { from: 'pending_approval', to: outcome },
+      ];
+    case 'pending_approval':
+      return [{ from: 'pending_approval', to: outcome }];
+    case 'approved':
+      return [
+        { from: 'approved', to: 'settling' },
+        { from: 'settling', to: 'needs_attention' },
+        { from: 'needs_attention', to: 'failed' },
+      ];
+    case 'settling':
+      return [
+        { from: 'settling', to: 'needs_attention' },
+        { from: 'needs_attention', to: 'failed' },
+      ];
+    case 'needs_attention':
+      return [{ from: 'needs_attention', to: 'failed' }];
     default:
       return [];
   }
@@ -360,10 +429,12 @@ export class PayoutWorkflow {
     from: 'submitting' | 'pending_approval',
     known?: ChainPayoutState,
     requestTxHash?: string,
+    by: PayoutJobTask = 'payout.advance',
   ): Promise<StepOutcome> {
     const onChain = known ?? (await this.state(job, s));
     const recorded =
       requestTxHash !== undefined && s.payout.requestTxHash === null ? { requestTxHash } : {};
+    // The job that follows a pending payout is always the agent's.
     const task = 'payout.advance';
     const detail = requestTxHash === undefined ? {} : { tx: requestTxHash };
     switch (onChain.kind) {
@@ -379,7 +450,7 @@ export class PayoutWorkflow {
           path: [{ from, to: 'pending_approval', ...recorded }],
           enqueue: [{ task, afterSeconds: APPROVAL_RECHECK_MIN_SECONDS }],
         } as const;
-        return this.step('waiting', job, task, store, change, detail);
+        return this.step('waiting', job, by, store, change, detail);
       }
       case 'approved':
       case 'executed': {
@@ -387,7 +458,7 @@ export class PayoutWorkflow {
           path: [{ from, to: 'approved', ...recorded }],
           enqueue: [{ task: 'payout.execute' }],
         } as const;
-        return this.step('approved', job, task, store, change, detail);
+        return this.step('approved', job, by, store, change, detail);
       }
       case 'rejected':
       case 'cancelled': {
@@ -404,21 +475,12 @@ export class PayoutWorkflow {
           legs: legsTo(s.legs, 'planned', 'cancelled'),
           enqueue: [{ task: 'receipt.issue' }],
         } as const;
-        return this.step(to, job, task, store, change, detail);
+        return this.step(to, job, by, store, change, detail);
       }
       case 'absent':
         // A payout the chain once held is gone. Reconcile compares it with
         // the chain; guessing here could pay or drop it wrongly.
-        this.o.log(
-          logLine('payout_drift', {
-            principalId: job.principalId,
-            projectId: job.projectId,
-            payoutId: job.payoutId,
-            task,
-            status: from,
-            chain: onChain.kind,
-          }),
-        );
+        this.drift(job, by, from, onChain.kind);
         return 'drift';
     }
   }
@@ -572,15 +634,279 @@ export class PayoutWorkflow {
     store: PayoutStore,
     s: PayoutSnapshot,
     txHash: string,
+    path: readonly PayoutTransition[] = [{ from: 'settling', to: 'paid' }],
+    task: PayoutJobTask = 'payout.execute',
   ): Promise<StepOutcome> {
     const change = {
-      path: [{ from: 'settling', to: 'paid' }],
+      path,
       legs: [
         ...legsTo(s.legs, 'submitted', 'settled', txHash),
         ...legsTo(s.legs, 'planned', 'settled', txHash),
       ],
       enqueue: [{ task: 'receipt.issue' }],
     } as const;
-    return this.step('paid', job, 'payout.execute', store, change, { tx: txHash });
+    return this.step('paid', job, task, store, change, { tx: txHash });
+  }
+
+  private drift(job: PayoutJobContext, task: PayoutJobTask, status: string, chain: string): void {
+    this.o.log(
+      logLine('payout_drift', {
+        principalId: job.principalId,
+        projectId: job.projectId,
+        payoutId: job.payoutId,
+        task,
+        status,
+        chain,
+      }),
+    );
+  }
+
+  /** True once no job could still be working on a payout this long unmoved. */
+  private stuck(s: PayoutSnapshot): boolean {
+    const quiet = this.now().getTime() - s.payout.updatedAt.getTime();
+    return quiet >= (this.o.stuckAfterMs ?? DEFAULT_STUCK_AFTER_MS);
+  }
+
+  private lapsed(onChain: { readonly expiresAt?: bigint }): boolean {
+    if (onChain.expiresAt === undefined) return false;
+    const nowSeconds = BigInt(Math.floor(this.now().getTime() / 1000));
+    return nowSeconds >= onChain.expiresAt + LAPSE_MARGIN_SECONDS;
+  }
+
+  /** A send recorded on the legs may still land while its time bounds hold. */
+  private mayStillLand(s: PayoutSnapshot): boolean {
+    const sentAt = Math.max(...s.legs.map((leg) => leg.updatedAt.getTime()));
+    return this.now().getTime() < sentAt + (this.o.sendWindowMs ?? DEFAULT_SEND_WINDOW_MS);
+  }
+
+  /** Hands the payout to a person, from wherever it is on the way. */
+  private giveUp(
+    job: PayoutJobContext,
+    task: PayoutJobTask,
+    store: PayoutStore,
+    s: PayoutSnapshot,
+    reason: string,
+  ): Promise<StepOutcome> {
+    const path = deadLetterPath(s.payout.status);
+    if (path.length === 0) return Promise.resolve('waiting');
+    return this.step('needs_attention', job, task, store, { path }, { reason });
+  }
+
+  /** Finishes a payout the chain closed unpaid, with its receipt. */
+  private async close(
+    job: PayoutJobContext,
+    task: PayoutJobTask,
+    store: PayoutStore,
+    s: PayoutSnapshot,
+    outcome: 'rejected' | 'cancelled',
+    tx?: string,
+  ): Promise<StepOutcome> {
+    const path = closedPath(s.payout.status, outcome);
+    const final = path.at(-1)?.to;
+    if (final === undefined) return 'not_ready';
+    const change = {
+      path,
+      legs: [...legsTo(s.legs, 'planned', 'cancelled'), ...legsTo(s.legs, 'submitted', 'failed')],
+      enqueue: [{ task: 'receipt.issue' }],
+    } as const;
+    const reason = final === 'failed' ? `CHAIN_${outcome.toUpperCase()}` : undefined;
+    return this.step(final === 'failed' ? 'failed' : outcome, job, task, store, change, {
+      ...(tx === undefined ? {} : { tx }),
+      ...(reason === undefined ? {} : { reason }),
+    });
+  }
+
+  /**
+   * payout.reconcile: compares a payout no job has moved for a while with the
+   * chain, and makes the record say what the chain does. It sends no request
+   * and no execute. A lapsed payout is handed to payout.cancel, and what the
+   * chain cannot explain goes to a person where the status machine allows it.
+   */
+  async reconcile(job: PayoutJobContext, store: PayoutStore): Promise<StepOutcome> {
+    const s = await store.load(job.payoutId);
+    if (s === undefined) return 'missing';
+    const status = s.payout.status;
+    if (isTerminal(status)) return this.ensureReceipt(store, s);
+    if (!RECONCILED.has(status)) return 'not_ready';
+    const onChain = await this.state(job, s);
+    switch (onChain.kind) {
+      case 'absent':
+        return this.reconcileAbsent(job, store, s);
+      case 'rejected':
+      case 'cancelled':
+        return this.close(job, RECONCILE, store, s, onChain.kind);
+      case 'executed':
+        return this.reconcileExecuted(job, store, s);
+      case 'pending':
+      case 'approved':
+        return this.reconcileOpen(job, store, s, onChain);
+    }
+  }
+
+  private async reconcileAbsent(
+    job: PayoutJobContext,
+    store: PayoutStore,
+    s: PayoutSnapshot,
+  ): Promise<StepOutcome> {
+    const status = s.payout.status;
+    if (status === 'queued' || status === 'submitting') {
+      // Not requested yet, and its job may still be retrying. Once no job
+      // can be, it needs a person; reconcile never requests it itself.
+      return this.stuck(s) ? this.giveUp(job, RECONCILE, store, s, 'REQUEST_STALLED') : 'waiting';
+    }
+    // A needs_attention payout whose request never landed has nothing new to say.
+    if (status === 'needs_attention' && s.payout.requestTxHash === null) return 'waiting';
+    // The chain held this payout once and holds nothing under its id now.
+    this.drift(job, RECONCILE, status, 'absent');
+    const outcome = await this.giveUp(job, RECONCILE, store, s, 'CHAIN_ABSENT');
+    return outcome === 'waiting' ? 'drift' : outcome;
+  }
+
+  private async reconcileExecuted(
+    job: PayoutJobContext,
+    store: PayoutStore,
+    s: PayoutSnapshot,
+  ): Promise<StepOutcome> {
+    const status = s.payout.status;
+    // Only an execute records a hash on the legs, and only once settling.
+    const hash =
+      status === 'settling' || status === 'needs_attention' ? sentHash(s.legs) : undefined;
+    if (hash !== undefined) {
+      const tx = await this.o.chain.transaction(hash, this.read(job));
+      if (tx.status === 'SUCCESS') {
+        return this.paid(job, store, s, hash, [{ from: status, to: 'paid' }], RECONCILE);
+      }
+      if (tx.status === 'NOT_FOUND' && this.mayStillLand(s)) return 'waiting';
+    }
+    // Executed by a transaction this payout never recorded, so there is no
+    // hash to put on its receipt. A person must match it up.
+    if (status === 'needs_attention') return 'waiting';
+    const path: PayoutTransition[] = [];
+    if (status === 'queued') path.push({ from: 'queued', to: 'submitting' });
+    if (status === 'queued' || status === 'submitting' || status === 'pending_approval') {
+      path.push({ from: status === 'queued' ? 'submitting' : status, to: 'approved' });
+    }
+    if (status !== 'settling') path.push({ from: 'approved', to: 'settling' });
+    path.push({ from: 'settling', to: 'needs_attention' });
+    return this.step(
+      'needs_attention',
+      job,
+      RECONCILE,
+      store,
+      { path },
+      {
+        reason: 'EXECUTED_UNRECORDED',
+      },
+    );
+  }
+
+  private async reconcileOpen(
+    job: PayoutJobContext,
+    store: PayoutStore,
+    s: PayoutSnapshot,
+    onChain: Extract<ChainPayoutState, { kind: 'pending' | 'approved' }>,
+  ): Promise<StepOutcome> {
+    const status = s.payout.status;
+    if (this.lapsed(onChain)) {
+      // It can never execute now, and it holds its funds until it is
+      // cancelled. Only the executor may send that, on its own queue.
+      await store.apply(job.payoutId, { enqueue: [{ task: 'payout.cancel' }] });
+      this.o.log(
+        logLine('payout_lapsed', {
+          principalId: job.principalId,
+          projectId: job.projectId,
+          payoutId: job.payoutId,
+          status,
+          chain: onChain.kind,
+        }),
+      );
+      return 'lapsed';
+    }
+    switch (status) {
+      case 'queued': {
+        const path = [{ from: 'queued', to: 'submitting' }] as const;
+        if (!(await this.move(job, RECONCILE, store, { path }))) return 'stale';
+        return this.follow(job, store, s, 'submitting', onChain, undefined, RECONCILE);
+      }
+      case 'submitting':
+        return this.follow(job, store, s, 'submitting', onChain, undefined, RECONCILE);
+      case 'pending_approval':
+        // Still waiting on its approvers: nothing to fix until they act or it lapses.
+        if (onChain.kind === 'pending') return 'waiting';
+        return this.follow(job, store, s, 'pending_approval', onChain, undefined, RECONCILE);
+      case 'needs_attention':
+        return 'waiting';
+      default:
+        break;
+    }
+    // Approved or settling here.
+    if (onChain.kind === 'pending') {
+      this.drift(job, RECONCILE, status, 'pending');
+      return this.giveUp(job, RECONCILE, store, s, 'CHAIN_PENDING');
+    }
+    return this.stuck(s) ? this.giveUp(job, RECONCILE, store, s, 'EXECUTE_STALLED') : 'waiting';
+  }
+
+  /**
+   * payout.cancel: cancels a lapsed payout with the executor, which releases
+   * the funds it holds, and finishes the record. The adapter reads the chain
+   * first and sends only for an open payout past its expiry, so a retry after
+   * the cancel landed finds it cancelled and sends nothing.
+   */
+  async cancelLapsed(job: PayoutJobContext, store: PayoutStore): Promise<StepOutcome> {
+    const s = await store.load(job.payoutId);
+    if (s === undefined) return 'missing';
+    const status = s.payout.status;
+    if (isTerminal(status)) return this.ensureReceipt(store, s);
+    if (!RECONCILED.has(status)) return 'not_ready';
+    let result: LapsedCancel;
+    try {
+      result = await this.o.chain.cancelLapsedPayout(
+        s.mandate.contractAddress,
+        s.payout.onchainPayoutId,
+        this.o.signers.executor,
+        this.send(job),
+      );
+    } catch (error) {
+      if (!(error instanceof ChainError) || error.code !== 'CONTRACT_REFUSED') throw error;
+      // Still open and refused: the chain's clock is behind ours, or the
+      // mandate takes no cancel at all, as after a revoke. The next sweep
+      // asks again; the line says why it waits.
+      this.o.log(
+        logLine('payout_cancel_refused', {
+          principalId: job.principalId,
+          projectId: job.projectId,
+          payoutId: job.payoutId,
+          specError: specErrorOf(error),
+        }),
+      );
+      return 'waiting';
+    }
+    switch (result.kind) {
+      case 'cancelled':
+        return this.close(job, CANCEL, store, s, 'cancelled', result.txHash);
+      case 'not_lapsed':
+        return 'waiting';
+      case 'closed':
+        // Finished another way since the sweep looked; reconcile records how.
+        await store.apply(job.payoutId, { enqueue: [{ task: 'payout.reconcile' }] });
+        return 'handed_on';
+      case 'absent':
+        this.drift(job, CANCEL, status, 'absent');
+        return 'drift';
+    }
   }
 }
+
+const RECONCILE = 'payout.reconcile';
+const CANCEL = 'payout.cancel';
+
+/** The statuses reconcile looks at: every open one, and the one waiting on a person. */
+const RECONCILED: ReadonlySet<PayoutStatus> = new Set<PayoutStatus>([
+  'queued',
+  'submitting',
+  'pending_approval',
+  'approved',
+  'settling',
+  'needs_attention',
+]);

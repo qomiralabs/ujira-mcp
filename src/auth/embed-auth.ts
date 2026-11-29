@@ -18,6 +18,7 @@
 import type { Tenant } from './scopes.js';
 import { parseEmbedToken } from './embed-token.js';
 import type { TokenEnvironment } from './token.js';
+import type { BeforeStore } from './token-auth.js';
 
 /** What the store knows about a live token. The secret itself is never in it. */
 export interface EmbedTokenLookup {
@@ -62,7 +63,11 @@ export type EmbedAuthResult =
     }
   | { readonly ok: false; readonly code: EmbedFailureCode };
 
-export type AuthenticateEmbed = (credentials: EmbedCredentials) => Promise<EmbedAuthResult>;
+/** `beforeStore` is asked right before the lookup, as for an API key. */
+export type AuthenticateEmbed = (
+  credentials: EmbedCredentials,
+  beforeStore?: BeforeStore,
+) => Promise<EmbedAuthResult>;
 
 export interface EmbedAuthOptions {
   readonly store: EmbedTokenStore;
@@ -84,10 +89,11 @@ export function pageOrigin(credentials: EmbedCredentials, appOrigin: string): st
 export function createEmbedAuthenticator(o: EmbedAuthOptions): AuthenticateEmbed {
   const now = o.now ?? (() => new Date());
   const appOrigin = new URL(o.appOrigin).origin;
-  return async (credentials) => {
+  return async (credentials, beforeStore) => {
     const presented = BEARER.exec(credentials.authorization ?? '')?.[1];
     const parsed = presented === undefined ? null : parseEmbedToken(presented);
     if (parsed?.environment !== o.environment) return { ok: false, code: 'TOKEN_INVALID' };
+    await beforeStore?.();
     const lookup = await o.store.find(parsed.secretSha256);
     // The store only returns live tokens; the clock here is a second guard.
     if (lookup === undefined || lookup.expiresAt.getTime() <= now().getTime()) {

@@ -34,7 +34,7 @@ import { accountAddress, contractAddress, hex32, type Hex32 } from './ids.js';
 import type { Log } from './log.js';
 import type { PayoutRail } from './rails/rail.js';
 import { WalletRail } from './rails/wallet.js';
-import { ReceiptLog } from './receipts/log.js';
+import { ReceiptLog, type ReceiptStore } from './receipts/log.js';
 
 export interface Settings {
   readonly network: 'testnet';
@@ -54,7 +54,14 @@ export interface Settings {
    * principal needs XLM. The keep alive pass pays from the same account.
    */
   readonly feeSponsor?: TxSigner;
+  /**
+   * Where the registry and the receipt log are kept: the JSON files, or
+   * Postgres, for the cutover only. Left out means the files.
+   */
+  readonly store?: StoreKind;
 }
+
+export type StoreKind = 'file' | 'postgres';
 
 /** The parts of a mandate file this package reads; anything else in it is ignored. */
 const mandateFile = z.object({
@@ -119,7 +126,17 @@ function mandateFacts(env: Env): z.output<typeof mandateFile> | undefined {
   return file === undefined ? undefined : readMandateFile(file);
 }
 
+/** UJIRA_STORE: the files unless set; anything but file or postgres refuses to start. */
+export function loadStoreKind(env: Env = process.env): StoreKind {
+  const store = set(env, 'UJIRA_STORE') ?? 'file';
+  if (store !== 'file' && store !== 'postgres') {
+    throw new EngineError('config_invalid', 'UJIRA_STORE must be file or postgres');
+  }
+  return store;
+}
+
 export function loadSettings(env: Env = process.env): Settings {
+  const store = loadStoreKind(env);
   const network = set(env, 'UJIRA_NETWORK') ?? 'testnet';
   if (network !== 'testnet') {
     throw new EngineError('config_invalid', 'only testnet is supported (UJIRA_NETWORK=testnet)');
@@ -167,6 +184,7 @@ export function loadSettings(env: Env = process.env): Settings {
     ...(assetIssuer === undefined ? {} : { assetIssuer }),
     namedRecipients,
     ...(feeSponsor === undefined ? {} : { feeSponsor }),
+    ...(store === 'file' ? {} : { store }),
   };
 }
 
@@ -197,8 +215,8 @@ export interface Wiring {
   readonly adapter: StellarChainAdapter;
   /** Shared by every adapter in the process; only composition code builds on it. */
   readonly gateway: SorobanGateway;
-  /** One log per process: its writes are serialized in memory, so a second one on the same file would race. */
-  readonly receipts: ReceiptLog;
+  /** One log per process: the file log serializes its writes in memory, so a second one on the same file would race. */
+  readonly receipts: ReceiptStore;
   /** Horizon and the RPC outside contract calls, such as account balances. */
   readonly network: StellarNetworkPort;
   /** Makes, funds and signs with the per project agent keys. */
@@ -218,8 +236,16 @@ export function createEngine(
     now?: () => Date;
     /** Where the engine writes a line for each step of a payout. */
     log?: Log;
+    /** Builds the receipt log, when it is not the file: the server passes the Postgres one. */
+    receipts?: (adapter: StellarChainAdapter) => ReceiptStore;
   } = {},
 ): Wiring {
+  if (settings.store === 'postgres' && options.receipts === undefined) {
+    throw new EngineError(
+      'config_invalid',
+      'UJIRA_STORE=postgres is served by the server, which opens the database',
+    );
+  }
   const gateway =
     options.gateway ??
     new RpcGateway({ rpcUrl: settings.rpcUrl, readSource: settings.agent.publicKey });
@@ -240,7 +266,7 @@ export function createEngine(
   const mandate = adapter.mandate(settings.mandateId);
   const rails: PayoutRail[] = [new WalletRail(mandate, settings.executor)];
   rails.push(...(options.extraRails?.(mandate) ?? []));
-  const receipts = new ReceiptLog(settings.receiptsPath);
+  const receipts = options.receipts?.(adapter) ?? new ReceiptLog(settings.receiptsPath);
   const engine = new PayoutEngine({
     mandate,
     agent: settings.agent,

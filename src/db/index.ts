@@ -227,6 +227,21 @@ export {
 } from './repositories/payout-views.js';
 export { receipts, type IssuedReceipt, type Receipt } from './repositories/receipts.js';
 export {
+  consoleMandates,
+  consoleTenants,
+  faucetClaims,
+  receiptLog,
+  type ConsoleMandateKind,
+  type ConsoleMandateRef,
+  type ConsoleRegistryRow,
+  type ConsoleTenantKey,
+  type FaucetClaimRow,
+  type ReceiptLogEntry,
+  type ReceiptLogFilter,
+  type ReceiptOutcome,
+  type UpsertResult,
+} from './repositories/console-store.js';
+export {
   payoutStats,
   type NetworkAmount,
   type PayoutPeriodStats,

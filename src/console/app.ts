@@ -44,13 +44,13 @@ import { send, type ExtraRoutes, type McpBinding } from '../mcp/http.js';
 import { WindowLimiter, type HttpSettings } from '../mcp/public.js';
 import { TOOLS, type GuardAnswer, type ToolGuard, type ToolName } from '../mcp/server.js';
 import { WALLET_RAIL, legacyRailName, railName } from '../rails/rail.js';
-import type { ReceiptLog } from '../receipts/log.js';
+import type { ReceiptStore } from '../receipts/log.js';
 import type { MandateWarning } from '../worker/keep-alive.js';
 import type { ConsoleChain } from './chain.js';
 import { ApiError, toApiError } from './errors.js';
 import type { ApiRoute, ConsoleExtension } from './extension.js';
 import { engineFor, mandateView, payoutsOf, type MandateServices } from './mandates.js';
-import { defaultLabel, type ConsoleRegistry, type MandateEntry } from './registry.js';
+import { defaultLabel, type MandateEntry, type RegistryStore } from './registry.js';
 import { jsonBody, parse, take } from './request.js';
 import type { ConsoleSettings } from './settings.js';
 import {
@@ -94,8 +94,8 @@ export interface ConsoleOptions {
   readonly executor: TxSigner;
   /** Mandate reads and the engine's chain calls go through this, never a gateway. */
   readonly adapter: StellarChainAdapter;
-  readonly receipts: ReceiptLog;
-  readonly registry: ConsoleRegistry;
+  readonly receipts: ReceiptStore;
+  readonly registry: RegistryStore;
   readonly chain: ConsoleChain;
   /** The demo's routes, rails and config, when the demo runs. */
   readonly extension?: ConsoleExtension;

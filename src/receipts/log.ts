@@ -76,7 +76,20 @@ export interface ReceiptFilter {
   readonly limit?: number;
 }
 
-export class ReceiptLog {
+/**
+ * Where the engine keeps its receipts: this file log, or Postgres when
+ * UJIRA_STORE=postgres. Both keep one receipt per mandate and task, replaced
+ * as the payout moves on, and list a mandate's newest first.
+ */
+export interface ReceiptStore {
+  /** Inserts the receipt, or replaces the one for the same mandate and task. */
+  upsert(receipt: Receipt): Promise<Receipt>;
+  find(mandate: string, taskId: string): Promise<Receipt | undefined>;
+  /** Newest first. Only receipts of `mandate`, so one store can serve several. */
+  list(mandate: string, filter?: ReceiptFilter): Promise<Receipt[]>;
+}
+
+export class ReceiptLog implements ReceiptStore {
   readonly path: string;
   /** Serializes every read-modify-write in this process. */
   private queue: Promise<unknown> = Promise.resolve();

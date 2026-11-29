@@ -6,8 +6,8 @@
 // id: what a method can see and change is decided by the row level security
 // policies against the transaction's context, and a new row takes its tenant
 // from that context on the server. A caller holding another tenant's id gets
-// nothing back with it; cross-tenant.test.ts runs every method here that
-// way.
+// nothing back with it; the tenancy matrix in src/db/tenancy runs every method
+// here that way.
 
 import { randomUUID } from 'node:crypto';
 

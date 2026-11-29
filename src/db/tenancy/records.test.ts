@@ -19,10 +19,11 @@ import { insertTenant } from '../testing/admin-tenants.js';
 import { caseProblems } from '../testing/cross-tenant.js';
 import { databaseAsServiceRoles } from '../testing/databases.js';
 import { createTestDatabase, type TestDatabase } from '../testing/harness.js';
-import { audit, auditRepositories } from './audit.js';
-import { feeSponsorshipRepositories, feeSponsorships } from './fee-sponsorships.js';
-import { idempotencyKeys, idempotencyRepositories } from './idempotency.js';
-import { outbox, outboxRepositories, webhookDeliveries, webhookEndpoints } from './outbox.js';
+import { audit } from '../repositories/audit.js';
+import { feeSponsorships } from '../repositories/fee-sponsorships.js';
+import { idempotencyKeys } from '../repositories/idempotency.js';
+import { outbox, webhookDeliveries, webhookEndpoints } from '../repositories/outbox.js';
+import { CROSS_TENANT_SUITES } from './registry.js';
 
 const adminUrl = inject('dbAdminUrl');
 const roleUrls = inject('dbRoleUrls');
@@ -39,12 +40,7 @@ let db: Database;
 let a: World;
 let b: World;
 
-const REPOSITORIES = {
-  ...auditRepositories,
-  ...feeSponsorshipRepositories,
-  ...idempotencyRepositories,
-  ...outboxRepositories,
-};
+const REPOSITORIES = CROSS_TENANT_SUITES.records;
 
 async function codeOf(promise: Promise<unknown>): Promise<string | undefined> {
   try {

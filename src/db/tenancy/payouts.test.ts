@@ -25,10 +25,12 @@ import {
   usdc,
   type PayoutWorld,
 } from '../testing/payout-fixture.js';
-import { unwiredJobQueue } from './payout-jobs.js';
-import { payoutViewRepositories, payoutViews } from './payout-views.js';
-import { payoutLegs, payoutRepositories, payouts } from './payouts.js';
-import { receiptRepositories, receipts } from './receipts.js';
+import { unwiredJobQueue } from '../repositories/payout-jobs.js';
+import { payoutStats, type PayoutPeriodStats } from '../repositories/payout-stats.js';
+import { payoutViews } from '../repositories/payout-views.js';
+import { payoutLegs, payouts } from '../repositories/payouts.js';
+import { receipts } from '../repositories/receipts.js';
+import { CROSS_TENANT_SUITES } from './registry.js';
 
 const adminUrl = inject('dbAdminUrl');
 const roleUrls = inject('dbRoleUrls');
@@ -50,7 +52,7 @@ interface Tenant {
   readonly second: Rows;
 }
 
-const REPOSITORIES = { ...payoutRepositories, ...receiptRepositories, ...payoutViewRepositories };
+const REPOSITORIES = CROSS_TENANT_SUITES.payouts;
 
 let database: TestDatabase;
 let admin: pg.Client;
@@ -343,6 +345,34 @@ const cases: Record<string, () => Promise<void>> = {
       ),
     );
     expect(mine.items.map((receipt) => receipt.id)).toEqual([a.first.receiptId]);
+  },
+  'payoutStats.period': async () => {
+    // Counted from every payout the context can see, so one project sees its
+    // own, scope all sees both of A's, and neither ever counts B's.
+    const period = { from: new Date('2000-01-01T00:00:00Z'), to: new Date('2100-01-01T00:00:00Z') };
+    const total = (stats: PayoutPeriodStats): string =>
+      Object.values(stats.byStatus)
+        .reduce<number>((sum, count) => sum + count, 0)
+        .toString();
+    const stored = async (projectIds: readonly string[]): Promise<string | undefined> => {
+      const result = await admin.query<{ count: string }>(
+        'select count(*)::text as count from ujira.payouts where project_id = any($1::uuid[])',
+        [projectIds],
+      );
+      return result.rows[0]?.count;
+    };
+    const own = await asA(async (tx) => payoutStats.period(tx, period));
+    expect(total(own)).toBe(await stored([a.first.context.projectId]));
+    expect(own.approvalsWaiting).toBe(1);
+    const across = await acrossA(async (tx) => payoutStats.period(tx, period));
+    expect(total(across)).toBe(
+      await stored([a.first.context.projectId, a.second.context.projectId]),
+    );
+    expect(across.approvalsWaiting).toBe(2);
+    const theirs = await db
+      .tenant(b.first.context)
+      .transaction(async (tx) => payoutStats.period(tx, period));
+    expect(total(theirs)).toBe(await stored([b.first.context.projectId]));
   },
   'receipts.details': async () => {
     // Another tenant's receipt cannot be read to ask for its details, and

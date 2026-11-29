@@ -13,19 +13,14 @@ import { sql, type Kysely } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 
-import type { Database, ProjectContext } from './database.js';
-import type { Schema } from './schema.js';
-import { entryPoints } from './repositories/entry-points.js';
-import {
-  apiTokens,
-  members,
-  principals,
-  projects,
-  tenancyRepositories,
-} from './repositories/tenancy.js';
-import { caseProblems, methodNames } from './testing/cross-tenant.js';
-import { databaseAsServiceRoles } from './testing/databases.js';
-import { createTestDatabase, type TestDatabase } from './testing/harness.js';
+import type { Database, ProjectContext } from '../database.js';
+import type { Schema } from '../schema.js';
+import { entryPoints } from '../repositories/entry-points.js';
+import { apiTokens, members, principals, projects } from '../repositories/tenancy.js';
+import { caseProblems, methodNames } from '../testing/cross-tenant.js';
+import { databaseAsServiceRoles } from '../testing/databases.js';
+import { createTestDatabase, type TestDatabase } from '../testing/harness.js';
+import { CROSS_TENANT_SUITES } from './registry.js';
 
 const adminUrl = inject('dbAdminUrl');
 const roleUrls = inject('dbRoleUrls');
@@ -39,7 +34,7 @@ interface Tenant {
   readonly secondTokenId: string;
 }
 
-const REPOSITORIES = { ...tenancyRepositories };
+const REPOSITORIES = CROSS_TENANT_SUITES.tenancy;
 
 const EXPIRES_AT = new Date('2100-01-01T00:00:00Z');
 

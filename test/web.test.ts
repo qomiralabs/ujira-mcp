@@ -293,6 +293,33 @@ describe('one domain: the embed widget', () => {
     expect(page.status).toBe(200);
   });
 
+  it('serves the example page a platform copies, with a policy for its own inline blocks', async () => {
+    const { base } = await start('ujira.co');
+    // Like the script, on any host and never through a redirect.
+    const page = await raw(base, '/embed/v1/example.html', { host: 'old.example' });
+    expect(page.status).toBe(200);
+    expect(page.headers['content-type']).toBe('text/html; charset=utf-8');
+    expect(page.headers['cache-control']).toBe('no-cache');
+    expect(page.headers['referrer-policy']).toBe('no-referrer');
+    expect(page.headers['x-frame-options']).toBe('DENY');
+    expect(page.headers['x-content-type-options']).toBe('nosniff');
+    const csp = String(page.headers['content-security-policy']);
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toMatch(/script-src 'self' https:\/\/ujira\.co 'sha256-[A-Za-z0-9+/]+=*'(;|$)/);
+    expect(csp).not.toContain('unsafe');
+    expect(page.body).toContain('<ujira-onboarding>');
+    const head = await raw(base, '/embed/v1/example.html', { method: 'HEAD' });
+    expect(head.status).toBe(200);
+    expect(head.body).toBe('');
+    for (const path of [
+      '/embed/v1/example.htm',
+      '/embed/v1/other.html',
+      '/embed/v2/example.html',
+    ]) {
+      expect((await raw(base, path)).status, path).toBe(404);
+    }
+  });
+
   it('serves only the one invite path', async () => {
     const { base } = await start();
     for (const path of ['/embed/v1/invite/', '/embed/v1/invite.html', '/embed/v2/invite']) {

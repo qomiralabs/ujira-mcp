@@ -192,6 +192,7 @@ beforeAll(async () => {
     network: 'testnet',
     log: (line) => lines.push(line),
     sealer: createSealer(randomBytes(32).toString('base64')),
+    addressKey: randomBytes(32),
     agentAccounts: new StellarAgentAccounts({
       network: TESTNET,
       chain: {

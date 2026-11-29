@@ -19,6 +19,8 @@ const MODES = ['light', 'dark'] as const;
 const WIDGET = 'ujira-onboarding';
 // The same address the browser tests use: valid checksum, nobody's.
 const WALLET = encodeAccountAddress(new Uint8Array(32).fill(7));
+// The fake's exchange address, which UJIRA refuses because it needs a memo.
+const EXCHANGE = encodeAccountAddress(new Uint8Array(32).fill(5));
 
 const folder = process.argv[2];
 if (folder === undefined) {
@@ -63,6 +65,10 @@ try {
       await page.locator(`${WIDGET} .text-button`).click();
       await page.locator(`${WIDGET} input[value="other"]`).check();
       await press(page);
+      await page.locator(`${WIDGET} input#answer`).fill(EXCHANGE);
+      await press(page);
+      await page.locator(`${WIDGET} .reference`).waitFor();
+      await shoot(page, shot('2-refused'));
       await page.locator(`${WIDGET} input#answer`).fill(WALLET);
       await shoot(page, shot('2-address'));
       await press(page);
@@ -72,6 +78,14 @@ try {
       await press(page);
       await page.locator(`${WIDGET} .statement`).waitFor();
       await shoot(page, shot('4-done'));
+      // While the proof routes are not live: the address saved, a retry offered.
+      await page.goto(`${running.url}/host.html?mode=${mode}&token=ujes_test_unproven`);
+      await page.locator(`${WIDGET} input[value="other"]`).check();
+      await press(page);
+      await page.locator(`${WIDGET} input#answer`).fill(WALLET);
+      await press(page);
+      await page.locator(`${WIDGET} .reference`).waitFor();
+      await shoot(page, shot('3-unproven'));
       await context.close();
     }
   }

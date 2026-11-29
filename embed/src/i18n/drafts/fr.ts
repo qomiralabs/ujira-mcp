@@ -28,6 +28,8 @@ export const fr: Draft = {
   'widget.notReady': null,
   // Wallet payouts are not open for you yet. Ask the people paying you.
   'widget.closed': null,
+  // If you ask for help, quote this reference:
+  'widget.reference': null,
   // your wallet
   'step.wallet.short': null,
   // your address
@@ -84,19 +86,14 @@ export const fr: Draft = {
   'destination.wallet.missing': "Collez l'adresse de votre portefeuille.",
   'destination.wallet.invalid':
     "Cette adresse n'est pas correcte. Copiez-la à nouveau depuis votre portefeuille.",
+  // Use the address of your wallet itself, the one that starts with G. Payouts cannot go to an address that starts with M or C.
+  'destination.wallet.notAccount': null,
   'destination.wallet.unpayable':
     "Les paiements ne peuvent pas être envoyés à cette adresse. Utilisez l'adresse de votre propre portefeuille.",
-  'destination.refused':
-    "Cette adresse ne peut pas recevoir de paiements. Vérifiez l'adresse et le mémo, ou utilisez un autre portefeuille.",
-  'destination.memo.label': 'Mémo, seulement si on vous en a donné un',
-  'destination.memo.hint':
-    'Laissez vide pour votre propre portefeuille. Certaines plateformes d’échange donnent un numéro à ajouter à leur adresse.',
-  'destination.memo.unsupported':
-    'Les paiements ne peuvent pas porter un mémo avec des lettres ou des symboles. Utilisez votre propre portefeuille, ou une adresse sans mémo ou avec un mémo uniquement en chiffres.',
-  'destination.memo.notNeeded':
-    'Cette adresse ne peut pas recevoir de mémo séparé. Laissez le mémo vide.',
-  'destination.memo.tooLong':
-    'Ce numéro de mémo est trop long. Vérifiez-le et saisissez-le à nouveau.',
+  // This address cannot receive payouts. Check it, or use another wallet.
+  'destination.refused': null,
+  // This address needs a memo, and payouts cannot carry one. Use the address of your own wallet instead.
+  'destination.needsMemo': null,
   'prove.heading': 'Confirmez que ce portefeuille est le vôtre',
   'prove.hint':
     "Votre portefeuille signe un court message. Cela ne déplace pas d'argent et ne coûte rien.",
@@ -126,6 +123,8 @@ export const fr: Draft = {
   'prove.invalid':
     'Cette signature ne correspond pas à cette adresse. Signez à nouveau le message avec le portefeuille de cette adresse.',
   'prove.expired': "Le message a expiré avant d'être signé. Signez ce nouveau message.",
+  // Your address is saved. We could not get the message for your wallet to sign. Try again in a moment.
+  'prove.unavailable': null,
   // This wallet is not active yet. Most wallet apps activate it with your first deposit. Activate it, then try again.
   'receive.accountNotFound': null,
   // Your wallet is not ready for this payout yet. In your wallet app, add the currency you are paid in, then try again.

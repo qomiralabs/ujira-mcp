@@ -94,10 +94,14 @@ export function createAuthenticate(o: AuthenticateOptions): Authenticate {
     if (access.via === 'session') {
       throw new ApiError('FORBIDDEN', 'This takes a dashboard session, not an API key');
     }
-    const result = await o.tokens.authenticate(
-      { authorization, origin: c.req.header('origin') ?? null },
-      c.get('requestId'),
-    );
+    const origin = c.req.header('origin') ?? null;
+    // The rate limit has usually checked this very key already; asking again
+    // would look it up twice and record a refused one twice.
+    const check = c.get('keyCheck');
+    const result =
+      check?.tokens === o.tokens && check.authorization === authorization && check.origin === origin
+        ? check.result
+        : await o.tokens.authenticate({ authorization, origin }, c.get('requestId'));
     if (!result.ok) throw new ApiError(result.code, TOKEN_MESSAGES[result.code]);
     const { tenant } = result;
     addLogContext({ principalId: tenant.principalId, projectId: tenant.projectId });

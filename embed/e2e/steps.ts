@@ -28,8 +28,14 @@ export function primary(page: Page): Locator {
   return page.locator(`${WIDGET} .primary`);
 }
 
+/** The words of the alert on screen, without the reference line under them. */
 export function alert(page: Page): Locator {
-  return page.locator(`${WIDGET} .alert`);
+  return page.locator(`${WIDGET} .alert-text > span:first-child`);
+}
+
+/** The reference UJIRA gave a refusal, under the alert. */
+export function reference(page: Page): Locator {
+  return page.locator(`${WIDGET} .alert .reference-id`);
 }
 
 export async function open(page: Page, options: OpenOptions = {}): Promise<void> {

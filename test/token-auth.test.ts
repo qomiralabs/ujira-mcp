@@ -79,6 +79,13 @@ beforeEach(() => {
   compare.mockClear();
 });
 
+// Swaps the last character for a different one, so the checksum never
+// survives by chance (a token that already ended in the replacement did).
+function withBadChecksum(token: string): string {
+  const last = token.slice(-1);
+  return `${token.slice(0, -1)}${last === 'a' ? 'b' : 'a'}`;
+}
+
 describe('who gets in', () => {
   it('lets a good key in as its tenant, with its scopes', async () => {
     const s = setup();
@@ -178,7 +185,7 @@ describe('what never reaches the store', () => {
   it.each([
     ['no header', null],
     ['another scheme', 'Basic dXNlcjpwYXNz'],
-    ['a bad checksum', `Bearer ${issueToken('test').token.slice(0, -1)}a`],
+    ['a bad checksum', `Bearer ${withBadChecksum(issueToken('test').token)}`],
     ['two values', `Bearer ${issueToken('test').token} extra`],
     ['an empty bearer', 'Bearer '],
   ])('answers TOKEN_MALFORMED for %s with no lookup', async (_name, authorization) => {
@@ -187,6 +194,13 @@ describe('what never reaches the store', () => {
     expect(result).toEqual({ ok: false, code: 'TOKEN_MALFORMED' });
     expect(s.keys.finds).toBe(0);
     expect(s.keys.events).toEqual([]);
+  });
+
+  it('always changes the token when it breaks the checksum', () => {
+    for (let i = 0; i < 200; i += 1) {
+      const token = issueToken('test').token;
+      expect(withBadChecksum(token)).not.toBe(token);
+    }
   });
 
   it('refuses a live key on testnet with TOKEN_ENVIRONMENT_MISMATCH', async () => {

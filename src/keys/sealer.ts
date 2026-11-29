@@ -9,7 +9,7 @@
 // The key never leaves this closure, and no error carries the key, the
 // plaintext or the associated data.
 
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
 
 const KEY_BYTES = 32;
 const NONCE_BYTES = 12;
@@ -88,4 +88,17 @@ export function createSealer(keyBase64: string): Sealer {
       }
     },
   };
+}
+
+/** What a key derived from the key encryption key is for. Each purpose gets its own key. */
+export type SubkeyPurpose = 'rate_limit_address';
+
+/**
+ * A key for another job, derived from the key encryption key with HKDF, so a
+ * deployment holds one secret and no derived key can be turned back into it
+ * or into another purpose's key.
+ */
+export function deriveSubkey(keyBase64: string, purpose: SubkeyPurpose): Buffer {
+  const key = keyFrom(keyBase64);
+  return Buffer.from(hkdfSync('sha256', key, Buffer.alloc(0), `ujira:${purpose}:v1`, KEY_BYTES));
 }

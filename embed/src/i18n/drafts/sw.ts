@@ -28,6 +28,8 @@ export const sw: Draft = {
   'widget.notReady': null,
   // Wallet payouts are not open for you yet. Ask the people paying you.
   'widget.closed': null,
+  // If you ask for help, quote this reference:
+  'widget.reference': null,
   // your wallet
   'step.wallet.short': null,
   // your address
@@ -83,17 +85,14 @@ export const sw: Draft = {
   'destination.wallet.action': 'Hifadhi anwani yangu',
   'destination.wallet.missing': 'Bandika anwani kutoka kwenye pochi yako.',
   'destination.wallet.invalid': 'Anwani hiyo si sahihi. Inakili tena kutoka kwenye pochi yako.',
+  // Use the address of your wallet itself, the one that starts with G. Payouts cannot go to an address that starts with M or C.
+  'destination.wallet.notAccount': null,
   'destination.wallet.unpayable':
     'Malipo hayawezi kutumwa kwenye anwani hii. Tumia anwani ya pochi yako mwenyewe.',
-  'destination.refused':
-    'Anwani hii haiwezi kupokea malipo. Angalia anwani na memo, au tumia pochi nyingine.',
-  'destination.memo.label': 'Memo, ikiwa tu ulipewa',
-  'destination.memo.hint':
-    'Iache wazi kwa pochi yako mwenyewe. Baadhi ya masoko ya kubadilishia fedha hutoa namba ya kuongeza kwenye anwani yao.',
-  'destination.memo.unsupported':
-    'Malipo hayawezi kubeba memo yenye herufi au alama. Tumia pochi yako mwenyewe, au anwani isiyohitaji memo au inayohitaji namba tu.',
-  'destination.memo.notNeeded': 'Anwani hii haikubali memo tofauti. Iache memo wazi.',
-  'destination.memo.tooLong': 'Namba hiyo ya memo ni ndefu mno. Iangalie na uiandike tena.',
+  // This address cannot receive payouts. Check it, or use another wallet.
+  'destination.refused': null,
+  // This address needs a memo, and payouts cannot carry one. Use the address of your own wallet instead.
+  'destination.needsMemo': null,
   'prove.heading': 'Thibitisha kwamba pochi hii ni yako',
   'prove.hint': 'Pochi yako inatia sahihi ujumbe mfupi. Haihamishi pesa na haigharimu chochote.',
   // Wallet address
@@ -122,6 +121,8 @@ export const sw: Draft = {
   'prove.invalid':
     'Sahihi hiyo hailingani na anwani hii. Tia sahihi ujumbe tena kwa pochi ya anwani hii.',
   'prove.expired': 'Ujumbe uliisha muda wake kabla ya kutiwa sahihi. Tia sahihi huu mpya.',
+  // Your address is saved. We could not get the message for your wallet to sign. Try again in a moment.
+  'prove.unavailable': null,
   // This wallet is not active yet. Most wallet apps activate it with your first deposit. Activate it, then try again.
   'receive.accountNotFound': null,
   // Your wallet is not ready for this payout yet. In your wallet app, add the currency you are paid in, then try again.

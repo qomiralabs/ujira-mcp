@@ -137,5 +137,17 @@ export const idempotencyKeys = {
   },
 };
 
+// The hourly prune, as the worker. Each call removes one batch of keys whose
+// answer has lapsed, across every tenant, and says how many, so the job calls
+// again until it says none.
+export const idempotencyRetention = {
+  deleteExpired: async (db: Tx, batchSize: number): Promise<number> => {
+    const result = await sql<{ removed: number }>`
+      select ujira.idempotency_keys_delete_expired(${batchSize}::integer)::integer as removed
+    `.execute(db);
+    return result.rows[0]?.removed ?? 0;
+  },
+};
+
 // For the cross-tenant matrix, which requires a case for each method listed here.
 export const idempotencyRepositories = { idempotencyKeys } as const;

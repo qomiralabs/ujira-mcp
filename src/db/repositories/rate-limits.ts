@@ -47,3 +47,15 @@ export const rateLimits = {
     }));
   },
 };
+
+// The hourly prune, as the worker. Each call removes one batch of buckets no
+// request has touched for two days, which are full again under any limit, and
+// says how many, so the job calls again until it says none.
+export const rateLimitRetention = {
+  deleteRefilled: async (db: Tx, batchSize: number): Promise<number> => {
+    const result = await sql<{ removed: number }>`
+      select ujira.rate_limit_buckets_delete_refilled(${batchSize}::integer)::integer as removed
+    `.execute(db);
+    return result.rows[0]?.removed ?? 0;
+  },
+};

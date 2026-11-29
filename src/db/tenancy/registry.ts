@@ -71,8 +71,14 @@ export const OUTSIDE_TENANCY: Readonly<Record<string, string>> = {
     'demo.faucet_claims, outside schema ujira: test USDC any wallet may ask for, with no tenant',
   'test-wallets#testWallets':
     'demo.test_wallets, outside schema ujira: the testnet demo test recipient wallets, which belong to no tenant',
+  'idempotency#idempotencyRetention':
+    'the worker prune of lapsed idempotency keys, one definer function owned by the retention role, whose policies show it only lapsed rows, across every tenant by design',
   'rate-limits#rateLimits': 'the sealed table ujira.rate_limit_buckets, keyed by digests',
+  'rate-limits#rateLimitRetention':
+    'the worker prune of refilled rate limit buckets, which are keyed by digests and hold no tenant rows',
   'security-events#securityEvents': 'ops.security_events, which holds no tenant data',
+  'security-events#securityEventRetention':
+    'the worker prune of old ops.security_events, which hold no tenant data',
 };
 
 // Exports that are not repositories: row mappers, page helpers, errors and

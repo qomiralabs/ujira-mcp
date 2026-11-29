@@ -579,3 +579,13 @@ The engineer chose Render Postgres for the product database in place of Supabase
 - The revisit signal in section 16 now reads "the Railway to Render spike".
 
 The measurements and the open items are in `docs/spikes/render-postgres.md`.
+
+## 18. Amendment, 2026-11-29: one cron task per retention prune, hourly
+
+Section 7.6 planned one daily `maintenance.prune` over every table. The prunes ship instead as one task per table, each hourly at its own minute: `auth_challenges.prune` (7), `wallet_challenges.prune` (17), `sessions.prune` (27), `rate_limit_buckets.prune` (32), `security_events.prune` (37), `embed_sessions.prune` (47) and `idempotency_keys.prune` (57). Each runs on its own queue with one attempt per tick and no catch-up, like `payouts.reconcile`, removes in batches (1000 rows, 10000 for the rate limit buckets) for at most 100 batches a run, and beats its own heartbeat, which `/healthz/deep` reports stale after three hours.
+
+- Why per table: a failure or a slow delete in one table neither holds back nor hides the others, and each has its own heartbeat and log event, so a stopped prune is seen by name.
+- Why hourly: small, short deletes rather than one large daily one, and a day's backlog after an outage clears in a single run. The retention windows are set in the database functions, not by the schedule, so a missed run only lets rows wait an hour longer.
+- Idempotency keys and rate limit buckets had no prune function. Migration 037 adds one for each, owned by `ujira_retention`, whose row policies already confine it to rows past their window. A bucket stores no capacity, so it is removed once no request has touched it for two days: the slowest refill the server allows (100000 tokens at 1 a second) takes under 28 hours, and a full bucket answers exactly as a missing one, which the next request recreates full. The bucket table gets no index on age, since every request moves `refilled_at`; the prune reads it in larger batches instead.
+- The security events prune existed but only `ujira_retention`, which cannot log in, could call it. The worker may now call it too, as it may every other prune.
+- Reversible: a task is removed from the schedule in code, and migration 037 rolls back cleanly; the functions stay callable by the worker alone.

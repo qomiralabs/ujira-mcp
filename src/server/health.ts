@@ -6,8 +6,9 @@
 // parts the service depends on and says how each answered.
 //
 //   ok        every configured part answers
-//   degraded  the chain RPC fails, or the worker or the reconcile sweep is late;
-//             /v1 still takes payouts, and jobs wait and retry
+//   degraded  the chain RPC fails, or the worker, the reconcile sweep or a
+//             retention prune is late; /v1 still takes payouts, and jobs wait
+//             and retry
 //   down      the database fails: nothing that moves money can be recorded
 //
 // A part this process does not use is `not_configured` and never lowers the
@@ -23,7 +24,13 @@ import {
   type Database,
 } from '../db/index.js';
 import { errorCode, logLine, type Log } from '../log.js';
-import type { HeartbeatName, HeartbeatState, Heartbeats } from '../worker/heartbeat.js';
+import {
+  PRUNE_HEARTBEATS,
+  type HeartbeatName,
+  type HeartbeatState,
+  type Heartbeats,
+  type PruneHeartbeat,
+} from '../worker/heartbeat.js';
 
 export type HealthStatus = 'ok' | 'degraded' | 'down';
 
@@ -45,6 +52,8 @@ export interface HealthReport {
     readonly rpc: RpcReport;
     readonly worker: HeartbeatState;
     readonly reconcile: HeartbeatState;
+    /** One per retention prune, by its heartbeat's name. */
+    readonly prunes: Readonly<Record<PruneHeartbeat, HeartbeatState>>;
   };
 }
 
@@ -152,16 +161,18 @@ export class DeepHealth {
     const [database, rpc] = await Promise.all([this.database(), this.rpc()]);
     const worker = this.heartbeat('worker');
     const reconcile = this.heartbeat('reconcile');
+    const prunes = Object.fromEntries(
+      PRUNE_HEARTBEATS.map((name) => [name, this.heartbeat(name)]),
+    ) as Record<PruneHeartbeat, HeartbeatState>;
+    const stalePrunes = PRUNE_HEARTBEATS.filter((name) => prunes[name].status === 'stale');
+    const late =
+      worker.status === 'stale' || reconcile.status === 'stale' || stalePrunes.length > 0;
     const status: HealthStatus =
-      database.status === 'failing'
-        ? 'down'
-        : rpc.status === 'failing' || worker.status === 'stale' || reconcile.status === 'stale'
-          ? 'degraded'
-          : 'ok';
+      database.status === 'failing' ? 'down' : rpc.status === 'failing' || late ? 'degraded' : 'ok';
     const report: HealthReport = {
       status,
       checkedAt: new Date(this.now()).toISOString(),
-      checks: { database, rpc, worker, reconcile },
+      checks: { database, rpc, worker, reconcile, prunes },
     };
     if (status !== 'ok') {
       this.o.log?.(
@@ -174,6 +185,7 @@ export class DeepHealth {
           rpcCode: rpc.code,
           worker: worker.status,
           reconcile: reconcile.status,
+          stalePrunes: stalePrunes.length === 0 ? undefined : stalePrunes.join(','),
         }),
       );
     }

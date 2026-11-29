@@ -434,6 +434,8 @@ describe('grants on ujira', () => {
         ...CONTEXT,
         'function ujira.auth_challenges_delete_expired(integer)',
         'function ujira.embed_sessions_delete_expired(integer)',
+        'function ujira.idempotency_keys_delete_expired(integer)',
+        'function ujira.rate_limit_buckets_delete_refilled(integer)',
         'function ujira.reconcile_targets(integer,timestamp with time zone,uuid,integer)',
         'function ujira.sessions_delete_expired(integer)',
         'function ujira.wallet_challenges_delete_expired(integer)',
@@ -570,6 +572,8 @@ describe('roles', () => {
       'ujira.create_principal(text,text,text,text)': 'ujira_fn_principals',
       'ujira.embed_session_resolve(bytea)': 'ujira_fn_tokens',
       'ujira.embed_sessions_delete_expired(integer)': 'ujira_fn_tokens',
+      'ujira.idempotency_keys_delete_expired(integer)': 'ujira_retention',
+      'ujira.rate_limit_buckets_delete_refilled(integer)': 'ujira_retention',
       'ujira.reconcile_targets(integer,timestamp with time zone,uuid,integer)':
         'ujira_fn_reconcile',
       'ujira.session_create(bytea,text,integer,integer)': 'ujira_fn_sessions',

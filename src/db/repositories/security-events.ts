@@ -47,3 +47,15 @@ export const securityEvents = {
     `.execute(db);
   },
 };
+
+// The hourly prune, as the worker. Each call removes one batch of events past
+// the 90 days they are kept and says how many, so the job calls again until
+// it says none.
+export const securityEventRetention = {
+  deleteExpired: async (db: Tx, batchSize: number): Promise<number> => {
+    const result = await sql<{ removed: number }>`
+      select ops.delete_expired_security_events(${batchSize}::integer)::integer as removed
+    `.execute(db);
+    return result.rows[0]?.removed ?? 0;
+  },
+};

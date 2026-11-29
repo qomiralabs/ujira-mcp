@@ -198,7 +198,7 @@ The worker role runs payout jobs on Graphile Worker 0.18.0, in schema `graphile_
 
 ### The payout jobs
 
-With the queue on, the worker runs `payout.advance`, `payout.execute`, `payout.reconcile` and `payout.cancel`, and the reconcile sweep below. It needs `UJIRA_EXECUTOR_SECRET` or `UJIRA_EXECUTOR_KEY_FILE` and `UJIRA_KEY_ENCRYPTION_KEY`, or it refuses to start.
+With the queue on, the worker runs `payout.advance`, `payout.execute`, `payout.reconcile` and `payout.cancel`, and the reconcile sweep and the retention prunes below. It needs `UJIRA_EXECUTOR_SECRET` or `UJIRA_EXECUTOR_KEY_FILE` and `UJIRA_KEY_ENCRYPTION_KEY`, or it refuses to start.
 
 - **Advance** reads the payout on chain first. Absent, it requests it with the project's own agent key, opened from its sealed row only for the signature; the chain refuses any other key. Pending, the payout waits in `pending_approval` and the job looks again later (15 seconds at first, a tenth of the wait after that, at most 5 minutes) without using a retry. Approved, it hands the payout to the executor. A request the contract refuses is `blocked` with the spec error name, such as `PAYMENT_CAP_EXCEEDED`; a rejected or cancelled payout moves there.
 - **Execute** moves the payout to `settling`, records the execute's hash on the legs before sending it, and moves to `paid` with the hash once it lands. A retry looks that hash up first: landed, it records it and sends nothing; failed, or past its time bounds, it sends again; otherwise it waits. The contract executes a payout once at most.
@@ -214,6 +214,25 @@ With the queue on, the worker runs `payout.advance`, `payout.execute`, `payout.r
 - **Lapsed payouts.** A payout past its expiry on chain can never execute and holds its funds until it is cancelled. Reconcile queues `payout.cancel`, which cancels it with the executor key, as the contract allows anyone once a payout lapsed, and finishes the record: `cancelled` before approval, `failed` after. The agent key never cancels. A refused cancel, such as on a revoked mandate, logs `event=payout_cancel_refused` and is asked again next sweep.
 - **Dead letters.** A payout waiting on its approvers has no way to `needs_attention`, so its dead letter hands it to reconcile instead, which follows it until it is approved, rejected or lapses. A reconcile or cancel job that fails for the last time leaves the payout as it is for the next sweep.
 - **Heartbeat.** Each finished run beats the `reconcile` heartbeat, which the worker registers when the queue is on. Six minutes without one reads `stale` in `/healthz/deep` and writes `reconcile_stale`.
+
+### The retention prunes
+
+Seven more Graphile cron jobs in the worker role keep expired rows from piling up, one per table. Like the sweep, each has its own queue (`prune:<table>`), runs one at a time, makes one attempt per tick and skips the ticks missed while no worker ran. Each runs hourly at its own minute, so no two start together.
+
+| Task | Minute | Removes | Through |
+| --- | --- | --- | --- |
+| `auth_challenges.prune` | 7 | sign in challenges once they lapse | `ujira.auth_challenges_delete_expired` |
+| `wallet_challenges.prune` | 17 | wallet challenges that never proved a destination, two days after they lapse | `ujira.wallet_challenges_delete_expired` |
+| `sessions.prune` | 27 | sign in sessions 30 days after they end, by idling out, expiring or revocation | `ujira.sessions_delete_expired` |
+| `rate_limit_buckets.prune` | 32 | rate limit buckets no request touched for two days, which are full again under any limit | `ujira.rate_limit_buckets_delete_refilled` |
+| `security_events.prune` | 37 | security events older than 90 days | `ops.delete_expired_security_events` |
+| `embed_sessions.prune` | 47 | embed sessions a week past their expiry or revocation | `ujira.embed_sessions_delete_expired` |
+| `idempotency_keys.prune` | 57 | idempotency keys whose 7 day answer has lapsed, which already count as gone | `ujira.idempotency_keys_delete_expired` |
+
+- **What goes.** Each task calls one database function that only the worker may call and that removes those rows and nothing else, in every tenant. A wallet challenge that proved a destination stays as the record of that proof; nothing live is touched. The idempotency key and rate limit bucket functions are owned by `ujira_retention`, whose policies show it only rows past their window, so even a wrong condition in the function could not reach a live row.
+- **Batches.** A run removes 1000 rows per transaction (10000 for the rate limit buckets, which keep no index on age because every request would pay to maintain it) until a batch comes back short, at most 100 batches a run, so a backlog clears over a few runs rather than in one long delete.
+- **Logs.** A run logs `event=<name>_prune_run removed=<n> complete=<bool> ms=<n>`, such as `event=session_prune_run`: a count, never an id. A failed run logs the same event with `_failed` and an error code.
+- **Heartbeat.** Each finished run beats its heartbeat, such as `session_prune`. Three hours without one reads `stale` under `checks.prunes.<heartbeat>` in `/healthz/deep`, which then answers `degraded` and names it in `stalePrunes` on its `health_degraded` line, and writes `event=prune_heartbeat_stale level=warn prune=<heartbeat>` every minute until the prune runs again.
 
 ### Deploy on Railway
 
@@ -256,7 +275,7 @@ The mandate and key settings are the ones under Configure. These are for the HTT
 
 All lines pass through one sink (`src/log.ts`) that drops fields named like secrets or personal data (keys, tokens, signatures, envelopes, cookies, sessions, emails, labels, recipients, destinations, addresses) and scrubs every value and every free text line of Stellar secret seeds, API keys, bearer tokens, JWTs, credentials in URLs, emails, phone numbers, IP addresses and long base64 or hex runs such as signatures. Stellar account addresses are shortened to `GABC...WXYZ`; contract ids, transaction hashes and payout ids are kept.
 
-`GET /healthz` stays a shallow `{"status":"ok"}` for the platform's restart check. `GET /healthz/deep` asks the database (an empty transaction on the app login, when `UJIRA_DB_APP_URL` is set), the chain RPC, the worker heartbeat and the last reconcile run, each within 2 seconds, and shares one round of answers for 5 seconds. It answers `ok`; `degraded` with 200 when only the RPC fails or the worker or reconcile is late; and `down` with 503 when the database fails. A part the process does not run reads `not_configured` and does not lower the status. Answers name error codes only.
+`GET /healthz` stays a shallow `{"status":"ok"}` for the platform's restart check. `GET /healthz/deep` asks the database (an empty transaction on the app login, when `UJIRA_DB_APP_URL` is set), the chain RPC, the worker heartbeat and the last reconcile and prune runs, each within 2 seconds, and shares one round of answers for 5 seconds. It answers `ok`; `degraded` with 200 when only the RPC fails or the worker, reconcile or a prune is late; and `down` with 503 when the database fails. A part the process does not run reads `not_configured` and does not lower the status. Answers name error codes only.
 
 Alert lines are written at level `error` with `alert` set to their name, so a log alert can match `@alert:executor_low`:
 

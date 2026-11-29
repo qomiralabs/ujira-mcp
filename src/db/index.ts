@@ -141,12 +141,14 @@ export {
   type SessionProject,
 } from './repositories/sessions.js';
 export {
+  rateLimitRetention,
   rateLimits,
   type RateLimitBucket,
   type RateLimitTaken,
 } from './repositories/rate-limits.js';
 export {
   idempotencyKeys,
+  idempotencyRetention,
   type FinishedRequest,
   type NewReservation,
   type Reservation,
@@ -305,6 +307,7 @@ export {
 } from './repositories/wallet-challenges.js';
 export {
   SECURITY_EVENT_KINDS,
+  securityEventRetention,
   securityEvents,
   type NewSecurityEvent,
   type SecurityEventKind,

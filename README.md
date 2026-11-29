@@ -217,17 +217,22 @@ With the queue on, the worker runs `payout.advance`, `payout.execute`, `payout.r
 
 ### The retention prunes
 
-Two more Graphile cron jobs in the worker role keep lapsed rows from piling up. Like the sweep, each has its own queue, runs one at a time, makes one attempt per tick and skips the ticks missed while no worker ran.
+Seven more Graphile cron jobs in the worker role keep expired rows from piling up, one per table. Like the sweep, each has its own queue (`prune:<table>`), runs one at a time, makes one attempt per tick and skips the ticks missed while no worker ran. Each runs hourly at its own minute, so no two start together.
 
-| Task | Runs | Removes |
-| --- | --- | --- |
-| `wallet_challenges.prune` | hourly at minute 17, queue `prune:wallet_challenges` | wallet challenges that never proved a destination, two days after they lapsed |
-| `embed_sessions.prune` | hourly at minute 47, queue `prune:embed_sessions` | embed sessions a week past their expiry or revocation |
+| Task | Minute | Removes | Through |
+| --- | --- | --- | --- |
+| `auth_challenges.prune` | 7 | sign in challenges once they lapse | `ujira.auth_challenges_delete_expired` |
+| `wallet_challenges.prune` | 17 | wallet challenges that never proved a destination, two days after they lapse | `ujira.wallet_challenges_delete_expired` |
+| `sessions.prune` | 27 | sign in sessions 30 days after they end, by idling out, expiring or revocation | `ujira.sessions_delete_expired` |
+| `rate_limit_buckets.prune` | 32 | rate limit buckets no request touched for two days, which are full again under any limit | `ujira.rate_limit_buckets_delete_refilled` |
+| `security_events.prune` | 37 | security events older than 90 days | `ops.delete_expired_security_events` |
+| `embed_sessions.prune` | 47 | embed sessions a week past their expiry or revocation | `ujira.embed_sessions_delete_expired` |
+| `idempotency_keys.prune` | 57 | idempotency keys whose 7 day answer has lapsed, which already count as gone | `ujira.idempotency_keys_delete_expired` |
 
-- **What goes.** Each calls one database function, `ujira.wallet_challenges_delete_expired` or `ujira.embed_sessions_delete_expired`, which only the worker may call and which removes those rows and nothing else, in every tenant. A challenge that proved a destination stays as the record of that proof; a live session or challenge is never touched.
-- **Batches.** A run removes 1000 rows per transaction until a batch comes back short, at most 100 batches a run, so a backlog is cleared over a few runs rather than one long delete.
-- **Logs.** A run logs `event=wallet_challenge_prune_run` or `event=embed_session_prune_run` with `removed=<n> complete=<bool> ms=<n>`, a count and never an id; a failed run logs the same event with `_failed` and an error code.
-- **Heartbeat.** Each finished run beats `wallet_challenge_prune` or `embed_session_prune`. Three hours without one reads `stale` in `/healthz/deep`, under `walletChallengePrune` or `embedSessionPrune`, and writes `event=prune_heartbeat_stale level=warn` every minute until it runs again.
+- **What goes.** Each task calls one database function that only the worker may call and that removes those rows and nothing else, in every tenant. A wallet challenge that proved a destination stays as the record of that proof; nothing live is touched. The idempotency key and rate limit bucket functions are owned by `ujira_retention`, whose policies show it only rows past their window, so even a wrong condition in the function could not reach a live row.
+- **Batches.** A run removes 1000 rows per transaction (10000 for the rate limit buckets, which keep no index on age because every request would pay to maintain it) until a batch comes back short, at most 100 batches a run, so a backlog clears over a few runs rather than in one long delete.
+- **Logs.** A run logs `event=<name>_prune_run removed=<n> complete=<bool> ms=<n>`, such as `event=session_prune_run`: a count, never an id. A failed run logs the same event with `_failed` and an error code.
+- **Heartbeat.** Each finished run beats its heartbeat, such as `session_prune`. Three hours without one reads `stale` under `checks.prunes.<heartbeat>` in `/healthz/deep`, which then answers `degraded` and names it in `stalePrunes` on its `health_degraded` line, and writes `event=prune_heartbeat_stale level=warn prune=<heartbeat>` every minute until the prune runs again.
 
 ### Deploy on Railway
 

@@ -20,7 +20,7 @@ import { jsonLog } from '../log.js';
 import { Heartbeats } from '../worker/heartbeat.js';
 import { startWorker } from '../worker/index.js';
 import { reconcileSweepTask } from '../worker/reconcile-sweep.js';
-import { embedSessionPruneTask, walletChallengePruneTask } from '../worker/retention-prunes.js';
+import { retentionPruneTasks } from '../worker/retention-prunes.js';
 import { parseRoles } from './roles.js';
 import { runServer, type RoleHandle } from './run.js';
 import { ListenError, startWeb, WEB_GRACE_MS } from './web.js';
@@ -60,8 +60,7 @@ try {
           tasksFor: (db) => payoutTasksFromEnv(process.env, workerLog, db),
           scheduledFor: (db) => [
             reconcileSweepTask(db, workerLog, heartbeats),
-            walletChallengePruneTask(db, workerLog, heartbeats),
-            embedSessionPruneTask(db, workerLog, heartbeats),
+            ...retentionPruneTasks(db, workerLog, heartbeats),
           ],
           heartbeats,
         })),

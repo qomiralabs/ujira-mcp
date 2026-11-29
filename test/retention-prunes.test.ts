@@ -6,24 +6,21 @@
 // beats its heartbeat when it finishes, and logs how many rows went and
 // nothing about which. A prune that stops beating shows stale in the deep
 // health check. The same prunes over a real database are in
-// test/retention-prunes.db.test.ts.
+// src/db/retention-prunes.test.ts.
 
 import { describe, expect, it } from 'vitest';
 
 import type { Database } from '../src/db/index.js';
 import { DeepHealth } from '../src/server/health.js';
 import { HeartbeatWatch } from '../src/worker/alerts.js';
-import { Heartbeats, PRUNE_MAX_AGE_MS } from '../src/worker/heartbeat.js';
+import { Heartbeats, PRUNE_HEARTBEATS, PRUNE_MAX_AGE_MS } from '../src/worker/heartbeat.js';
 import {
   BATCH_SIZE,
-  EMBED_SESSION_PRUNE_SCHEDULE,
-  EMBED_SESSION_PRUNE_TASK,
   MAX_BATCHES,
+  PRUNES,
   RetentionPrune,
-  WALLET_CHALLENGE_PRUNE_SCHEDULE,
-  WALLET_CHALLENGE_PRUNE_TASK,
-  embedSessionPruneTask,
-  walletChallengePruneTask,
+  pruneTask,
+  retentionPruneTasks,
   type DeleteBatch,
 } from '../src/worker/retention-prunes.js';
 
@@ -184,22 +181,34 @@ describe('a retention prune run', () => {
       now: clock,
     });
     await prune.run(live());
-    const health = new DeepHealth({ heartbeats, now: clock, cacheMs: 0 });
+    const lines: string[] = [];
+    const health = new DeepHealth({
+      heartbeats,
+      now: clock,
+      cacheMs: 0,
+      log: (l) => lines.push(l),
+    });
     let report = await health.check();
     expect(report.status).toBe('ok');
-    expect(report.checks.embedSessionPrune.status).toBe('ok');
-    expect(report.checks.walletChallengePrune.status).toBe('not_configured');
+    expect(report.checks.prunes.embed_session_prune.status).toBe('ok');
+    expect(Object.keys(report.checks.prunes)).toEqual([...PRUNE_HEARTBEATS]);
+    for (const name of PRUNE_HEARTBEATS.filter((n) => n !== 'embed_session_prune')) {
+      expect(report.checks.prunes[name].status, name).toBe('not_configured');
+    }
 
     // Three hours and a minute with no finished run.
     now += PRUNE_MAX_AGE_MS + 60_000;
     report = await health.check();
     expect(report.status).toBe('degraded');
-    expect(report.checks.embedSessionPrune).toMatchObject({
+    expect(report.checks.prunes.embed_session_prune).toMatchObject({
       status: 'stale',
       ageSeconds: 10_860,
       maxAgeSeconds: 10_800,
     });
-    const lines: string[] = [];
+    expect(lines.at(-1)).toMatch(
+      /^event=health_degraded level=warn .* stalePrunes=embed_session_prune$/,
+    );
+    lines.length = 0;
     await new HeartbeatWatch({ heartbeats, log: (l) => lines.push(l) }).runOnce();
     expect(lines).toEqual([
       'event=prune_heartbeat_stale level=warn prune=embed_session_prune lastAt=2027-01-15T08:00:00.000Z ageSeconds=10860 maxAgeSeconds=10800',
@@ -207,43 +216,52 @@ describe('a retention prune run', () => {
 
     // The next run that finishes clears it.
     await prune.run(live());
-    expect((await health.check()).checks.embedSessionPrune.status).toBe('ok');
+    expect((await health.check()).checks.prunes.embed_session_prune.status).toBe('ok');
   });
 });
 
 describe('the scheduled prunes', () => {
-  it('run hourly, each at its own minute on its own queue, once per tick', () => {
-    expect(WALLET_CHALLENGE_PRUNE_SCHEDULE).toEqual({
-      task: WALLET_CHALLENGE_PRUNE_TASK,
-      match: '17 * * * *',
-      queue: 'prune:wallet_challenges',
-      maxAttempts: 1,
-    });
-    expect(EMBED_SESSION_PRUNE_SCHEDULE).toEqual({
-      task: EMBED_SESSION_PRUNE_TASK,
-      match: '47 * * * *',
-      queue: 'prune:embed_sessions',
-      maxAttempts: 1,
-    });
-    expect(WALLET_CHALLENGE_PRUNE_TASK).toBe('wallet_challenges.prune');
-    expect(EMBED_SESSION_PRUNE_TASK).toBe('embed_sessions.prune');
+  it('cover every table once an hour, each at its own minute, on its own queue, once per tick', () => {
+    expect(
+      PRUNES.map((p) => [p.schedule.task, p.schedule.match, p.schedule.queue, p.heartbeat]),
+    ).toEqual([
+      ['auth_challenges.prune', '7 * * * *', 'prune:auth_challenges', 'auth_challenge_prune'],
+      [
+        'wallet_challenges.prune',
+        '17 * * * *',
+        'prune:wallet_challenges',
+        'wallet_challenge_prune',
+      ],
+      ['sessions.prune', '27 * * * *', 'prune:sessions', 'session_prune'],
+      [
+        'rate_limit_buckets.prune',
+        '32 * * * *',
+        'prune:rate_limit_buckets',
+        'rate_limit_bucket_prune',
+      ],
+      ['security_events.prune', '37 * * * *', 'prune:security_events', 'security_event_prune'],
+      ['embed_sessions.prune', '47 * * * *', 'prune:embed_sessions', 'embed_session_prune'],
+      ['idempotency_keys.prune', '57 * * * *', 'prune:idempotency_keys', 'idempotency_key_prune'],
+    ]);
+    for (const p of PRUNES) {
+      expect(p.schedule.maxAttempts, p.schedule.task).toBe(1);
+      expect(p.event, p.schedule.task).toBe(`${p.heartbeat}_run`);
+    }
+    // Every prune heartbeat has its prune, and the other way round.
+    expect(PRUNES.map((p) => p.heartbeat)).toEqual([...PRUNE_HEARTBEATS]);
   });
 
-  for (const [build, schedule, heartbeat, event] of [
-    [
-      walletChallengePruneTask,
-      WALLET_CHALLENGE_PRUNE_SCHEDULE,
-      'wallet_challenge_prune',
-      'wallet_challenge_prune_run_failed',
-    ],
-    [
-      embedSessionPruneTask,
-      EMBED_SESSION_PRUNE_SCHEDULE,
-      'embed_session_prune',
-      'embed_session_prune_run_failed',
-    ],
-  ] as const) {
-    it(`${schedule.task} prunes as the worker and beats ${heartbeat}`, async () => {
+  it('reads the rate limit buckets in batches of ten thousand, and every other table in the default', () => {
+    expect(PRUNES.map((p) => [p.schedule.task, p.batchSize])).toEqual(
+      PRUNES.map((p) => [
+        p.schedule.task,
+        p.schedule.task === 'rate_limit_buckets.prune' ? 10_000 : undefined,
+      ]),
+    );
+  });
+
+  for (const definition of PRUNES) {
+    it(`${definition.schedule.task} prunes as the worker and beats ${definition.heartbeat}`, async () => {
       const roles: (string | undefined)[] = [];
       const db = {
         unscoped: (_work: unknown, role?: string) => {
@@ -252,17 +270,22 @@ describe('the scheduled prunes', () => {
         },
       } as unknown as Database;
       const lines: string[] = [];
-      const task = build(db, (l) => lines.push(l), new Heartbeats());
-      expect(task.schedule).toBe(schedule);
-      expect(task.heartbeat).toEqual({ name: heartbeat, maxAgeMs: PRUNE_MAX_AGE_MS });
+      const task = pruneTask(definition, db, (l) => lines.push(l), new Heartbeats());
+      expect(task.schedule).toBe(definition.schedule);
+      expect(task.heartbeat).toEqual({ name: definition.heartbeat, maxAgeMs: PRUNE_MAX_AGE_MS });
       // Building it touches nothing; a tick deletes through the worker's login.
       expect(roles).toEqual([]);
       await expect(task.run(live())).rejects.toMatchObject({ code: 'DB_UNAVAILABLE' });
       expect(roles).toEqual(['worker']);
-      expect(lines).toEqual([expect.stringContaining(`event=${event} `)]);
+      expect(lines).toEqual([expect.stringContaining(`event=${definition.event}_failed `)]);
       expect(lines[0]).not.toMatch(UUID);
     });
   }
+
+  it('builds every prune for the worker role, in order', () => {
+    const tasks = retentionPruneTasks({} as Database, () => undefined);
+    expect(tasks.map((t) => t.schedule.task)).toEqual(PRUNES.map((p) => p.schedule.task));
+  });
 
   it('beat for three hours before they are stale', () => {
     expect(PRUNE_MAX_AGE_MS).toBe(3 * 60 * 60_000);

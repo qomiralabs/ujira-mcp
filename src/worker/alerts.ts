@@ -15,7 +15,7 @@
 // repeats on every check until someone tops the account up.
 
 import { errorCode, logLine, type AlertEvent, type Log } from '../log.js';
-import type { HeartbeatName, Heartbeats } from './heartbeat.js';
+import { PRUNE_HEARTBEATS, type HeartbeatName, type Heartbeats } from './heartbeat.js';
 
 export type { AlertEvent } from '../log.js';
 export { ALERT_EVENTS } from '../log.js';
@@ -188,11 +188,6 @@ export interface HeartbeatWatchOptions {
   readonly intervalMs?: number;
 }
 
-const PRUNES = [
-  'wallet_challenge_prune',
-  'embed_session_prune',
-] as const satisfies readonly HeartbeatName[];
-
 /**
  * Writes reconcile_stale while the reconcile sweep is late, and a line when
  * the worker or a retention prune is.
@@ -238,7 +233,7 @@ export class HeartbeatWatch {
     }
     // A warning, not a page: a late prune only lets old rows wait a little
     // longer, and nothing a tenant uses depends on it.
-    for (const name of PRUNES) {
+    for (const name of PRUNE_HEARTBEATS) {
       const prune = this.stale(name);
       if (prune === undefined) continue;
       this.o.log(

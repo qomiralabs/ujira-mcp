@@ -24,7 +24,13 @@ import {
   type Database,
 } from '../db/index.js';
 import { errorCode, logLine, type Log } from '../log.js';
-import type { HeartbeatName, HeartbeatState, Heartbeats } from '../worker/heartbeat.js';
+import {
+  PRUNE_HEARTBEATS,
+  type HeartbeatName,
+  type HeartbeatState,
+  type Heartbeats,
+  type PruneHeartbeat,
+} from '../worker/heartbeat.js';
 
 export type HealthStatus = 'ok' | 'degraded' | 'down';
 
@@ -46,8 +52,8 @@ export interface HealthReport {
     readonly rpc: RpcReport;
     readonly worker: HeartbeatState;
     readonly reconcile: HeartbeatState;
-    readonly walletChallengePrune: HeartbeatState;
-    readonly embedSessionPrune: HeartbeatState;
+    /** One per retention prune, by its heartbeat's name. */
+    readonly prunes: Readonly<Record<PruneHeartbeat, HeartbeatState>>;
   };
 }
 
@@ -155,17 +161,18 @@ export class DeepHealth {
     const [database, rpc] = await Promise.all([this.database(), this.rpc()]);
     const worker = this.heartbeat('worker');
     const reconcile = this.heartbeat('reconcile');
-    const walletChallengePrune = this.heartbeat('wallet_challenge_prune');
-    const embedSessionPrune = this.heartbeat('embed_session_prune');
-    const late = [worker, reconcile, walletChallengePrune, embedSessionPrune].some(
-      (beat) => beat.status === 'stale',
-    );
+    const prunes = Object.fromEntries(
+      PRUNE_HEARTBEATS.map((name) => [name, this.heartbeat(name)]),
+    ) as Record<PruneHeartbeat, HeartbeatState>;
+    const stalePrunes = PRUNE_HEARTBEATS.filter((name) => prunes[name].status === 'stale');
+    const late =
+      worker.status === 'stale' || reconcile.status === 'stale' || stalePrunes.length > 0;
     const status: HealthStatus =
       database.status === 'failing' ? 'down' : rpc.status === 'failing' || late ? 'degraded' : 'ok';
     const report: HealthReport = {
       status,
       checkedAt: new Date(this.now()).toISOString(),
-      checks: { database, rpc, worker, reconcile, walletChallengePrune, embedSessionPrune },
+      checks: { database, rpc, worker, reconcile, prunes },
     };
     if (status !== 'ok') {
       this.o.log?.(
@@ -178,8 +185,7 @@ export class DeepHealth {
           rpcCode: rpc.code,
           worker: worker.status,
           reconcile: reconcile.status,
-          walletChallengePrune: walletChallengePrune.status,
-          embedSessionPrune: embedSessionPrune.status,
+          stalePrunes: stalePrunes.length === 0 ? undefined : stalePrunes.join(','),
         }),
       );
     }

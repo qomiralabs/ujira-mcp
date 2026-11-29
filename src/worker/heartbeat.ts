@@ -2,21 +2,28 @@
 // Copyright 2026 Qomira Labs
 
 // When the parts that run on their own last showed they were alive: the job
-// worker, the reconcile sweep that finds stuck payouts, and the two prunes
-// that keep lapsed wallet challenges and embed sessions from piling up. Each
-// part says how often it should beat when it starts; until it does, the deep
-// health check reports it as not configured rather than as failing, so a
-// process that does not run that part is not flagged for it.
+// worker, the reconcile sweep that finds stuck payouts, and the retention
+// prunes that keep expired rows from piling up. Each part says how often it
+// should beat when it starts; until it does, the deep health check reports it
+// as not configured rather than as failing, so a process that does not run
+// that part is not flagged for it.
 //
 // The record is in process. Testnet runs the web and worker roles in one
 // service, so the deep check sees the worker's beats directly.
 
-export const HEARTBEATS = [
-  'worker',
-  'reconcile',
+/** One per table the prunes keep, in the order they run each hour. */
+export const PRUNE_HEARTBEATS = [
+  'auth_challenge_prune',
   'wallet_challenge_prune',
+  'session_prune',
+  'rate_limit_bucket_prune',
+  'security_event_prune',
   'embed_session_prune',
+  'idempotency_key_prune',
 ] as const;
+export type PruneHeartbeat = (typeof PRUNE_HEARTBEATS)[number];
+
+export const HEARTBEATS = ['worker', 'reconcile', ...PRUNE_HEARTBEATS] as const;
 export type HeartbeatName = (typeof HEARTBEATS)[number];
 
 /** The worker polls for jobs every few seconds, so a minute of silence means it is stuck. */

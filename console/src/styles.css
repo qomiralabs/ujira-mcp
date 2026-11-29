@@ -608,6 +608,10 @@ select {
     order: 1;
   }
 
+  .slot-funding {
+    order: 2;
+  }
+
   .slot-approvals {
     order: 2;
   }
@@ -1054,10 +1058,12 @@ select {
   background: var(--row-bg);
 }
 
-.pick-list input {
+/* Beats the text input rule below, which would stretch a tick box across the row. */
+.pick-list input[type='checkbox'] {
   flex: none;
   width: 18px;
   height: 18px;
+  padding: 0;
   accent-color: var(--teal);
 }
 
@@ -1888,6 +1894,59 @@ input.mono {
   gap: 10px;
   justify-items: start;
   margin-top: 6px;
+}
+
+/* Funding: two ways in, one way back, each under a quiet rule. */
+
+.fund-way {
+  display: grid;
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.deposit {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.deposit-main {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  min-width: 0;
+}
+
+.deposit-address {
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Dark on light in both themes, so every camera reads it. */
+.qr {
+  display: block;
+  width: 148px;
+  height: 148px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+}
+
+.qr-ground {
+  fill: var(--white);
+}
+
+.qr-ink {
+  fill: var(--ink);
+}
+
+@media (max-width: 520px) {
+  .deposit {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* Rules */

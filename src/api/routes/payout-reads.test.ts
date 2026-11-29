@@ -108,13 +108,17 @@ describe('the shape the console was built against', () => {
   // Leg statuses are the leg's own (planned, submitted, settled, failed,
   // cancelled). The recording borrowed the payout's word for a paid leg.
   const recordedLeg = { ...RECORDED['GET /v1/payouts/{id}'].payout.legs[0], status: 'settled' };
+  // Only the detail carries a timeline, so a list item is the recorded payout without it.
+  const recordedListItem = Object.fromEntries(
+    Object.entries(RECORDED['GET /v1/payouts/{id}'].payout).filter(([key]) => key !== 'timeline'),
+  );
 
   it('lists payouts as the recording does, but for the leg status', async () => {
     const { send } = harness({ list: () => Promise.resolve(page([recordedView()])) });
     const answer = await send('/v1/payouts');
     expect(answer.status).toBe(200);
     expect(answer.body).toEqual({
-      items: [{ ...RECORDED['GET /v1/payouts/{id}'].payout, legs: [recordedLeg] }],
+      items: [{ ...recordedListItem, legs: [recordedLeg] }],
       nextCursor: null,
     });
   });

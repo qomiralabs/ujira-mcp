@@ -9,6 +9,7 @@ import { useState } from 'react';
 
 import { explorerContract, useApp } from '../app/context';
 import { useAction, useResource } from '../app/hooks';
+import { FundingPanel } from '../components/FundingPanel';
 import { Link } from '../components/Link';
 import { MandateMeter } from '../components/MandateMeter';
 import { RecipientPicker } from '../components/RecipientPicker';
@@ -30,7 +31,7 @@ import {
   Tip,
 } from '../components/ui';
 import { mandateName, nameMatches, showsAction, statusOf } from '../lib/mandateV1';
-import { formatToken, parseAmount } from '../lib/money';
+import { formatToken } from '../lib/money';
 import { shortAddress } from '../lib/strkey';
 import type { MandateActionInput, V1Api } from '../lib/v1';
 import type { V1Mandate } from '../lib/v1Schemas';
@@ -185,25 +186,12 @@ function Rules({ m }: { m: V1Mandate }) {
             <dd>{v}</dd>
           </div>
         ))}
-        <div>
-          <dt>Deposit address</dt>
-          <dd>
-            <IdText value={m.depositAddress} copyLabel="Copy the deposit address" />
-          </dd>
-        </div>
       </dl>
     </section>
   );
 }
 
-type Active = 'pause' | 'resume' | 'revoke' | 'fund' | 'withdraw' | 'allow';
-
-function amountProblem(input: string, scale: number): { minor?: bigint; error?: string } {
-  const p = parseAmount(input, scale);
-  if (!p.ok) return { error: p.error };
-  if (p.minor === '0') return { error: 'Enter more than zero.' };
-  return { minor: BigInt(p.minor) };
-}
+type Active = 'pause' | 'resume' | 'revoke' | 'allow';
 
 function OwnerControls({
   m,
@@ -222,16 +210,11 @@ function OwnerControls({
   const [done, setDone] = useState('Done.');
   const [revokeOpen, setRevokeOpen] = useState(false);
   const [typed, setTyped] = useState('');
-  const [fund, setFund] = useState('10');
-  const [fundError, setFundError] = useState<string | undefined>(undefined);
-  const [withdraw, setWithdraw] = useState('');
-  const [withdrawError, setWithdrawError] = useState<string | undefined>(undefined);
   const [allow, setAllow] = useState<ReadonlySet<string>>(new Set());
   const status = statusOf(m);
   const name = mandateName(m);
   const owner = wallet !== null && wallet.address === m.config.principal;
   const walletName = wallet === null ? 'your wallet' : WALLET_NAMES[wallet.kind];
-  const scale = m.state.balance.scale;
 
   const run = (kind: Active, action: MandateActionInput, doneText: string, after?: () => void) => {
     setActive(kind);
@@ -266,50 +249,7 @@ function OwnerControls({
   }
 
   const busy = signing.busy;
-  const free = m.state.free;
   const closed = status === 'revoked' || status === 'expired';
-
-  const withdrawForm =
-    free.amount > 0n ? (
-      <form
-        className="inline-form"
-        onSubmit={(e) => {
-          e.preventDefault();
-          const a = amountProblem(withdraw, scale);
-          if (a.minor === undefined) {
-            setWithdrawError(a.error);
-            return;
-          }
-          if (a.minor > free.amount) {
-            setWithdrawError(`The most you can take back now is ${formatToken(free)}.`);
-            return;
-          }
-          setWithdrawError(undefined);
-          const back = { ...free, amount: a.minor };
-          run(
-            'withdraw',
-            { kind: 'withdraw', amount: a.minor },
-            `${formatToken(back)} is back in your wallet.`,
-            () => {
-              setWithdraw('');
-            },
-          );
-        }}
-      >
-        <Field
-          label="Take back"
-          suffix={free.asset}
-          inputMode="decimal"
-          value={withdraw}
-          onChange={setWithdraw}
-          error={withdrawError}
-          help={`${formatToken(free)} free`}
-        />
-        <button type="submit" className="btn" disabled={busy}>
-          Return to wallet
-        </button>
-      </form>
-    ) : null;
 
   return (
     <section className="card" aria-labelledby="owner-title">
@@ -323,10 +263,7 @@ function OwnerControls({
         </span>
       </div>
       {closed ? (
-        <>
-          <p className="small">{MANDATE_STATUS[status].help}</p>
-          {withdrawForm}
-        </>
+        <p className="small">{MANDATE_STATUS[status].help}</p>
       ) : (
         <>
           <div className="actions">
@@ -373,37 +310,6 @@ function OwnerControls({
               text="Pause blocks every payout until you resume. Revoke closes the mandate for good."
             />
           </div>
-          <form
-            className="inline-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const a = amountProblem(fund, scale);
-              if (a.minor === undefined) {
-                setFundError(a.error);
-                return;
-              }
-              setFundError(undefined);
-              const added = { ...m.state.balance, amount: a.minor };
-              run(
-                'fund',
-                { kind: 'fund', amount: a.minor },
-                `Added ${formatToken(added)} to the mandate.`,
-              );
-            }}
-          >
-            <Field
-              label="Add funds"
-              suffix={m.state.balance.asset}
-              inputMode="decimal"
-              value={fund}
-              onChange={setFund}
-              error={fundError}
-            />
-            <button type="submit" className="btn" disabled={busy}>
-              Add funds
-            </button>
-          </form>
-          {withdrawForm}
           <form
             className="stack-sm"
             onSubmit={(e) => {
@@ -568,6 +474,9 @@ export function MandateV1({ v1, projectId, id }: { v1: V1Api; projectId: string;
           </div>
         </div>
         <div className="mandate-col">
+          <div className="slot slot-funding">
+            <FundingPanel m={m} v1={v1} onChanged={mandate.reload} />
+          </div>
           <div className="slot slot-rules">
             <Rules m={m} />
           </div>

@@ -188,7 +188,15 @@ export interface HeartbeatWatchOptions {
   readonly intervalMs?: number;
 }
 
-/** Writes reconcile_stale while the reconcile sweep is late, and a line when the worker is. */
+const PRUNES = [
+  'wallet_challenge_prune',
+  'embed_session_prune',
+] as const satisfies readonly HeartbeatName[];
+
+/**
+ * Writes reconcile_stale while the reconcile sweep is late, and a line when
+ * the worker or a retention prune is.
+ */
 export class HeartbeatWatch {
   private readonly o: HeartbeatWatchOptions;
   private readonly repeat: Repeat;
@@ -225,6 +233,21 @@ export class HeartbeatWatch {
           lastAt: worker.lastAt ?? 'never',
           ageSeconds: worker.ageSeconds,
           maxAgeSeconds: worker.maxAgeSeconds,
+        }),
+      );
+    }
+    // A warning, not a page: a late prune only lets old rows wait a little
+    // longer, and nothing a tenant uses depends on it.
+    for (const name of PRUNES) {
+      const prune = this.stale(name);
+      if (prune === undefined) continue;
+      this.o.log(
+        logLine('prune_heartbeat_stale', {
+          level: 'warn',
+          prune: name,
+          lastAt: prune.lastAt ?? 'never',
+          ageSeconds: prune.ageSeconds,
+          maxAgeSeconds: prune.maxAgeSeconds,
         }),
       );
     }

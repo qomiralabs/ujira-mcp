@@ -579,3 +579,12 @@ The engineer chose Render Postgres for the product database in place of Supabase
 - The revisit signal in section 16 now reads "the Railway to Render spike".
 
 The measurements and the open items are in `docs/spikes/render-postgres.md`.
+
+## 18. Amendment, 2026-11-29: one cron task per retention prune, hourly
+
+Section 7.6 planned one daily `maintenance.prune` over every table. The prunes now ship one task per table, as each table gains its own definer function, starting with `wallet_challenges.prune` (minute 17 of every hour) and `embed_sessions.prune` (minute 47). Each runs on its own queue with one attempt per tick and no catch-up, like `payouts.reconcile`, removes in batches of 1000 for at most 100 batches a run, and beats its own heartbeat, which `/healthz/deep` reports stale after three hours.
+
+- Why per table: a failure or a slow delete in one table neither holds back nor hides the others, and each has its own heartbeat and log event, so a stopped prune is seen by name.
+- Why hourly: small, short deletes rather than one large daily one, and a day's backlog after an outage clears in a single run. The retention windows (two days for challenges, a week for sessions) are set in the database functions, not by the schedule, so a missed run only lets rows wait an hour longer.
+- What is left: the sign in tables' prune (`authRetention`) is not scheduled yet, and idempotency keys and rate limit buckets have no prune function yet. Each follows this pattern as a task of its own.
+- Reversible: a task is removed from the schedule in code; the functions stay callable by the worker alone.

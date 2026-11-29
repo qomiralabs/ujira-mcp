@@ -198,7 +198,7 @@ The worker role runs payout jobs on Graphile Worker 0.18.0, in schema `graphile_
 
 ### The payout jobs
 
-With the queue on, the worker runs `payout.advance`, `payout.execute`, `payout.reconcile` and `payout.cancel`, and the reconcile sweep below. It needs `UJIRA_EXECUTOR_SECRET` or `UJIRA_EXECUTOR_KEY_FILE` and `UJIRA_KEY_ENCRYPTION_KEY`, or it refuses to start.
+With the queue on, the worker runs `payout.advance`, `payout.execute`, `payout.reconcile` and `payout.cancel`, and the reconcile sweep and the retention prunes below. It needs `UJIRA_EXECUTOR_SECRET` or `UJIRA_EXECUTOR_KEY_FILE` and `UJIRA_KEY_ENCRYPTION_KEY`, or it refuses to start.
 
 - **Advance** reads the payout on chain first. Absent, it requests it with the project's own agent key, opened from its sealed row only for the signature; the chain refuses any other key. Pending, the payout waits in `pending_approval` and the job looks again later (15 seconds at first, a tenth of the wait after that, at most 5 minutes) without using a retry. Approved, it hands the payout to the executor. A request the contract refuses is `blocked` with the spec error name, such as `PAYMENT_CAP_EXCEEDED`; a rejected or cancelled payout moves there.
 - **Execute** moves the payout to `settling`, records the execute's hash on the legs before sending it, and moves to `paid` with the hash once it lands. A retry looks that hash up first: landed, it records it and sends nothing; failed, or past its time bounds, it sends again; otherwise it waits. The contract executes a payout once at most.
@@ -214,6 +214,20 @@ With the queue on, the worker runs `payout.advance`, `payout.execute`, `payout.r
 - **Lapsed payouts.** A payout past its expiry on chain can never execute and holds its funds until it is cancelled. Reconcile queues `payout.cancel`, which cancels it with the executor key, as the contract allows anyone once a payout lapsed, and finishes the record: `cancelled` before approval, `failed` after. The agent key never cancels. A refused cancel, such as on a revoked mandate, logs `event=payout_cancel_refused` and is asked again next sweep.
 - **Dead letters.** A payout waiting on its approvers has no way to `needs_attention`, so its dead letter hands it to reconcile instead, which follows it until it is approved, rejected or lapses. A reconcile or cancel job that fails for the last time leaves the payout as it is for the next sweep.
 - **Heartbeat.** Each finished run beats the `reconcile` heartbeat, which the worker registers when the queue is on. Six minutes without one reads `stale` in `/healthz/deep` and writes `reconcile_stale`.
+
+### The retention prunes
+
+Two more Graphile cron jobs in the worker role keep lapsed rows from piling up. Like the sweep, each has its own queue, runs one at a time, makes one attempt per tick and skips the ticks missed while no worker ran.
+
+| Task | Runs | Removes |
+| --- | --- | --- |
+| `wallet_challenges.prune` | hourly at minute 17, queue `prune:wallet_challenges` | wallet challenges that never proved a destination, two days after they lapsed |
+| `embed_sessions.prune` | hourly at minute 47, queue `prune:embed_sessions` | embed sessions a week past their expiry or revocation |
+
+- **What goes.** Each calls one database function, `ujira.wallet_challenges_delete_expired` or `ujira.embed_sessions_delete_expired`, which only the worker may call and which removes those rows and nothing else, in every tenant. A challenge that proved a destination stays as the record of that proof; a live session or challenge is never touched.
+- **Batches.** A run removes 1000 rows per transaction until a batch comes back short, at most 100 batches a run, so a backlog is cleared over a few runs rather than one long delete.
+- **Logs.** A run logs `event=wallet_challenge_prune_run` or `event=embed_session_prune_run` with `removed=<n> complete=<bool> ms=<n>`, a count and never an id; a failed run logs the same event with `_failed` and an error code.
+- **Heartbeat.** Each finished run beats `wallet_challenge_prune` or `embed_session_prune`. Three hours without one reads `stale` in `/healthz/deep`, under `walletChallengePrune` or `embedSessionPrune`, and writes `event=prune_heartbeat_stale level=warn` every minute until it runs again.
 
 ### Deploy on Railway
 
@@ -256,7 +270,7 @@ The mandate and key settings are the ones under Configure. These are for the HTT
 
 All lines pass through one sink (`src/log.ts`) that drops fields named like secrets or personal data (keys, tokens, signatures, envelopes, cookies, sessions, emails, labels, recipients, destinations, addresses) and scrubs every value and every free text line of Stellar secret seeds, API keys, bearer tokens, JWTs, credentials in URLs, emails, phone numbers, IP addresses and long base64 or hex runs such as signatures. Stellar account addresses are shortened to `GABC...WXYZ`; contract ids, transaction hashes and payout ids are kept.
 
-`GET /healthz` stays a shallow `{"status":"ok"}` for the platform's restart check. `GET /healthz/deep` asks the database (an empty transaction on the app login, when `UJIRA_DB_APP_URL` is set), the chain RPC, the worker heartbeat and the last reconcile run, each within 2 seconds, and shares one round of answers for 5 seconds. It answers `ok`; `degraded` with 200 when only the RPC fails or the worker or reconcile is late; and `down` with 503 when the database fails. A part the process does not run reads `not_configured` and does not lower the status. Answers name error codes only.
+`GET /healthz` stays a shallow `{"status":"ok"}` for the platform's restart check. `GET /healthz/deep` asks the database (an empty transaction on the app login, when `UJIRA_DB_APP_URL` is set), the chain RPC, the worker heartbeat and the last reconcile and prune runs, each within 2 seconds, and shares one round of answers for 5 seconds. It answers `ok`; `degraded` with 200 when only the RPC fails or the worker, reconcile or a prune is late; and `down` with 503 when the database fails. A part the process does not run reads `not_configured` and does not lower the status. Answers name error codes only.
 
 Alert lines are written at level `error` with `alert` set to their name, so a log alert can match `@alert:executor_low`:
 

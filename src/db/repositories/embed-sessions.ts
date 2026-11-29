@@ -214,7 +214,7 @@ export const embedTokens = {
   },
 };
 
-// The daily prune, as the worker. Each call removes one batch and says how
+// The hourly prune, as the worker. Each call removes one batch and says how
 // many, so the job calls again until it says none.
 export const embedRetention = {
   deleteExpired: async (db: Tx, batchSize: number): Promise<number> => {

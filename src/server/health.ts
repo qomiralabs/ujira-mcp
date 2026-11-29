@@ -6,8 +6,9 @@
 // parts the service depends on and says how each answered.
 //
 //   ok        every configured part answers
-//   degraded  the chain RPC fails, or the worker or the reconcile sweep is late;
-//             /v1 still takes payouts, and jobs wait and retry
+//   degraded  the chain RPC fails, or the worker, the reconcile sweep or a
+//             retention prune is late; /v1 still takes payouts, and jobs wait
+//             and retry
 //   down      the database fails: nothing that moves money can be recorded
 //
 // A part this process does not use is `not_configured` and never lowers the
@@ -45,6 +46,8 @@ export interface HealthReport {
     readonly rpc: RpcReport;
     readonly worker: HeartbeatState;
     readonly reconcile: HeartbeatState;
+    readonly walletChallengePrune: HeartbeatState;
+    readonly embedSessionPrune: HeartbeatState;
   };
 }
 
@@ -152,16 +155,17 @@ export class DeepHealth {
     const [database, rpc] = await Promise.all([this.database(), this.rpc()]);
     const worker = this.heartbeat('worker');
     const reconcile = this.heartbeat('reconcile');
+    const walletChallengePrune = this.heartbeat('wallet_challenge_prune');
+    const embedSessionPrune = this.heartbeat('embed_session_prune');
+    const late = [worker, reconcile, walletChallengePrune, embedSessionPrune].some(
+      (beat) => beat.status === 'stale',
+    );
     const status: HealthStatus =
-      database.status === 'failing'
-        ? 'down'
-        : rpc.status === 'failing' || worker.status === 'stale' || reconcile.status === 'stale'
-          ? 'degraded'
-          : 'ok';
+      database.status === 'failing' ? 'down' : rpc.status === 'failing' || late ? 'degraded' : 'ok';
     const report: HealthReport = {
       status,
       checkedAt: new Date(this.now()).toISOString(),
-      checks: { database, rpc, worker, reconcile },
+      checks: { database, rpc, worker, reconcile, walletChallengePrune, embedSessionPrune },
     };
     if (status !== 'ok') {
       this.o.log?.(
@@ -174,6 +178,8 @@ export class DeepHealth {
           rpcCode: rpc.code,
           worker: worker.status,
           reconcile: reconcile.status,
+          walletChallengePrune: walletChallengePrune.status,
+          embedSessionPrune: embedSessionPrune.status,
         }),
       );
     }

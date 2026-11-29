@@ -2,15 +2,21 @@
 // Copyright 2026 Qomira Labs
 
 // When the parts that run on their own last showed they were alive: the job
-// worker, and the reconcile sweep that finds stuck payouts. Each part says
-// how often it should beat when it starts; until it does, the deep health
-// check reports it as not configured rather than as failing, so a process
-// that does not run that part is not flagged for it.
+// worker, the reconcile sweep that finds stuck payouts, and the two prunes
+// that keep lapsed wallet challenges and embed sessions from piling up. Each
+// part says how often it should beat when it starts; until it does, the deep
+// health check reports it as not configured rather than as failing, so a
+// process that does not run that part is not flagged for it.
 //
 // The record is in process. Testnet runs the web and worker roles in one
 // service, so the deep check sees the worker's beats directly.
 
-export const HEARTBEATS = ['worker', 'reconcile'] as const;
+export const HEARTBEATS = [
+  'worker',
+  'reconcile',
+  'wallet_challenge_prune',
+  'embed_session_prune',
+] as const;
 export type HeartbeatName = (typeof HEARTBEATS)[number];
 
 /** The worker polls for jobs every few seconds, so a minute of silence means it is stuck. */
@@ -18,6 +24,9 @@ export const WORKER_MAX_AGE_MS = 60_000;
 
 /** Reconcile runs every two minutes; three missed runs is stale. */
 export const RECONCILE_MAX_AGE_MS = 6 * 60_000;
+
+/** The prunes run hourly; as with reconcile, three missed runs is stale. */
+export const PRUNE_MAX_AGE_MS = 3 * 60 * 60_000;
 
 export interface HeartbeatState {
   readonly status: 'ok' | 'stale' | 'not_configured';

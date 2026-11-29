@@ -427,6 +427,19 @@ Its login, password and database are all `ujira`, fixed local values that no rea
 
 The local server has no TLS certificate, so turn TLS off in the database settings when you point them at it. The `ujira` login owns the database and is a superuser, so it bypasses row level security: use it to migrate and to create the test databases, never to prove tenant isolation. The app connects as `ujira_app` (section 8.3 of `docs/adr/0001-product-base.md`), a login the migrations create without a password; give it a local password with `ALTER ROLE` and point `UJIRA_DB_APP_URL` at it, and do the same for the worker's login and `UJIRA_DB_WORKER_URL`. The `local-db` CI job starts this service and logs in from the host with the URL above.
 
+### Development seed data
+
+With those settings (`UJIRA_DB_TLS=off`, the superuser in `UJIRA_DB_MIGRATOR_URL`, the `ujira_app` and `ujira_worker` logins in their URLs):
+
+```sh
+npm run db:reset   # drop the database, migrate it from empty, seed it
+npm run db:seed    # seed what is there; a second run changes nothing
+```
+
+The seed (`src/db/seed.ts`) writes two principals, Acacia Labs with the projects Contractors and Bounties, and Baobab Studio with Creators. Each project has an agent key, mandates in USDC at scale 7, recipients with Stellar wallets (one with no trustline yet) and payouts in every status a payout can reach, `partly_paid` aside since nothing moves into it yet, with legs and receipts to match. It goes through the repositories as the app login, so every policy, trigger and status move applies. Every address is the strkey of a SHA-256 digest of a label, a valid testnet address that no one holds a secret for; the agent keys hold a placeholder that opens under no key. No job is queued for the seeded payouts, so run the server with `UJIRA_ROLES=web` against this data: a worker would find payouts it cannot advance on chain.
+
+Both commands refuse to run unless every URL names the same database on a loopback host, or on the one host named in `UJIRA_DB_RESET_ALLOW_HOST` for a shared development server. A Render, Railway or Supabase host is refused even when named there, as are `NODE_ENV=production`, a `UJIRA_NETWORK` other than `testnet` and the server's own `postgres` and template databases. The reset drops the database with `DROP DATABASE ... WITH (FORCE)`, so it needs a login that may drop and create it.
+
 ### Migrations on deploy
 
 The server runs the pending migrations up before any role starts (`src/db/migrate-start.ts`), so the web role only takes traffic on a schema that is up to date:

@@ -10,6 +10,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { Keypair } from '@stellar/stellar-sdk';
 import { describe, expect, it } from 'vitest';
 
+import { issueEmbedToken } from '../src/auth/embed-token.js';
 import {
   REDACTED,
   addLogContext,
@@ -39,6 +40,9 @@ const SIGNATURE_HEX = Buffer.from(keypair.sign(Buffer.from('a message'))).toStri
 const EMAIL = 'ada.lovelace+payouts@example.co.uk';
 // Fake credentials are made at run time, so no key shaped literal sits in the repository.
 const API_KEY = `ujk_test_${randomBytes(16).toString('hex')}`;
+// Lower case base32 only, so the mixed case rule for long runs never sees it.
+const EMBED_TOKEN = issueEmbedToken('test').token;
+const EMBED_LIVE = issueEmbedToken('live').token;
 const SESSION = `${randomBytes(32).toString('base64url')}Aa1`;
 const b64url = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
 const JWT = `${b64url({ alg: 'HS256' })}.${b64url({ sub: 'someone' })}.${randomBytes(32).toString('base64url')}`;
@@ -246,6 +250,26 @@ describe('redaction', () => {
     expect(text).toContain(REDACTED);
     expect(text).toContain('postgres://[redacted]@db.example.internal');
     expect(text).toContain(`${ACCOUNT.slice(0, 4)}...${ACCOUNT.slice(-4)}`);
+  });
+
+  it('takes embed tokens out of invite links and values, which no other rule catches', () => {
+    const dirty = [
+      `invite https://ujira.co/embed#token=${EMBED_TOKEN}`,
+      `GET /v1/embed/sessions?token=${EMBED_LIVE}&x=1`,
+      `bare ${EMBED_TOKEN}`,
+    ].join(' | ');
+    const { log, out } = sink();
+    log(dirty);
+    log(logLine('x', { detail: dirty }));
+    const text = out.join('\n');
+    for (const token of [EMBED_TOKEN, EMBED_LIVE]) {
+      expect(text).not.toContain(token);
+      // Not even the secret part may survive on its own.
+      expect(text).not.toContain(token.slice('ujes_test_'.length));
+    }
+    expect(text).toContain('https://ujira.co/embed#token=[redacted]');
+    expect(text).toContain('&x=1');
+    expect(redactText(EMBED_TOKEN)).toBe(REDACTED);
   });
 
   it('keeps what correlates and identifies public records: hashes, payout ids, contracts, uuids, codes', () => {

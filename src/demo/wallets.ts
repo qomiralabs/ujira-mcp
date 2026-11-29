@@ -38,6 +38,21 @@ const fileSchema = z.object({ version: z.literal(1), wallets: z.array(walletSche
 
 type WalletFile = z.infer<typeof fileSchema>;
 
+/** A test wallet as the file keeps it, secret key included. */
+export interface TestWalletRecord {
+  readonly address: string;
+  readonly secret: string;
+  readonly createdAt: string;
+}
+
+/**
+ * Every wallet in the file, oldest first, read without creating, changing or
+ * tightening anything, for an import. Each key is checked against its address.
+ */
+export function readTestWalletFile(path: string): TestWalletRecord[] {
+  return load(path).wallets;
+}
+
 export interface TestWallet {
   readonly address: string;
   readonly createdAt: string;

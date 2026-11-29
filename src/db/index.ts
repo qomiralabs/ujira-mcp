@@ -94,8 +94,12 @@ export {
 export {
   RESET_ALLOW_HOST_KEY,
   ResetRefusedError,
+  databaseHostKind,
+  databaseTargets,
   resetTarget,
   runDevelopmentReset,
+  type DatabaseHostKind,
+  type DatabaseTarget,
   type ResetTarget,
 } from './reset.js';
 export {
@@ -270,6 +274,7 @@ export {
   type ReceiptOutcome,
   type UpsertResult,
 } from './repositories/console-store.js';
+export { testWallets, type SealedTestWallet } from './repositories/test-wallets.js';
 export {
   payoutStats,
   type NetworkAmount,

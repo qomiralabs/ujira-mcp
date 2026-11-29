@@ -486,6 +486,13 @@ export interface FaucetClaimsTable {
   readonly claimed_at: Timestamp;
 }
 
+export interface TestWalletsTable {
+  readonly address: string;
+  readonly secret_ciphertext: Buffer;
+  readonly secret_nonce: Buffer;
+  readonly created_at: Timestamp;
+}
+
 export interface Schema {
   'ujira.chains': ChainsTable;
   'ujira.currencies': CurrenciesTable;
@@ -525,6 +532,7 @@ export interface Schema {
   'ujira.console_mandates': ConsoleMandatesTable;
   'ujira.receipt_log': ReceiptLogTable;
   'demo.faucet_claims': FaucetClaimsTable;
+  'demo.test_wallets': TestWalletsTable;
 }
 
 // Every column above, by table, for the schema test. Checked against the
@@ -891,4 +899,10 @@ export const SCHEMA_COLUMNS = {
     updated_at: true,
   },
   'demo.faucet_claims': { address: true, tx_hash: true, claimed_at: true },
+  'demo.test_wallets': {
+    address: true,
+    secret_ciphertext: true,
+    secret_nonce: true,
+    created_at: true,
+  },
 } as const satisfies { readonly [T in keyof Schema]: Record<keyof Schema[T], true> };

@@ -121,6 +121,11 @@ export class ReceiptLog implements ReceiptStore {
     return parsed.data.receipts;
   }
 
+  /** Every receipt in the file, read without writing anything, for an import. */
+  all(): Promise<Receipt[]> {
+    return this.load();
+  }
+
   private async save(receipts: readonly Receipt[]): Promise<void> {
     await mkdir(dirname(this.path), { recursive: true });
     const tmp = `${this.path}.${String(process.pid)}.tmp`;

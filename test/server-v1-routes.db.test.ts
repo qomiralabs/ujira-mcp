@@ -458,10 +458,21 @@ describe('recipients as the web role serves them', () => {
     };
     const sign = (message: string, signer = kp) =>
       Buffer.from(signer.signMessage(message)).toString('base64');
+    // What the widget sends back: the challenge's own fields and the
+    // signature, nothing else, as the body is strict.
+    const proofOf = (
+      issued: { challengeId: string; message: string; nonce: string },
+      signature: string,
+    ) => ({
+      challengeId: issued.challengeId,
+      message: issued.message,
+      nonce: issued.nonce,
+      signature,
+    });
 
     // Signed by another wallet: refused with a reason, and the challenge is spent.
     const wrong = await challenge();
-    const forged = { ...wrong, signature: sign(wrong.message, wallet()) };
+    const forged = proofOf(wrong, sign(wrong.message, wallet()));
     const refused = await request('POST', `${base}/wallet-proofs`, {
       key: token,
       origin: ORIGIN,
@@ -472,14 +483,14 @@ describe('recipients as the web role serves them', () => {
     const spent = await request('POST', `${base}/wallet-proofs`, {
       key: token,
       origin: ORIGIN,
-      body: { ...wrong, signature: sign(wrong.message) },
+      body: proofOf(wrong, sign(wrong.message)),
     });
     expect(codeOf(spent)).toBe('WALLET_PROOF_EXPIRED');
 
     // A good signature for a wallet without the trustline waits, unverified.
     canReceive(false);
     const issued = await challenge();
-    const proof = { ...issued, signature: sign(issued.message) };
+    const proof = proofOf(issued, sign(issued.message));
     const waiting = await request('POST', `${base}/wallet-proofs`, {
       key: token,
       origin: ORIGIN,

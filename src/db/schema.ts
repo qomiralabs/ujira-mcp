@@ -319,6 +319,20 @@ export interface EmbedSettingsTable {
   readonly updated_at: Generated<Date>;
 }
 
+export interface WalletChallengesTable {
+  readonly principal_id: string;
+  readonly project_id: string;
+  readonly id: Generated<string>;
+  readonly payout_method_id: string;
+  readonly message: string;
+  readonly expires_at: Timestamp;
+  readonly consumed_at: NullableTimestamp;
+  readonly proof_sha256: Buffer | null;
+  readonly proven_at: NullableTimestamp;
+  readonly accepted_at: NullableTimestamp;
+  readonly created_at: Generated<Date>;
+}
+
 // A date reads back as a Date at local midnight, so the repository casts the
 // day to text in its queries and never reads this column raw.
 type Day = ColumnType<Date, string, string>;
@@ -503,6 +517,7 @@ export interface Schema {
   'ujira.signing_requests': SigningRequestsTable;
   'ujira.embed_sessions': EmbedSessionsTable;
   'ujira.embed_settings': EmbedSettingsTable;
+  'ujira.wallet_challenges': WalletChallengesTable;
   'ujira.payouts': PayoutsTable;
   'ujira.payout_legs': PayoutLegsTable;
   'ujira.receipts': ReceiptsTable;
@@ -739,6 +754,19 @@ export const SCHEMA_COLUMNS = {
     allowed_origins: true,
     created_at: true,
     updated_at: true,
+  },
+  'ujira.wallet_challenges': {
+    principal_id: true,
+    project_id: true,
+    id: true,
+    payout_method_id: true,
+    message: true,
+    expires_at: true,
+    consumed_at: true,
+    proof_sha256: true,
+    proven_at: true,
+    accepted_at: true,
+    created_at: true,
   },
   'ujira.fee_sponsor_days': { principal_id: true, day: true, used_stroops: true },
   'ujira.fee_sponsorships': {

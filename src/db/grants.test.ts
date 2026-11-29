@@ -132,6 +132,8 @@ describe('grants on ujira', () => {
         'relation recipients SELECT',
         'relation signing_requests INSERT',
         'relation signing_requests SELECT',
+        'relation wallet_challenges INSERT',
+        'relation wallet_challenges SELECT',
         'relation audit_heads SELECT',
         'relation audit_log INSERT',
         'relation audit_log SELECT',
@@ -281,6 +283,23 @@ describe('grants on ujira', () => {
     ]);
   });
 
+  it('lets the app only spend, prove and accept a wallet challenge, and never change what it says', async () => {
+    const columns = await client.query<{ grant: string }>(
+      `select format('%s %s %s.%s', grantee, privilege_type, table_name, column_name) as grant
+         from information_schema.column_privileges
+        where table_schema = 'ujira'
+          and table_name = 'wallet_challenges'
+          and grantee in ('ujira_app', 'ujira_worker', 'ujira_reader')
+          and privilege_type = 'UPDATE'`,
+    );
+    expect(columns.rows.map((row) => row.grant).sort()).toEqual([
+      'ujira_app UPDATE wallet_challenges.accepted_at',
+      'ujira_app UPDATE wallet_challenges.consumed_at',
+      'ujira_app UPDATE wallet_challenges.proof_sha256',
+      'ujira_app UPDATE wallet_challenges.proven_at',
+    ]);
+  });
+
   it('lets the roles write only what a payout, a leg and a receipt are meant to take', async () => {
     const columns = await client.query<{ grant: string }>(
       `select format('%s %s %s.%s', grantee, privilege_type, table_name, column_name) as grant
@@ -417,6 +436,7 @@ describe('grants on ujira', () => {
         'function ujira.embed_sessions_delete_expired(integer)',
         'function ujira.reconcile_targets(integer,timestamp with time zone,uuid,integer)',
         'function ujira.sessions_delete_expired(integer)',
+        'function ujira.wallet_challenges_delete_expired(integer)',
       ],
       ujira_reader: [...CONTEXT, AUDIT_ROW_HASH],
     };
@@ -560,6 +580,7 @@ describe('roles', () => {
       'ujira.session_touch(bytea,integer)': 'ujira_fn_sessions',
       'ujira.sessions_delete_expired(integer)': 'ujira_fn_sessions',
       'ujira.take_rate_limit_tokens(text[],integer[],integer[])': 'ujira_fn_rate_limits',
+      'ujira.wallet_challenges_delete_expired(integer)': 'ujira_fn_tokens',
     });
     // A definer that searched the caller's path could be handed a look alike
     // function or table by anyone able to create one.

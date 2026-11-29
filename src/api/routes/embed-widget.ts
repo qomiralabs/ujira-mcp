@@ -2,21 +2,20 @@
 // Copyright 2026 Qomira Labs
 
 // The onboarding widget's own routes, which take an embed token and nothing
-// else: GET /v1/embed/onboarding and POST /v1/embed/recipients/{id}/methods.
+// else: GET /v1/embed/onboarding, POST /v1/embed/recipients/{id}/methods, and
+// the wallet proof under a saved method, wallet-challenges then wallet-proofs.
 // The widget calls them from the hosted invite page or from a page the
 // project allows, so a page on another origin may read the answer once its
 // token allows that page, and only then.
 //
 // An API key or a session cookie is not an embed token and is refused here,
 // and an embed token is refused everywhere else, because it is not a key.
-//
-// The wallet proof that follows, wallet-challenges and wallet-proofs under a
-// method, mounts beside these with the same embedAuthenticate.
 
 import { z } from 'zod';
 
 import type { AuthenticateEmbed, EmbedCaller } from '../../auth/embed-auth.js';
 import { EmbedError, WALLET_METHOD, type EmbedOnboardingService } from '../../identity/embed.js';
+import { WalletProofError, type WalletProofService } from '../../identity/wallet-proof.js';
 import { addLogContext } from '../../log.js';
 import type { V1Context } from '../context.js';
 import { ApiError } from '../errors.js';
@@ -58,10 +57,36 @@ export function embedAuthenticate(
 
 export interface EmbedWidgetRouteOptions {
   readonly service: EmbedOnboardingService;
+  readonly proofs: WalletProofService;
   readonly authenticate: (c: V1Context) => Promise<EmbedCaller>;
 }
 
 const recipientParams = z.object({ id: z.uuid() }).strict();
+const methodParams = z.object({ id: z.uuid(), methodId: z.uuid() }).strict();
+
+const proofBody = z
+  .object({
+    challengeId: z.uuid(),
+    message: z.string().min(1).max(1024),
+    nonce: z.string().min(1).max(128),
+    // A 64 byte signature is 88 characters in base64 and 128 in hex.
+    signature: z.string().min(1).max(256),
+    signer: z.string().min(1).max(128).optional(),
+  })
+  .strict();
+
+const challengeSchema = z
+  .object({
+    challengeId: z.uuid(),
+    message: z.string(),
+    nonce: z.string(),
+    expiresAt: z.iso.datetime(),
+  })
+  .strict();
+
+const proofAcceptedSchema = z
+  .object({ verificationId: z.uuid(), level: z.literal('wallet_signature') })
+  .strict();
 
 const addMethodBody = z
   .object({
@@ -94,13 +119,33 @@ const savedMethodSchema = z
   })
   .strict();
 
+const PROOF_MESSAGES = {
+  WALLET_PROOF_INVALID: 'This signature does not prove this wallet',
+  WALLET_PROOF_EXPIRED: 'This message can no longer be used; sign a new one',
+  DESTINATION_NOT_RECEIVABLE: 'This wallet cannot receive the payout yet',
+} as const;
+
 // Fixed messages, so nothing the page sent or the chain said is echoed back.
+// A reason comes from a closed list, never from the request.
 export function embedWidgetApiError(error: unknown): unknown {
+  if (error instanceof WalletProofError) {
+    return new ApiError(error.code, PROOF_MESSAGES[error.code], {
+      reason: error.reason,
+      cause: error,
+    });
+  }
   if (!(error instanceof EmbedError)) return error;
   switch (error.code) {
     case 'RECIPIENT_NOT_FOUND':
     case 'SESSION_NOT_FOUND':
       return new ApiError('NOT_FOUND', 'No such recipient', { cause: error });
+    case 'METHOD_NOT_FOUND':
+      return new ApiError('NOT_FOUND', 'No such payout method', { cause: error });
+    case 'RATE_LIMITED':
+      return new ApiError('RATE_LIMITED', 'Too many messages to sign; wait a moment', {
+        headers: { 'retry-after': '1' },
+        cause: error,
+      });
     case 'RECIPIENT_SUSPENDED':
       return new ApiError('FORBIDDEN', 'Payouts to this recipient are on hold', { cause: error });
     case 'DESTINATION_INVALID':
@@ -182,5 +227,71 @@ export function embedWidgetRoutes(o: EmbedWidgetRouteOptions): Route[] {
     },
   });
 
-  return [onboarding, addMethod];
+  const walletChallenge = defineRoute({
+    method: 'post',
+    path: '/v1/embed/recipients/{id}/methods/{methodId}/wallet-challenges',
+    operationId: 'createEmbedWalletChallenge',
+    summary: 'A message for the recipient to sign with the saved wallet',
+    description:
+      'Takes an embed token, for its own recipient only. The message names the site, the wallet and a fresh nonce, and is good for one try within ten minutes. Sign it with the wallet (SEP-53) and send it to wallet-proofs.',
+    tags: ['embed'],
+    params: methodParams,
+    status: 201,
+    response: challengeSchema,
+    errors: [...TOKEN_ERRORS, 'NOT_FOUND', 'FORBIDDEN', 'RATE_LIMITED'],
+    handler: async ({ params }, c) => {
+      const caller = await o.authenticate(c);
+      const issued = await answering(() => o.proofs.challenge(caller, params.id, params.methodId));
+      return {
+        challengeId: issued.challengeId,
+        message: issued.message,
+        nonce: issued.nonce,
+        expiresAt: issued.expiresAt.toISOString(),
+      };
+    },
+  });
+
+  const walletProof = defineRoute({
+    method: 'post',
+    path: '/v1/embed/recipients/{id}/methods/{methodId}/wallet-proofs',
+    operationId: 'submitEmbedWalletProof',
+    summary: "Prove the saved wallet is the recipient's and mark it verified",
+    description:
+      'Takes an embed token, for its own recipient only. The challenge is spent before the signature is checked, so a refused proof needs a new challenge, with one exception: a good signature for a wallet that cannot receive yet is refused with DESTINATION_NOT_RECEIVABLE and a reason such as NO_TRUSTLINE, and the same proof may be sent again for a day once that is fixed. A proof sent again after it verified the wallet answers as before and changes nothing. Refusals carry a reason: CHALLENGE_UNKNOWN, CHALLENGE_USED, CHALLENGE_EXPIRED, MESSAGE_MISMATCH, ADDRESS_MISMATCH, SIGNATURE_MALFORMED, SIGNATURE_INVALID, ACCOUNT_NOT_FOUND, NO_TRUSTLINE or MEMO_UNSUPPORTED.',
+    tags: ['embed'],
+    params: methodParams,
+    body: proofBody,
+    status: 201,
+    response: proofAcceptedSchema,
+    errors: [
+      ...TOKEN_ERRORS,
+      'NOT_FOUND',
+      'FORBIDDEN',
+      'WALLET_PROOF_INVALID',
+      'WALLET_PROOF_EXPIRED',
+      'DESTINATION_NOT_RECEIVABLE',
+      'CHAIN_UNAVAILABLE',
+    ],
+    handler: async ({ params, body }, c) => {
+      const caller = await o.authenticate(c);
+      const accepted = await answering(() =>
+        o.proofs.prove(
+          caller,
+          params.id,
+          params.methodId,
+          {
+            challengeId: body.challengeId,
+            message: body.message,
+            nonce: body.nonce,
+            signature: body.signature,
+            signer: body.signer,
+          },
+          c.get('requestId'),
+        ),
+      );
+      return { verificationId: accepted.verificationId, level: 'wallet_signature' as const };
+    },
+  });
+
+  return [onboarding, addMethod, walletChallenge, walletProof];
 }

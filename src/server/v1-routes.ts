@@ -52,6 +52,8 @@ import type { AgentAccounts } from '../chain/agent-accounts.js';
 import { TESTNET_USDC_CONTRACT } from '../chain/stellar/testnet.js';
 import { payoutJobQueue, type Database } from '../db/index.js';
 import { createEmbedOnboardingService, createEmbedSessionService } from '../identity/embed.js';
+import { createWalletProofService } from '../identity/wallet-proof.js';
+import { databaseWalletProofStore } from '../identity/wallet-proof-store.js';
 import { createAgentKeyService, type AgentKeyService } from '../keys/agent-keys.js';
 import { postgresAgentKeyStore } from '../keys/postgres-store.js';
 import type { Sealer } from '../keys/sealer.js';
@@ -257,6 +259,15 @@ export function v1Routes(o: V1RoutesOptions): V1Routes {
         environment,
         destinationAsset: RECIPIENT_DESTINATION_ASSET,
         neverPayable: RECIPIENT_NEVER_PAYABLE,
+        log,
+      }),
+      // A proven wallet gets its allow_recipients request prepared for the
+      // owner, under the same tenant the token carries.
+      proofs: createWalletProofService({
+        store: databaseWalletProofStore(db, o.adapter),
+        chain: o.adapter,
+        origin: o.origin,
+        destinationAsset: RECIPIENT_DESTINATION_ASSET,
         log,
       }),
       authenticate: embedAuthenticate(

@@ -55,6 +55,8 @@ export const OUTSIDE_TENANCY: Readonly<Record<string, string>> = {
     'finds the tenant an embed token belongs to, in db.unscoped(), before any tenant is known',
   'embed-sessions#embedRetention':
     'the worker prune of lapsed sessions, one definer function across every tenant by design',
+  'jobs#reconcileTargets':
+    'the reconcile sweep, in db.unscoped() as the worker: one definer function across every tenant by design, answering only payout ids, their tenants and when each last moved; the app and tenant transactions are refused, as test/reconcile.db.test.ts shows',
   'sessions#authChallenges':
     'the sealed table ujira.auth_challenges, issued before anyone is known',
   'sessions#sessions': 'the sealed table ujira.sessions, which resolves to a tenant',
@@ -63,8 +65,6 @@ export const OUTSIDE_TENANCY: Readonly<Record<string, string>> = {
     'finds or makes the tenant of a console wallet or mandate, in db.unscoped(), through definer functions, before any tenant is known',
   'console-store#faucetClaims':
     'demo.faucet_claims, outside schema ujira: test USDC any wallet may ask for, with no tenant',
-  'jobs#reconcileTargets':
-    'the reconcile sweep, one definer function in db.unscoped() that answers only which tenant to open next',
   'rate-limits#rateLimits': 'the sealed table ujira.rate_limit_buckets, keyed by digests',
   'security-events#securityEvents': 'ops.security_events, which holds no tenant data',
 };

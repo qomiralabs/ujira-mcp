@@ -4,11 +4,17 @@
 // Serves the built widget on a plain HTML page for the browser tests, the
 // way an integrator loads it: one script tag at /embed/v1/ujira-embed.js and
 // one element with a token. The same origin answers the widget's /v1/embed
-// routes from the fake API, so the browser runs the real HTTP client against
-// the contract with no UJIRA server behind it.
+// routes the way the live server does (the same paths, codes and error
+// envelope, with a request id on every refusal) from the fake API, so the
+// browser runs the real HTTP client with no UJIRA server behind it.
 //
 // The token names the scenario: ujes_test_wallet, ujes_test_no-trustline,
-// ujes_test_closed. Anything else is refused as an expired token.
+// ujes_test_closed, and ujes_test_unproven, where the proof routes answer
+// 404 as the live server does until they ship. Anything else is refused as
+// the live server refuses a lapsed token.
+//
+// /embed/v1/example.html is the copyable example from public/, with its
+// widget address pointed here instead of ujira.co.
 //
 //   npm run build && node tools/serve.ts [port]
 
@@ -33,7 +39,11 @@ const SCENARIOS: Readonly<Record<string, Partial<Fake.FakeScenario>>> = {
   wallet: {},
   'no-trustline': { receivability: 'NO_TRUSTLINE' },
   closed: { methods: [] },
+  unproven: { proofRoutes: false },
 };
+
+export const EXAMPLE_PATH = '/embed/v1/example.html';
+const LIVE_ORIGIN = 'https://ujira.co';
 
 export interface Running {
   url: string;
@@ -85,7 +95,13 @@ export async function startServer(root: string, port = DEFAULT_PORT): Promise<Ru
   async function api(request: IncomingMessage, response: ServerResponse, path: string) {
     const client = clientFor(request);
     if (client === undefined) {
-      send(response, 401, { error: { code: 'TOKEN_INVALID', message: 'Token invalid' } });
+      send(response, 401, {
+        error: {
+          code: 'TOKEN_INVALID',
+          message: 'This link has expired or was revoked',
+          requestId: fake.FAKE_REQUEST_ID,
+        },
+      });
       return;
     }
     const body = request.method === 'POST' ? await readBody(request) : undefined;
@@ -102,7 +118,9 @@ export async function startServer(root: string, port = DEFAULT_PORT): Promise<Ru
       } else if (action === 'wallet-proofs') {
         send(response, 201, await client.submitWalletProof(id, methodId, body as never));
       } else {
-        send(response, 404, { error: { code: 'NOT_FOUND', message: 'Not found' } });
+        send(response, 404, {
+          error: { code: 'NOT_FOUND', message: 'No such route', requestId: fake.FAKE_REQUEST_ID },
+        });
       }
     } catch (error) {
       const problem = problemOf(error);
@@ -118,8 +136,20 @@ export async function startServer(root: string, port = DEFAULT_PORT): Promise<Ru
     const path = (request.url ?? '/').split('?')[0] ?? '/';
     if (path.startsWith('/v1/embed/')) {
       api(request, response, path).catch(() => {
-        send(response, 500, { error: { code: 'INTERNAL', message: 'Internal' } });
+        send(response, 500, {
+          error: { code: 'INTERNAL', message: 'Internal error', requestId: fake.FAKE_REQUEST_ID },
+        });
       });
+      return;
+    }
+    if (path === EXAMPLE_PATH) {
+      const own = `http://${request.headers.host ?? '127.0.0.1'}`;
+      const html = readFileSync(join(root, 'public', 'example.html'), 'utf8');
+      response.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+      });
+      response.end(html.replaceAll(`${LIVE_ORIGIN}/embed/v1/`, `${own}/embed/v1/`));
       return;
     }
     if (path === BUNDLE_PATH) {

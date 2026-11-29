@@ -2,21 +2,24 @@
 // Copyright 2026 Qomira Labs
 
 // A stand in for the UJIRA API, for the unit tests and the browser test
-// pages. It keeps the contract's rules: it refuses what the real onboarding
-// refuses, answers with the same codes, and gives a challenge one try.
-// Nothing here is imported by the widget itself.
+// pages. It keeps the live routes' rules: it refuses what the real onboarding
+// refuses (an address that is not a G account, one a payout would burn, a
+// memo), answers with the same codes and a request id on every refusal, and
+// gives a challenge one try. Nothing here is imported by the widget itself.
+//
+// The proof routes are not live yet. `proofRoutes: false` answers them the
+// way the live server does today, with its 404 for a route it does not have.
 
-import { readWalletDestination } from '../destination.js';
-import {
-  MEMO_UNSUPPORTED,
-  WALLET_METHOD,
-  type OnboardingSession,
-  type ReceivabilityReason,
-} from './contract.js';
+import { encodeAccountAddress, readWalletDestination } from '../destination.js';
 import { ApiProblem, type OnboardingClient } from './client.js';
+import { MEMO_UNSUPPORTED, WALLET_METHOD, type OnboardingSession } from './contract.js';
+import type { ReceivabilityReason } from './wallet-proof.js';
 
 /** Testnet's USDC issuer, which is public. Paying it would burn the amount. */
 export const FAKE_ISSUER = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
+
+/** An exchange's address, which needs a memo: the live check refuses it with MEMO_UNSUPPORTED. */
+export const FAKE_EXCHANGE = encodeAccountAddress(new Uint8Array(32).fill(5));
 
 /** The one recipient the fake knows. */
 export const FAKE_RECIPIENT = '6a1f0e1c-55a4-4f0e-9b65-2f9d6c3b8a10';
@@ -31,19 +34,25 @@ export interface FakeScenario {
   receivability: ReceivabilityReason | null;
   /** Whether the signing key is a current signer of the account. */
   signerAuthorized: boolean;
+  /** Whether the wallet proof routes answer, or 404 as the live server does until they ship. */
+  proofRoutes: boolean;
 }
 
 export const BASE_SCENARIO: FakeScenario = {
   methods: [WALLET_METHOD],
   receivability: null,
   signerAuthorized: true,
+  proofRoutes: true,
 };
+
+/** The request id the fake puts on every refusal, shaped like the live server's. */
+export const FAKE_REQUEST_ID = '0b5e2c1a-7d4f-4e8b-9a61-3c2f8d0e5b17';
 
 function problem(status: number, code: string, reason?: string): ApiProblem {
   return new ApiProblem({
     status,
     code,
-    requestId: 'req_fake_0001',
+    requestId: FAKE_REQUEST_ID,
     ...(reason === undefined ? {} : { reason }),
   });
 }
@@ -79,6 +88,7 @@ export function fakeClient(scenario: Partial<FakeScenario> = {}): FakeClient {
     if (recipientId !== FAKE_RECIPIENT) throw problem(404, 'NOT_FOUND');
   };
   const knownMethod = (recipientId: string, methodId: string): void => {
+    if (!world.proofRoutes) throw problem(404, 'NOT_FOUND');
     knownRecipient(recipientId);
     if (!methods.has(methodId)) throw problem(404, 'NOT_FOUND');
   };
@@ -100,13 +110,18 @@ export function fakeClient(scenario: Partial<FakeScenario> = {}): FakeClient {
       settle(() => {
         calls.push({ name: 'addMethod', args: [recipientId, body] });
         knownRecipient(recipientId);
-        if (!world.methods.includes(body.method)) throw problem(422, 'DESTINATION_INVALID');
-        const read = readWalletDestination(body.destination.address, body.destination.memo ?? '', [
-          FAKE_ISSUER,
-        ]);
-        if (!read.ok) {
-          const memo = read.problem === 'destination.memo.unsupported';
-          throw problem(422, 'DESTINATION_INVALID', memo ? MEMO_UNSUPPORTED : undefined);
+        if (!world.methods.includes(body.method)) throw problem(403, 'FORBIDDEN');
+        // A memo is refused outright, as the live route does: a payout sends none.
+        if ('memo' in body.destination) {
+          throw problem(422, 'DESTINATION_INVALID', MEMO_UNSUPPORTED);
+        }
+        if (body.destination.network !== 'stellar:testnet') {
+          throw problem(422, 'DESTINATION_INVALID');
+        }
+        const read = readWalletDestination(body.destination.address, [FAKE_ISSUER]);
+        if (!read.ok) throw problem(422, 'DESTINATION_INVALID');
+        if (read.address === FAKE_EXCHANGE) {
+          throw problem(422, 'DESTINATION_INVALID', MEMO_UNSUPPORTED);
         }
         const id = next('method');
         methods.add(id);

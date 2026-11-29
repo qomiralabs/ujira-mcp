@@ -7,8 +7,9 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
+import { FAKE_EXCHANGE } from '../src/api/fake.js';
 import { en } from '../src/i18n/en.js';
-import { alert, heading, primary, start, typeAddress, WALLET, WIDGET } from './steps.ts';
+import { alert, heading, primary, reference, start, typeAddress, WALLET, WIDGET } from './steps.ts';
 
 async function violations(page: Page): Promise<string[]> {
   const result = await new AxeBuilder({ page })
@@ -43,15 +44,18 @@ for (const mode of ['light', 'dark'] as const) {
   });
 }
 
-test('the address step passes axe with a problem on the memo', async ({ page }) => {
-  await start(page);
-  await page.getByRole('radio', { name: en['wallet.other.name'] }).check();
-  await primary(page).click();
-  await page.getByLabel(en['destination.memo.label']).fill('invoice 12');
-  await primary(page).click();
-  await expect(alert(page)).toHaveText(en['destination.wallet.missing']);
-  expect(await violations(page)).toEqual([]);
-});
+for (const mode of ['light', 'dark'] as const) {
+  test(`a refusal from UJIRA, with its reference, passes axe in ${mode} mode`, async ({ page }) => {
+    await start(page, { mode });
+    await page.getByRole('radio', { name: en['wallet.other.name'] }).check();
+    await primary(page).click();
+    await page.getByLabel(en['destination.wallet.label']).fill(FAKE_EXCHANGE);
+    await primary(page).click();
+    await expect(alert(page)).toHaveText(en['destination.needsMemo']);
+    await expect(reference(page)).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+  });
+}
 
 /** The wallet choices in the order the arrow keys walk them. */
 const CHOICES = [en['wallet.freighter.name'], en['wallet.albedo.name'], en['wallet.other.name']];

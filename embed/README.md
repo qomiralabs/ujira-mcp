@@ -8,7 +8,9 @@ The onboarding widget recipients use inside your own product. One script tag, on
 <ujira-onboarding token="ujes_test_..."></ujira-onboarding>
 ```
 
-Mint the token on your server with `POST /v1/embed/sessions` and your project API key, for one recipient you have already added. It is short lived and reaches nothing but that recipient. Never put an API key in a page.
+Mint the token on your server with `POST /v1/embed/sessions` and your project API key, for one recipient you have already added. It is short lived and reaches nothing but that recipient, and it works only on the pages your project allows (`PUT /v1/embed/origins`) and on UJIRA's hosted invite page. Never put an API key in a page.
+
+`https://ujira.co/embed/v1/example.html` is a whole page to copy, with the steps above written into it. Opened with `#token=ujes_test_...` from the console, it runs as it is.
 
 The widget talks to the server it was loaded from. Set `api-base` only when the API lives somewhere else.
 
@@ -17,7 +19,7 @@ The widget talks to the server it was loaded from. Set `api-base` only when the 
 Three questions, one per step, then a confirmation:
 
 1. **Which wallet.** Freighter, Albedo, or another wallet. Payouts arrive as USDC to your Stellar wallet either way.
-2. **The address.** Freighter or Albedo shares it with one press. Any other wallet: the person pastes it, with a memo only when an exchange gave them a number. The address is checked the way UJIRA checks it (checksum, never the all zero key, never an address a payout would burn, a memo only as a number) before it is saved, and UJIRA checks it again.
+2. **The address.** Freighter or Albedo shares it with one press. Any other wallet: the person pastes it. The address is checked the way UJIRA checks it (a G account address with a valid checksum, never the all zero key, never an address a payout would burn) before it is saved, and UJIRA checks it again. There is no memo: a wallet payout never carries one, so UJIRA refuses an address that needs one, such as an exchange's, and the widget says to use the person's own wallet.
 3. **The proof.** The wallet signs a short message (SEP-53). It moves no money. Freighter or Albedo signs with one press (from Albedo the widget takes only `signedMessage`, never `message_signature`); for another wallet the person signs in their wallet app and pastes the signature, unless your page hands the widget a wallet that can sign (see `wallet` below).
 
 Albedo needs nothing installed: it opens its own window. Its library loads as a second file, `ujira-embed-albedo-<hash>.js`, beside `ujira-embed.js`, and only once someone picks Albedo, because on load it watches every click on the page for `web+stellar` links. The build fails if that library ends up in the main file, if a file name is one the server would not serve, or if the files together pass 60 KB gzipped.
@@ -50,16 +52,18 @@ document.querySelector('ujira-onboarding').wallet = {
 
 ## Events
 
-| Event                       | Detail                                    | When                                             |
-| --------------------------- | ----------------------------------------- | ------------------------------------------------ |
-| `ujira-step-change`         | `{ step, position, total }`               | The step on screen changed                       |
-| `ujira-onboarding-complete` | `{ wallet, destination, memo, methodId }` | UJIRA saved the address and the wallet proved it |
+| Event                       | Detail                              | When                                             |
+| --------------------------- | ----------------------------------- | ------------------------------------------------ |
+| `ujira-step-change`         | `{ step, position, total }`         | The step on screen changed                       |
+| `ujira-onboarding-complete` | `{ wallet, destination, methodId }` | UJIRA saved the address and the wallet proved it |
 
 Both bubble and cross the shadow boundary.
 
 ## What it calls
 
-All under `/v1/embed/`, with `Authorization: Bearer <token>` and no cookies: `GET onboarding`, then `POST recipients/{id}/methods`, `POST recipients/{id}/methods/{methodId}/wallet-challenges` and `POST recipients/{id}/methods/{methodId}/wallet-proofs`. Every answer is checked against its schema before it is used. A refusal is read from the error envelope, `{ "error": { "code", "message", "reason", "requestId" } }`, where `reason` narrows `DESTINATION_INVALID` (`MEMO_UNSUPPORTED`) and `DESTINATION_NOT_RECEIVABLE` (`ACCOUNT_NOT_FOUND`, `NO_TRUSTLINE`, `TRUSTLINE_NOT_AUTHORIZED`, `TRUSTLINE_LIMIT`, `DESTINATION_IS_ISSUER`). A 401 means the token has expired.
+All under `/v1/embed/`, with `Authorization: Bearer <token>` and no cookies: `GET onboarding`, then `POST recipients/{id}/methods` with `{ method: "stellar_wallet", destination: { network, address } }`. Both are UJIRA's live routes. The wallet proof follows with `POST recipients/{id}/methods/{methodId}/wallet-challenges` and `POST recipients/{id}/methods/{methodId}/wallet-proofs`; those two are not served yet, so for now the address is saved unproven and the proof step says so and offers to try again. Their shapes sit in `src/api/wallet-proof.ts`, the one file to change if the server's differ.
+
+Every answer is checked against its schema before it is used. A refusal is read from the error envelope, `{ "error": { "code", "message", "reason", "requestId" } }`. `reason` narrows `DESTINATION_INVALID` (`MEMO_UNSUPPORTED`) and `DESTINATION_NOT_RECEIVABLE` (`ACCOUNT_NOT_FOUND`, `NO_TRUSTLINE`, `TRUSTLINE_NOT_AUTHORIZED`, `TRUSTLINE_LIMIT`, `DESTINATION_IS_ISSUER`). `FORBIDDEN` means payouts to the recipient are on hold, a 401 means the token has expired or was revoked, and anything busy (`CHAIN_UNAVAILABLE`, `DB_UNAVAILABLE`, `RATE_LIMITED`) asks the person to try again. The person reads every refusal in plain words, with the `requestId` under it as the reference to quote when they ask for help.
 
 ## Theming
 
@@ -124,7 +128,7 @@ npm test              # flow, copy, theme, contrast and the size rules
 npm run build         # dist/ujira-embed.js, then the 60 KB gzipped budget
 npm run licenses      # the dependency licence allowlist
 npx playwright install chromium
-npm run e2e           # the built file on a plain HTML page: flow, 320px, axe, theming
+npm run e2e           # the built file on a plain HTML page and the example page, against routes that answer as the live ones do: flow, 320px, axe, theming
 npm run screenshots -- <folder>
 ```
 

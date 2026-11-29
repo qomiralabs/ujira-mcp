@@ -40,12 +40,10 @@ export interface Answers {
   /** Empty until a wallet is chosen. */
   wallet: WalletChoice | '';
   destination: string;
-  /** A numeric memo for an exchange address, or empty. */
-  memo: string;
 }
 
 export function initialAnswers(): Answers {
-  return { wallet: '', destination: '', memo: '' };
+  return { wallet: '', destination: '' };
 }
 
 export function isWalletChoice(value: string): value is WalletChoice {
@@ -85,12 +83,6 @@ export function shortLabel(step: StepId): MessageKey | undefined {
   return SHORT_LABELS[step];
 }
 
-/** A problem with an answer, and the field it belongs to. */
-export interface AnswerProblem {
-  key: MessageKey;
-  field: 'answer' | 'memo';
-}
-
 /**
  * The problem with the current answer, or undefined when the step is ready
  * to be left. A typed address is read in full, with the server's rules; the
@@ -101,15 +93,11 @@ export function findProblem(
   step: StepId,
   answers: Answers,
   neverPayable: readonly string[] = [],
-): AnswerProblem | undefined {
-  if (step === 'wallet') {
-    return answers.wallet === '' ? { key: 'wallet.missing', field: 'answer' } : undefined;
-  }
+): MessageKey | undefined {
+  if (step === 'wallet') return answers.wallet === '' ? 'wallet.missing' : undefined;
   if (step === 'address' && answers.wallet === 'other') {
-    const read = readWalletDestination(answers.destination, answers.memo, neverPayable);
-    return read.ok
-      ? undefined
-      : { key: read.problem, field: read.field === 'memo' ? 'memo' : 'answer' };
+    const read = readWalletDestination(answers.destination, neverPayable);
+    return read.ok ? undefined : read.problem;
   }
   return undefined;
 }

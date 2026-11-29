@@ -6,34 +6,23 @@
 // The server reads it again and is the authority: anything this lets through
 // that the server refuses comes back as a refusal and is shown the same way.
 //
-// The rules mirror the server's, in the same order:
-//   - G, M and C addresses only, each with a valid checksum;
+// The rules follow the server's:
+//   - a G address only, with a valid checksum: a wallet payout pays an
+//     account, never a muxed (M) or contract (C) address;
 //   - never the all zero key, which nobody can sign for;
-//   - a memo only as a numeric id, since a payout from a mandate cannot carry
-//     a text or hash memo, and never next to an M or a C;
-//   - never an address that can never be paid out to, such as the USDC
-//     issuer, which the session lists. An M is looked through to its account.
+//   - never an address a payout would burn, such as the USDC issuer, which
+//     the session lists.
+//
+// There is no memo. A wallet payout never carries one, so the server refuses
+// an address that needs one, and the widget never asks for it.
 
 import type { MessageKey } from './i18n/catalogue.js';
 
-/** A destination the widget is ready to send. */
-export interface WalletDestination {
-  address: string;
-  /** The numeric memo, as text so a 64 bit id survives, or empty. */
-  memo: string;
-}
-
-export type DestinationReading =
-  | { ok: true; destination: WalletDestination }
-  | { ok: false; field: 'address' | 'memo'; problem: MessageKey };
+export type DestinationReading = { ok: true; address: string } | { ok: false; problem: MessageKey };
 
 const VERSION = { account: 6 << 3, muxed: 12 << 3, contract: 2 << 3 } as const;
 const KEY_BYTES = 32;
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-// A memo id is a u64 in decimal. A leading zero would not survive the trip
-// to a number, so digits with one are a text memo that only looks numeric.
-const MEMO_ID = /^(?:0|[1-9][0-9]*)$/;
-const U64_MAX = (1n << 64n) - 1n;
 
 function crc16(bytes: Uint8Array): number {
   let crc = 0;
@@ -66,19 +55,17 @@ function base32(text: string): Uint8Array | undefined {
   return Uint8Array.from(bytes);
 }
 
-type Strkey = 'malformed' | 'checksum' | Uint8Array;
-
-/** The payload of a strkey of this version and size, or what is wrong with it. */
-function readStrkey(text: string, version: number, payloadBytes: number): Strkey {
+/** The payload of a strkey of this version and size, or undefined. */
+function readStrkey(text: string, version: number, payloadBytes: number): Uint8Array | undefined {
   // The exact length first: a trailing character can carry only zero bits
   // and still decode to the same bytes.
-  if (text.length !== Math.ceil(((1 + payloadBytes + 2) * 8) / 5)) return 'malformed';
+  if (text.length !== Math.ceil(((1 + payloadBytes + 2) * 8) / 5)) return undefined;
   const bytes = base32(text);
-  if (bytes?.length !== 1 + payloadBytes + 2) return 'malformed';
+  if (bytes?.length !== 1 + payloadBytes + 2) return undefined;
   const body = 1 + payloadBytes;
   const crc = crc16(bytes.subarray(0, body));
-  if (bytes[body] !== (crc & 0xff) || bytes[body + 1] !== crc >> 8) return 'checksum';
-  if (bytes[0] !== version) return 'malformed';
+  if (bytes[body] !== (crc & 0xff) || bytes[body + 1] !== crc >> 8) return undefined;
+  if (bytes[0] !== version) return undefined;
   return bytes.subarray(1, body);
 }
 
@@ -123,55 +110,43 @@ export function encodeContractAddress(id: Uint8Array): string {
   return encodeStrkey(VERSION.contract, id);
 }
 
-const FORMS: Readonly<Record<string, { version: number; bytes: number }>> = {
-  G: { version: VERSION.account, bytes: KEY_BYTES },
-  M: { version: VERSION.muxed, bytes: KEY_BYTES + 8 },
-  C: { version: VERSION.contract, bytes: KEY_BYTES },
-};
+/** A well formed G address, checksum and all: what the server's account check accepts. */
+export function isAccountAddress(text: string): boolean {
+  return readStrkey(text, VERSION.account, KEY_BYTES) !== undefined;
+}
 
-/**
- * The account a destination pays: an M is looked through to its G, so the
- * unpayable list cannot be stepped around with a muxed spelling.
- */
-function paidAccount(address: string, payload: Uint8Array): string {
-  return address.startsWith('M') ? encodeAccountAddress(payload.subarray(0, KEY_BYTES)) : address;
+/** A well formed M or C address: real, but not one a wallet payout can pay. */
+function isOtherAddress(text: string): boolean {
+  if (text.startsWith('M')) return readStrkey(text, VERSION.muxed, KEY_BYTES + 8) !== undefined;
+  if (text.startsWith('C')) return readStrkey(text, VERSION.contract, KEY_BYTES) !== undefined;
+  return false;
 }
 
 /**
- * Reads what the recipient typed. Spaces around either value are dropped,
+ * Reads what the recipient typed. Spaces around the address are dropped,
  * since a copied address often carries one; anything inside is a mistake.
- * `neverPayable` comes from the session: the addresses the network settles
- * through, which a payout would burn.
+ * `neverPayable` comes from the session: the addresses a payout would burn.
  */
 export function readWalletDestination(
   addressText: string,
-  memoText: string,
   neverPayable: readonly string[],
 ): DestinationReading {
   const address = addressText.trim();
-  const memo = memoText.trim();
-  if (address === '') return { ok: false, field: 'address', problem: 'destination.wallet.missing' };
-  const form = FORMS[address.charAt(0)];
-  const payload = form === undefined ? 'malformed' : readStrkey(address, form.version, form.bytes);
-  if (typeof payload === 'string') {
-    return { ok: false, field: 'address', problem: 'destination.wallet.invalid' };
+  if (address === '') return { ok: false, problem: 'destination.wallet.missing' };
+  const key = readStrkey(address, VERSION.account, KEY_BYTES);
+  if (key === undefined) {
+    return {
+      ok: false,
+      problem: isOtherAddress(address)
+        ? 'destination.wallet.notAccount'
+        : 'destination.wallet.invalid',
+    };
   }
-  if (payload.subarray(0, KEY_BYTES).every((byte) => byte === 0)) {
-    return { ok: false, field: 'address', problem: 'destination.wallet.invalid' };
+  if (key.every((byte) => byte === 0)) {
+    return { ok: false, problem: 'destination.wallet.invalid' };
   }
-  if (memo !== '') {
-    if (!address.startsWith('G')) {
-      return { ok: false, field: 'memo', problem: 'destination.memo.notNeeded' };
-    }
-    if (!MEMO_ID.test(memo)) {
-      return { ok: false, field: 'memo', problem: 'destination.memo.unsupported' };
-    }
-    if (memo.length > 20 || BigInt(memo) > U64_MAX) {
-      return { ok: false, field: 'memo', problem: 'destination.memo.tooLong' };
-    }
+  if (neverPayable.includes(address)) {
+    return { ok: false, problem: 'destination.wallet.unpayable' };
   }
-  if (neverPayable.includes(paidAccount(address, payload))) {
-    return { ok: false, field: 'address', problem: 'destination.wallet.unpayable' };
-  }
-  return { ok: true, destination: { address, memo } };
+  return { ok: true, address };
 }

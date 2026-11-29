@@ -5,6 +5,10 @@
 // image: imports the console's JSON files into Postgres for the move to
 // UJIRA_STORE=postgres. docs/runbooks/import-file-stores.md is the cutover.
 //
+// Each console mandate's principal is checked against the chain before it is
+// written, since anyone with the volume can edit the files; see
+// src/import/file-stores.ts.
+//
 // It reads the files and never writes them. It writes to a database on this
 // machine only, unless --allow-remote-database says a remote or hosted one is
 // meant. It prints counts and digests, never a record's values, and a failure
@@ -15,7 +19,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { loadSettings } from '../config.js';
+import { createEngine, loadSettings, type Settings } from '../config.js';
 import { readRegistryFile } from '../console/registry.js';
 import {
   createDatabase,
@@ -29,8 +33,11 @@ import { EngineError } from '../errors.js';
 import {
   dryRunReport,
   importFileStores,
+  skipLines,
+  skippedMandates,
   type FileStores,
   type ImportReport,
+  type MandateReader,
 } from '../import/file-stores.js';
 import { SealError } from '../keys/sealer.js';
 import { requireSealer } from '../keys/settings.js';
@@ -50,7 +57,7 @@ export const RECEIPTS_FILE = 'receipts.json';
 export const TEST_WALLETS_FILE = 'test-wallets.json';
 
 const USAGE =
-  'usage: db:import-files --data-dir <dir> [--receipts <file>] [--dry-run] [--without-test-wallets] [--allow-remote-database]';
+  'usage: db:import-files --data-dir <dir> [--receipts <file>] [--dry-run] [--allow-skips] [--without-test-wallets] [--allow-remote-database]';
 
 class ImportRefusedError extends Error {
   override readonly name = 'ImportRefusedError';
@@ -81,6 +88,7 @@ interface Options {
   readonly dataDir: string;
   readonly receipts: string;
   readonly dryRun: boolean;
+  readonly allowSkips: boolean;
   readonly withoutTestWallets: boolean;
   readonly allowRemote: boolean;
 }
@@ -96,6 +104,7 @@ function options(argv: readonly string[]): Options | undefined {
         'data-dir': { type: 'string' },
         receipts: { type: 'string' },
         'dry-run': { type: 'boolean', default: false },
+        'allow-skips': { type: 'boolean', default: false },
         'without-test-wallets': { type: 'boolean', default: false },
         'allow-remote-database': { type: 'boolean', default: false },
       },
@@ -109,6 +118,7 @@ function options(argv: readonly string[]): Options | undefined {
     dataDir,
     receipts: parsed.values.receipts ?? join(dataDir, RECEIPTS_FILE),
     dryRun: parsed.values['dry-run'],
+    allowSkips: parsed.values['allow-skips'],
     withoutTestWallets: parsed.values['without-test-wallets'],
     allowRemote: parsed.values['allow-remote-database'],
   };
@@ -167,7 +177,7 @@ function readFiles(o: Options, output: ImportOutput): FileStores {
   };
 }
 
-function print(report: ImportReport, output: ImportOutput): void {
+function print(report: ImportReport, allowSkips: boolean, output: ImportOutput): void {
   const header = ['table', 'files', 'database', 'inserted', 'updated', 'unchanged'];
   const rows = report.tables.map((t) => [
     t.table,
@@ -188,13 +198,25 @@ function print(report: ImportReport, output: ImportOutput): void {
     output.out(`import: digest of the files    ${report.digest.files}`);
     output.out(`import: digest of the database ${report.digest.database}`);
   }
+  // Skips someone allowed belong to a good run; any other skip stops it.
+  const skipped = allowSkips ? output.out : output.err;
+  for (const s of skipLines(report.skipped)) skipped(`import: ${s}`);
   for (const p of report.problems) output.err(`import: ${p}`);
 }
+
+/** What the command reaches beyond the files and the database; tests stand in for the chain. */
+export interface ImportDeps {
+  readonly chain?: (settings: Settings) => MandateReader;
+}
+
+// The adapter the server reads mandates with, over the same RPC and read source.
+const serverChain = (settings: Settings): MandateReader => createEngine(settings).adapter;
 
 export async function runImport(
   argv: readonly string[],
   env: Env,
   output: ImportOutput,
+  deps: ImportDeps = {},
 ): Promise<number> {
   const o = options(argv);
   if (o === undefined) {
@@ -211,10 +233,18 @@ export async function runImport(
     const sealer =
       files.testWallets.length > 0 ? requireSealer(env, 'importing test wallets') : undefined;
 
+    const chain = (deps.chain ?? serverChain)(settings);
+
     if (o.dryRun) {
-      const report = dryRunReport(files);
-      print(report, output);
+      const report = await dryRunReport(files, chain);
+      print(report, o.allowSkips, output);
       if (report.problems.length > 0) return 1;
+      if (skippedMandates(report.skipped) > 0 && !o.allowSkips) {
+        output.err(
+          'import: the import would skip mandates and write nothing; pass --allow-skips to import the rest',
+        );
+        return 1;
+      }
       output.out('import: dry run, nothing was written');
       return 0;
     }
@@ -231,9 +261,11 @@ export async function runImport(
         db,
         tenants,
         agent: settings.agent.publicKey,
+        chain,
+        allowSkips: o.allowSkips,
         ...(sealer === undefined ? {} : { sealer }),
       });
-      print(report, output);
+      print(report, o.allowSkips, output);
       if (!report.verified) {
         output.err('import: the database does not hold exactly what the files hold');
         return 1;

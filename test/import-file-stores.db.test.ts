@@ -5,8 +5,8 @@
 // the service roles so the policies apply as in production, from made up
 // files that hold every kind of record. It checks the counts side by side, a
 // second run that writes nothing, the test wallets' keys stored only as
-// ciphertext that opens to the right key, and an output that never carries a
-// record's value.
+// ciphertext that opens to the right key, mandates the chain does not vouch
+// for kept out, and an output that never carries a record's value.
 
 import { randomBytes } from 'node:crypto';
 
@@ -22,14 +22,21 @@ import {
   roleUrl,
   type TestDatabase,
 } from '../src/db/testing/index.js';
-import { testWalletSealContext } from '../src/import/file-stores.js';
+import { ChainError } from '../src/chain/adapter.js';
+import { testWalletSealContext, type MandateReader } from '../src/import/file-stores.js';
 import { createSealer } from '../src/keys/sealer.js';
 import { runImport } from '../src/server/import-file-stores.js';
 import { stellarAccounts } from '../src/server/db-reset.js';
 import { consoleNetwork, consoleTenantsFor } from '../src/server/stores.js';
 import { keypair } from './console-helpers.js';
 import { MANDATE } from './fake-rpc.js';
-import { writeFixture, type Fixture } from './import-fixtures.js';
+import {
+  ABSENT,
+  fakeChain,
+  strangerWallet,
+  writeFixture,
+  type Fixture,
+} from './import-fixtures.js';
 
 const adminUrl = inject('dbAdminUrl');
 const roleUrls = inject('dbRoleUrls');
@@ -78,13 +85,24 @@ function envFor(d: TestDatabase, over: Record<string, string> = {}): Record<stri
 const remote =
   databaseHostKind(new URL(adminUrl).hostname) === 'loopback' ? [] : ['--allow-remote-database'];
 
-async function run(f: Fixture, d: TestDatabase, extra: readonly string[] = [], env = envFor(d)) {
+async function run(
+  f: Fixture,
+  d: TestDatabase,
+  extra: readonly string[] = [],
+  env = envFor(d),
+  chain: MandateReader = fakeChain(f),
+) {
   const out: string[] = [];
   const err: string[] = [];
-  const code = await runImport(['--data-dir', f.dir, ...remote, ...extra], env, {
-    out: (l) => out.push(l),
-    err: (l) => err.push(l),
-  });
+  const code = await runImport(
+    ['--data-dir', f.dir, ...remote, ...extra],
+    env,
+    {
+      out: (l) => out.push(l),
+      err: (l) => err.push(l),
+    },
+    { chain: () => chain },
+  );
   return { code, out, err, all: [...out, ...err].join('\n') };
 }
 
@@ -307,5 +325,87 @@ describe('importing the console files', () => {
     const without = await run(f, d, ['--without-test-wallets'], noKey);
     expect(without.code).toBe(0);
     expect((await tableCounts(d))['demo.test_wallets']).toBe(0);
+  });
+});
+
+describe('checking each console mandate against the chain', () => {
+  it('writes nothing when the chain gives a mandate to another wallet, unless skips are allowed', async () => {
+    const d = await fresh();
+    const f = await fixture();
+    const [, bea] = f.mandates;
+    if (bea === undefined) throw new Error('the fixture is missing mandates');
+    const tampered = () => fakeChain(f, { [bea.id]: strangerWallet() });
+    const empty = await tableCounts(d);
+
+    const refused = await run(f, d, [], envFor(d), tampered());
+    expect(refused.code).toBe(1);
+    expect(refused.err).toEqual([
+      'import: 1 console mandate(s) skipped: the chain names another principal than the registry; 1 receipt(s) of the skipped mandates left out with them; nothing was imported, pass --allow-skips to import the rest',
+    ]);
+    expect(await tableCounts(d)).toEqual(empty);
+
+    const allowed = await run(f, d, ['--allow-skips'], envFor(d), tampered());
+    expect(allowed.err).toEqual([]);
+    expect(allowed.code).toBe(0);
+    expect(allowed.out).toContain(
+      'import: 1 console mandate(s) skipped: the chain names another principal than the registry',
+    );
+    expect(row(allowed.out, 'principals')).toEqual([2, 2, 0, 0, 0]);
+    expect(row(allowed.out, 'console mandates')).toEqual([2, 2, 2, 0, 0]);
+    expect(row(allowed.out, 'public demo mandates')).toEqual([1, 1, 1, 0, 0]);
+    expect(row(allowed.out, 'receipts')).toEqual([4, 4, 4, 0, 0]);
+    expect(allowed.out.at(-1)).toBe(
+      'import: verified, the database holds exactly what the files hold',
+    );
+    // The wallet the file named never became a principal, and the skipped
+    // mandate's receipt went nowhere, the public demo included.
+    expect(await tableCounts(d)).toMatchObject({
+      'ujira.console_tenants': 2,
+      'ujira.console_mandates': 3,
+      'ujira.receipt_log': 4,
+    });
+    const [held] = await ownerQuery<{ n: string }>(
+      d,
+      "select count(*)::text as n from ujira.receipt_log where task_id = 'payroll-1'",
+    );
+    expect(held?.n).toBe('0');
+    for (const v of [...f.values, ...f.secrets]) expect(allowed.all).not.toContain(v);
+  });
+
+  it('skips a mandate the chain does not hold, and lands it once the chain holds it', async () => {
+    const d = await fresh();
+    const f = await fixture();
+    const [, , last] = f.mandates;
+    if (last === undefined) throw new Error('the fixture is missing mandates');
+    const first = await run(
+      f,
+      d,
+      ['--allow-skips'],
+      envFor(d),
+      fakeChain(f, { [last.id]: ABSENT }),
+    );
+    expect(first.code).toBe(0);
+    expect(first.out).toContain(
+      'import: 1 console mandate(s) skipped: the chain holds no such mandate',
+    );
+    expect(row(first.out, 'console mandates')).toEqual([2, 2, 2, 0, 0]);
+    const second = await run(f, d);
+    expect(second.code).toBe(0);
+    expect(row(second.out, 'console mandates')).toEqual([3, 3, 1, 0, 2]);
+  });
+
+  it('writes nothing when the chain does not answer, skips allowed or not', async () => {
+    const d = await fresh();
+    const f = await fixture();
+    const [, , last] = f.mandates;
+    if (last === undefined) throw new Error('the fixture is missing mandates');
+    const empty = await tableCounts(d);
+    const down = fakeChain(f, { [last.id]: new ChainError('TIMEOUT', 'read timed out') });
+    const r = await run(f, d, ['--allow-skips'], envFor(d), down);
+    expect(r.code).toBe(1);
+    expect(r.err).toEqual([
+      'import: the chain did not answer a mandate read (TIMEOUT); nothing was imported, run the import again once the chain answers',
+    ]);
+    expect(await tableCounts(d)).toEqual(empty);
   });
 });

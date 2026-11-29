@@ -36,6 +36,8 @@ export interface ObservabilityFromEnv {
   readonly settings: Settings;
   readonly wiring: Pick<Wiring, 'adapter' | 'network'>;
   readonly log: Log;
+  /** Shared with the worker role when one process runs both, so its beats are seen here. */
+  readonly heartbeats?: Heartbeats;
 }
 
 /** The accounts whose XLM pays for UJIRA's own transactions, with their thresholds. */
@@ -59,7 +61,7 @@ export function watchedAccounts(settings: Settings, env: Env): WatchedAccount[] 
 }
 
 export function observabilityFromEnv(o: ObservabilityFromEnv): Observability {
-  const heartbeats = new Heartbeats();
+  const heartbeats = o.heartbeats ?? new Heartbeats();
   const database = databaseProbeFromEnv(o.env);
   const health = new DeepHealth({
     ...(database.probe === undefined ? {} : { database: database.probe }),

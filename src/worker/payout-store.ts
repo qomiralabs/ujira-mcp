@@ -75,10 +75,19 @@ export function tenantPayoutStore(tenant: TenantSession): PayoutStore {
 /**
  * The dead letter move, inside the handler's transaction: the payout's status
  * after it, or null when the tenant has no such payout.
+ *
+ * A payout waiting on its approvers has no way to needs_attention, and the job
+ * that watched it is gone, so it is handed to reconcile in the same
+ * transaction. Reconcile then follows it from the chain until it is approved,
+ * rejected or lapses and is cancelled, and the sweep keeps it doing so.
  */
 export async function deadLetterPayout(tx: Tx, payoutId: string): Promise<string | null> {
   const payout = await payouts.get(tx, payoutId);
   if (payout === undefined) return null;
+  if (payout.status === 'pending_approval') {
+    await jobs.enqueuePayout(tx, 'payout.reconcile', payoutId);
+    return payout.status;
+  }
   let status: string = payout.status;
   for (const step of deadLetterPath(payout.status)) {
     const moved = await payouts.transition(tx, payoutId, step);
@@ -87,4 +96,13 @@ export async function deadLetterPayout(tx: Tx, payoutId: string): Promise<string
     status = moved.status;
   }
   return status;
+}
+
+/**
+ * The dead letter of a job that only checks a payout: the payout stays as it
+ * is. A check that keeps failing proves nothing about the payout, and the
+ * sweep queues the check again.
+ */
+export async function leavePayout(tx: Tx, payoutId: string): Promise<string | null> {
+  return (await payouts.get(tx, payoutId))?.status ?? null;
 }

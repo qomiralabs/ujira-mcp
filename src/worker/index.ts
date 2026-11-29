@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Qomira Labs
 
-// The worker role: runs queued payout jobs on the job queue in src/db. It never
-// listens on a port.
+// The worker role: runs queued payout jobs, and the scheduled sweeps, on the
+// job queue in src/db. It never listens on a port.
 //
 // Without UJIRA_DB_WORKER_URL the queue is off and the role only keeps the
 // process alive, as it did before the queue existed, so the image deploys
@@ -16,11 +16,14 @@ import {
   DatabaseUnavailableError,
   loadDatabaseConfig,
   startJobRunner,
+  type CronJob,
   type Database,
   type DatabaseConfig,
+  type JobHandler,
   type JobRunner,
   type JobRunnerOptions,
 } from '../db/index.js';
+import type { HeartbeatName, Heartbeats } from './heartbeat.js';
 import { errorCode, payoutJobHandler, type PayoutTaskDefinition } from './payout-jobs.js';
 import { loadWorkerSettings } from './settings.js';
 
@@ -49,6 +52,15 @@ const KEEP_ALIVE_MS = 60 * 60 * 1000;
 /** How long a queue that could not reach the database waits before it tries again. */
 export const RETRY_START_MS = 10_000;
 
+/** A task the queue runs on a schedule rather than for one payout. */
+export interface ScheduledTask {
+  readonly schedule: CronJob;
+  /** One tick. A throw fails that tick; the next one runs all the same. */
+  readonly run: (signal: AbortSignal) => Promise<void>;
+  /** The heartbeat its ticks beat, expected from the moment the worker starts. */
+  readonly heartbeat?: { readonly name: HeartbeatName; readonly maxAgeMs: number };
+}
+
 export interface WorkerDependencies {
   /** The tasks this process runs. A job of any other task waits in the queue. */
   readonly tasks?: readonly PayoutTaskDefinition[];
@@ -58,9 +70,18 @@ export interface WorkerDependencies {
    * refuses the role, with the database closed again.
    */
   readonly tasksFor?: (db: Database) => readonly PayoutTaskDefinition[];
+  /** As tasksFor, for the scheduled tasks. */
+  readonly scheduledFor?: (db: Database) => readonly ScheduledTask[];
+  /** Where the scheduled tasks beat; the web role's deep health check reads it. */
+  readonly heartbeats?: Heartbeats;
   readonly openDatabase?: (config: DatabaseConfig) => Database;
   readonly startRunner?: (config: DatabaseConfig, options: JobRunnerOptions) => Promise<JobRunner>;
   readonly retryMs?: number;
+}
+
+function scheduledHandler(task: ScheduledTask): JobHandler {
+  // The payload is the queue's own tick record; nothing in it is used.
+  return async (queued) => task.run(queued.signal);
 }
 
 function keepAlive(): Worker {
@@ -92,17 +113,37 @@ export async function startWorker(
   const retryMs = dependencies.retryMs ?? RETRY_START_MS;
   const db = (dependencies.openDatabase ?? createDatabase)(config);
   let tasks: readonly PayoutTaskDefinition[];
+  let scheduled: readonly ScheduledTask[];
   try {
     tasks = dependencies.tasks ?? dependencies.tasksFor?.(db) ?? [];
+    scheduled = dependencies.scheduledFor?.(db) ?? [];
   } catch (error) {
     await db.close();
     throw error;
   }
-  const handlers = Object.fromEntries(
-    tasks.map((definition) => [definition.task, payoutJobHandler(db, definition, log)]),
-  );
-  const options: JobRunnerOptions = { tasks: handlers, concurrency: settings.concurrency, log };
-  const named = tasks.map((definition) => definition.task).join(',') || 'none';
+  const entries: [string, JobHandler][] = [
+    ...tasks.map((definition): [string, JobHandler] => [
+      definition.task,
+      payoutJobHandler(db, definition, log),
+    ]),
+    ...scheduled.map((task): [string, JobHandler] => [task.schedule.task, scheduledHandler(task)]),
+  ];
+  const handlers: Record<string, JobHandler> = Object.fromEntries(entries);
+  const options: JobRunnerOptions = {
+    tasks: handlers,
+    concurrency: settings.concurrency,
+    log,
+    ...(scheduled.length === 0 ? {} : { cron: scheduled.map((task) => task.schedule) }),
+  };
+  const named =
+    [...tasks.map((d) => d.task), ...scheduled.map((t) => t.schedule.task)].join(',') || 'none';
+  // From the start, not from the first run: a queue that cannot reach the
+  // database is exactly when a missing sweep has to show.
+  const beats = scheduled.flatMap((task) => (task.heartbeat === undefined ? [] : [task.heartbeat]));
+  for (const beat of beats) dependencies.heartbeats?.expect(beat.name, beat.maxAgeMs);
+  const forget = (): void => {
+    for (const beat of beats) dependencies.heartbeats?.forget(beat.name);
+  };
 
   let runner: JobRunner | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -144,6 +185,7 @@ export async function startWorker(
     // Anything but an outage is a fault in this deployment, which a retry
     // would only repeat, so the role refuses to start and says why.
     if (!(error instanceof DatabaseUnavailableError)) {
+      forget();
       await alive.stop();
       await db.close();
       throw error;
@@ -157,6 +199,8 @@ export async function startWorker(
       stopping ??= (async () => {
         stopped = true;
         if (retry !== undefined) clearTimeout(retry);
+        // A stop on purpose is not a sweep gone quiet.
+        forget();
         try {
           await runner?.stop();
         } finally {

@@ -15,10 +15,17 @@
 //   defaults, a job that finished during a stop could stay locked for hours.
 // - No signal handlers of its own: src/server/run.ts owns SIGTERM and stops
 //   the roles in order, inside one budget.
-// - No crontab file read from the working directory: the schedule, when there
-//   is one, is passed in code.
+// - No crontab file read from the working directory: the schedule is passed
+//   in code, as cron items.
 
-import { Logger, run, runMigrations, type JobHelpers, type TaskList } from 'graphile-worker';
+import {
+  Logger,
+  parseCronItems,
+  run,
+  runMigrations,
+  type JobHelpers,
+  type TaskList,
+} from 'graphile-worker';
 import pg from 'pg';
 
 import type { DatabaseConfig, QueueInstallConfig } from './config.js';
@@ -52,6 +59,23 @@ export interface JobRunnerOptions {
   readonly abortAfterMs?: number;
   /** How often the runner looks for jobs that became due, as well as listening. */
   readonly pollIntervalMs?: number;
+  /** Tasks the runner adds on a schedule. Each must also be named in `tasks`. */
+  readonly cron?: readonly CronJob[];
+}
+
+/**
+ * A task the queue adds on a schedule. However many workers run, the queue
+ * adds one job per tick, and a tick missed while no worker ran is skipped
+ * rather than made up, so a restart never runs a backlog of sweeps.
+ */
+export interface CronJob {
+  readonly task: string;
+  /** Five field cron, in UTC, such as `*\/2 * * * *`. */
+  readonly match: string;
+  /** Runs one job of this task at a time, so a slow run is not overtaken by the next. */
+  readonly queue: string;
+  /** Usually 1: the next tick is the retry. */
+  readonly maxAttempts: number;
 }
 
 export interface JobRunner {
@@ -157,6 +181,33 @@ function taskListOf(tasks: JobRunnerOptions['tasks']): TaskList {
 }
 
 /**
+ * The schedule as the library takes it. Exported for its own tests. The job
+ * key is the task, so a tick that finds the last run's job still waiting
+ * replaces it rather than queueing a second.
+ */
+export function cronItemsOf(cron: readonly CronJob[], tasks: JobRunnerOptions['tasks']) {
+  for (const item of cron) {
+    if (tasks[item.task] === undefined) {
+      throw new Error(`the scheduled task ${item.task} has no handler`);
+    }
+  }
+  return parseCronItems(
+    cron.map((item) => ({
+      task: item.task,
+      match: item.match,
+      identifier: item.task,
+      options: {
+        backfillPeriod: 0,
+        maxAttempts: item.maxAttempts,
+        queueName: item.queue,
+        jobKey: item.task,
+        jobKeyMode: 'replace',
+      },
+    })),
+  );
+}
+
+/**
  * Starts running jobs for the named tasks. A job whose task is not named here
  * stays in the queue untouched, so a task can ship before its handler without
  * losing a job.
@@ -167,6 +218,9 @@ export async function startJobRunner(
 ): Promise<JobRunner> {
   // The library asks for two connections more than the jobs it runs, one for
   // LISTEN and one to complete and fail jobs while every other is busy.
+  // Checked before a connection is opened, so a schedule naming no handler
+  // refuses the role with nothing to close.
+  const parsedCronItems = cronItemsOf(options.cron ?? [], options.tasks);
   const pool = poolFor(config, options.concurrency + 2, options.log);
   let runner: Awaited<ReturnType<typeof run>>;
   try {
@@ -175,8 +229,8 @@ export async function startJobRunner(
       schema: QUEUE_SCHEMA,
       taskList: taskListOf(options.tasks),
       // An empty crontab string would fall back to a crontab file in the
-      // working directory; an empty list of items reads nothing.
-      parsedCronItems: [],
+      // working directory; a list of items, even an empty one, reads nothing.
+      parsedCronItems,
       concurrency: options.concurrency,
       noHandleSignals: true,
       pollInterval: options.pollIntervalMs ?? POLL_INTERVAL_MS,

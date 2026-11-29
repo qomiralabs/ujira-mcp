@@ -518,7 +518,12 @@ describe('other states', () => {
       log: () => undefined,
       storeFor: () => w.store,
     });
-    expect(tasks.map((task) => task.task)).toEqual(['payout.advance', 'payout.execute']);
+    expect(tasks.map((task) => task.task)).toEqual([
+      'payout.advance',
+      'payout.execute',
+      'payout.reconcile',
+      'payout.cancel',
+    ]);
     const tenant = { transaction: () => Promise.reject(new Error('not used')) };
     await expect(
       first(tasks).run(

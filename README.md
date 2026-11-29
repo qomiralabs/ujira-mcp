@@ -192,18 +192,28 @@ The worker role runs payout jobs on Graphile Worker 0.18.0, in schema `graphile_
 
 - **Install.** Migration `1800000000024_job_queue.sql` creates the queue's schemas, owned by `ujira_worker`. `npm run db:migrate -- up` then installs the library's tables as the worker login when `UJIRA_DB_WORKER_URL` is set, before any worker of the release starts; without it, the first worker to start installs them. The worker never needs CREATE on the database.
 - **Enqueue.** A payout's job is added with `jobs.enqueuePayout(tx, task, payoutId)` inside the transaction that writes the payout, so a rollback leaves neither. It goes through `ujira_jobs.enqueue_payout`, the only way in, which takes the tenant from the transaction. The payload is `{ principalId, projectId, payoutId }`; the job key is `<project id>:payout:<payout id>:<task>`, so a second enqueue of a waiting job collapses into it.
-- **Queues.** `payout.advance` runs on `agent:<project id>`, one job at a time per agent key; `payout.execute` on `executor`, one at a time for the executor key; `receipt.issue` on none.
+- **Queues.** `payout.advance` runs on `agent:<project id>`, one job at a time per agent key; `payout.execute` and `payout.cancel` on `executor`, one at a time for the executor key; `receipt.issue` and `payout.reconcile` on none, `payout.reconcile` after any payout work that is due and with 3 attempts.
 - **Retries and dead letters.** Each job gets 10 attempts with the library's backoff (about 3.6 hours in all). The last failure moves the payout to `needs_attention` and logs `event=payout_dead_letter` with the tenant, the payout, the attempt and an error code, never a message. A job whose payout the tenant does not have ends at once the same way, with `payout_status=not_found`, and moves nothing.
 - **Stop.** On SIGTERM the queue takes no new jobs, lets running ones finish, and after 5 seconds aborts them; an aborted job is released to retry, and the next worker picks it up.
 
 ### The payout jobs
 
-With the queue on, the worker runs `payout.advance` and `payout.execute`. It needs `UJIRA_EXECUTOR_SECRET` or `UJIRA_EXECUTOR_KEY_FILE` and `UJIRA_KEY_ENCRYPTION_KEY`, or it refuses to start.
+With the queue on, the worker runs `payout.advance`, `payout.execute`, `payout.reconcile` and `payout.cancel`, and the reconcile sweep below. It needs `UJIRA_EXECUTOR_SECRET` or `UJIRA_EXECUTOR_KEY_FILE` and `UJIRA_KEY_ENCRYPTION_KEY`, or it refuses to start.
 
 - **Advance** reads the payout on chain first. Absent, it requests it with the project's own agent key, opened from its sealed row only for the signature; the chain refuses any other key. Pending, the payout waits in `pending_approval` and the job looks again later (15 seconds at first, a tenth of the wait after that, at most 5 minutes) without using a retry. Approved, it hands the payout to the executor. A request the contract refuses is `blocked` with the spec error name, such as `PAYMENT_CAP_EXCEEDED`; a rejected or cancelled payout moves there.
 - **Execute** moves the payout to `settling`, records the execute's hash on the legs before sending it, and moves to `paid` with the hash once it lands. A retry looks that hash up first: landed, it records it and sends nothing; failed, or past its time bounds, it sends again; otherwise it waits. The contract executes a payout once at most.
 - **Receipts.** Every move to a finished status queues `receipt.issue` in the same transaction.
 - **Needs attention.** A payout whose mandate names a key this server cannot open, that the chain paid without its record, or whose execute the contract refuses moves to `needs_attention` at once; queuing its job again resumes it from the chain.
+
+### The reconcile sweep
+
+`payouts.reconcile` runs every 2 minutes as a Graphile cron job in the worker role, on its own queue, one run at a time; a tick missed while no worker ran is skipped, not made up. It never reaches the chain itself.
+
+- **Finding.** It reads, across tenants, only the ids of payouts no job has moved for 10 minutes (`queued`, `submitting`, `pending_approval`, `approved`, `settling`, and `needs_attention` for 31 days), through `ujira.reconcile_targets`, a function only the worker may call. It queues a `payout.reconcile` job for each under that payout's own tenant, at most 500 a run, going on from where the last run stopped, and logs `event=reconcile_run queued=<n> complete=<bool> ms=<n>`.
+- **Comparing.** `payout.reconcile` reads the payout on chain and makes the record say the same: executed with a recorded hash that landed becomes `paid` with that hash; approved, rejected or cancelled on chain is followed; closed unpaid after approval ends `failed`. It never sends a request or an execute. What it cannot explain goes to `needs_attention` where the status machine allows it, and is logged as `event=payout_drift` where it does not; a payout no job has moved for 4 hours, longer than every retry of a job, is handed to a person.
+- **Lapsed payouts.** A payout past its expiry on chain can never execute and holds its funds until it is cancelled. Reconcile queues `payout.cancel`, which cancels it with the executor key, as the contract allows anyone once a payout lapsed, and finishes the record: `cancelled` before approval, `failed` after. The agent key never cancels. A refused cancel, such as on a revoked mandate, logs `event=payout_cancel_refused` and is asked again next sweep.
+- **Dead letters.** A payout waiting on its approvers has no way to `needs_attention`, so its dead letter hands it to reconcile instead, which follows it until it is approved, rejected or lapses. A reconcile or cancel job that fails for the last time leaves the payout as it is for the next sweep.
+- **Heartbeat.** Each finished run beats the `reconcile` heartbeat, which the worker registers when the queue is on. Six minutes without one reads `stale` in `/healthz/deep` and writes `reconcile_stale`.
 
 ### Deploy on Railway
 

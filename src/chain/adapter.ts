@@ -74,13 +74,29 @@ export interface PayoutIntent {
   readonly deadline: bigint; // unix seconds
 }
 
+/**
+ * `expiresAt` is when an open payout lapses, in unix seconds by the chain's
+ * clock, when the adapter can tell. From then on it can never execute, and the
+ * contract lets anyone cancel it, which releases what it holds.
+ */
 export type ChainPayoutState =
   | { kind: 'absent' }
-  | { kind: 'pending'; approvals: number }
-  | { kind: 'approved' }
+  | { kind: 'pending'; approvals: number; expiresAt?: bigint }
+  | { kind: 'approved'; expiresAt?: bigint }
   | { kind: 'executed' }
   | { kind: 'rejected' }
   | { kind: 'cancelled' };
+
+/** What cancelLapsedPayout found on chain, or did. */
+export type LapsedCancel =
+  /** Cancelled, by this call when `txHash` is set, or before it. */
+  | { readonly kind: 'cancelled'; readonly txHash?: string }
+  /** Open and inside its time to live, so nothing was sent. */
+  | { readonly kind: 'not_lapsed'; readonly expiresAt: bigint }
+  /** Finished some other way. */
+  | { readonly kind: 'closed'; readonly status: 'executed' | 'rejected' }
+  /** The mandate holds no payout under that id. */
+  | { readonly kind: 'absent' };
 
 export type CheckResult = { ok: true } | { ok: false; specError: string }; // e.g. DAILY_CAP_EXCEEDED
 
@@ -172,6 +188,19 @@ export interface ChainAdapter {
     hooks?: SendHooks,
   ): Promise<{ txHash: string }>;
   payoutState(contract: string, payoutId: Hex32, o: CallOptions): Promise<ChainPayoutState>;
+  /**
+   * Cancels a payout that has lapsed, signed by `caller`, which is the
+   * executor: the contract takes this cancel from anyone once a payout lapsed
+   * and refuses it before, so it gives the executor no power any address
+   * lacks. Sends nothing for a payout that is not open or not lapsed by the
+   * adapter's clock. A refusal is CONTRACT_REFUSED, as for any call.
+   */
+  cancelLapsedPayout(
+    contract: string,
+    payoutId: Hex32,
+    caller: TxSigner,
+    o: CallOptions,
+  ): Promise<LapsedCancel>;
   transaction(
     txHash: string,
     o: CallOptions,

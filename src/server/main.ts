@@ -17,10 +17,12 @@
 import { DatabaseConfigError, migrateBeforeStart, MigrationStartError } from '../db/index.js';
 import { EngineError } from '../errors.js';
 import { jsonLog } from '../log.js';
+import { Heartbeats } from '../worker/heartbeat.js';
 import { startWorker } from '../worker/index.js';
+import { reconcileSweepTask } from '../worker/reconcile-sweep.js';
 import { parseRoles } from './roles.js';
 import { runServer, type RoleHandle } from './run.js';
-import { ListenError, startWeb } from './web.js';
+import { ListenError, startWeb, WEB_GRACE_MS } from './web.js';
 import { payoutTasksFromEnv } from './worker-tasks.js';
 
 const prefixed = (service: string) =>
@@ -44,14 +46,19 @@ try {
   const roles = parseRoles(process.env['UJIRA_ROLES']);
   await migrateBeforeStart(process.env, { log });
   const workerLog = prefixed('ujira-worker');
+  // One record for both roles, so the web role's deep health check sees the
+  // sweep the worker role runs in this process.
+  const heartbeats = new Heartbeats();
   await runServer({
     roles,
     factories: {
-      web: () => startWeb(process.env, prefixed('ujira-mcp-http')),
+      web: () => startWeb(process.env, prefixed('ujira-mcp-http'), WEB_GRACE_MS, heartbeats),
       worker: async (): Promise<RoleHandle> => ({
         role: 'worker',
         ...(await startWorker(process.env, workerLog, {
           tasksFor: (db) => payoutTasksFromEnv(process.env, workerLog, db),
+          scheduledFor: (db) => [reconcileSweepTask(db, workerLog, heartbeats)],
+          heartbeats,
         })),
       }),
     },

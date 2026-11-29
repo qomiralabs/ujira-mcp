@@ -198,7 +198,10 @@ export function loadHttpSettings(env: Env = process.env): HttpSettings {
     }
     origins.add(parsed.data);
   }
-  const trust = value(env, 'UJIRA_TRUST_PROXY') ?? '1';
+  // Off unless set: a forwarded header is only as honest as whoever wrote it,
+  // and a server facing the internet directly would let callers pick their own
+  // address, and so their own rate limit bucket.
+  const trust = value(env, 'UJIRA_TRUST_PROXY') ?? '0';
   if (!['0', '1', 'true', 'false'].includes(trust)) {
     throw new EngineError('config_invalid', 'UJIRA_TRUST_PROXY must be 1 or 0');
   }

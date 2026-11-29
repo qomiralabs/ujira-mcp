@@ -22,6 +22,7 @@ import { REQUEST_ID_HEADER, type V1Context, type V1Env } from './context.js';
 import { ApiError, envelope, type ApiErrorCode, type ErrorDetail } from './errors.js';
 import { buildOpenApi, type OpenApiDocument, type OpenApiInfo } from './openapi.js';
 import { honoPath, type Route } from './route.js';
+import { rateLimitMiddleware, type V1RateLimit } from './rate-limit.js';
 import { openApiRoute, pingRoute } from './routes/meta.js';
 
 export interface V1AppOptions {
@@ -36,6 +37,11 @@ export interface V1AppOptions {
    * read the answer is each route's decision, through `corsOrigin`.
    */
   readonly crossOrigin?: readonly string[];
+  /**
+   * Limits every request, matched or not. Left out only where there is no
+   * database to keep buckets in, which also means no route that needs one.
+   */
+  readonly rateLimit?: V1RateLimit;
 }
 
 /** What the widget sends: its token, and JSON. No cookie ever goes with it. */
@@ -124,7 +130,9 @@ export function createV1App(options: V1AppOptions = {}): V1App {
   ];
   // Built once at start: a route that cannot be documented stops the server
   // from starting instead of failing the first time someone asks.
-  const document = buildOpenApi(routes, options.info ?? DEFAULT_INFO);
+  const document = buildOpenApi(routes, options.info ?? DEFAULT_INFO, {
+    everyRoute: options.rateLimit === undefined ? [] : ['RATE_LIMITED'],
+  });
 
   const app = new Hono<V1Env>();
 
@@ -144,6 +152,9 @@ export function createV1App(options: V1AppOptions = {}): V1App {
       c.header('vary', 'Origin');
     }
   });
+  // Before the preflights, which answer without going further, and before
+  // the body guard, so even a refused oversized body spends a token.
+  if (options.rateLimit !== undefined) app.use(rateLimitMiddleware(options.rateLimit, log));
   for (const path of options.crossOrigin ?? []) {
     app.options(path, (c) => c.body(null, 204, { ...PREFLIGHT_HEADERS }));
   }

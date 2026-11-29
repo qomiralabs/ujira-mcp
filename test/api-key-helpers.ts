@@ -7,7 +7,7 @@
 // projects a person was given, and two probe routes that stand for the tenant
 // routes still to come, one read and one idempotent write.
 
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 import { z } from 'zod';
 
@@ -24,6 +24,11 @@ import {
   type NewStoredKey,
   type StoredApiKey,
 } from '../src/auth/api-key-service.js';
+import {
+  createRateLimiter,
+  type BucketStore,
+  type RateLimitSettings,
+} from '../src/auth/rate-limit.js';
 import { SESSION_COOKIE } from '../src/auth/session-token.js';
 import { SignIn } from '../src/auth/sign-in.js';
 import type { Tenant } from '../src/auth/scopes.js';
@@ -207,6 +212,8 @@ export interface RequestOptions {
   readonly project?: string;
   readonly key?: string;
   readonly headers?: Readonly<Record<string, string>>;
+  /** The address the Node server would have keyed the caller by. */
+  readonly client?: string;
 }
 
 export type Request = (method: string, path: string, o?: RequestOptions) => Promise<Answer>;
@@ -227,7 +234,7 @@ export function requestFor(app: V1App['app']): Request {
         headers,
         ...(o.body === undefined ? {} : { body: JSON.stringify(o.body) }),
       }),
-      { requestId: randomUUID(), client: '203.0.113.9' },
+      { requestId: randomUUID(), client: o.client ?? '203.0.113.9' },
     );
     const text = await res.text();
     return {
@@ -314,7 +321,15 @@ export interface KeysHarness {
   ): Promise<string>;
 }
 
-export function keysHarness(o: { readonly environment?: 'test' | 'live' } = {}): KeysHarness {
+export interface KeysHarnessOptions {
+  readonly environment?: 'test' | 'live';
+  /** Puts the rate limit in front of the app, on these buckets. */
+  readonly rateLimit?: { readonly store: BucketStore; readonly settings: RateLimitSettings };
+  /** More routes, on the same authenticate. */
+  readonly routes?: (authenticate: Authenticate) => Route[];
+}
+
+export function keysHarness(o: KeysHarnessOptions = {}): KeysHarness {
   const clock: Clock = { now: START };
   const now = () => new Date(clock.now);
   const sessions = new ProjectSignInStore(clock);
@@ -340,8 +355,17 @@ export function keysHarness(o: { readonly environment?: 'test' | 'live' } = {}):
       ...authRoutes({ signIn, origin: ORIGIN, now }),
       ...apiKeyRoutes({ keys: service, authenticate }),
       ...probeRoutes(authenticate),
+      ...(o.routes?.(authenticate) ?? []),
     ],
     log,
+    ...(o.rateLimit === undefined
+      ? {}
+      : {
+          rateLimit: {
+            limiter: createRateLimiter(o.rateLimit.store, randomBytes(32), o.rateLimit.settings),
+            tokens,
+          },
+        }),
   });
   const request = requestFor(v1.app);
   const call = clientFor(v1.app);

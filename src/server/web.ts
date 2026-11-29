@@ -17,7 +17,9 @@ import { dirname } from 'node:path';
 
 import { createV1App } from '../api/app.js';
 import { nodeHandler } from '../api/node.js';
+import type { V1RateLimit } from '../api/rate-limit.js';
 import type { Route } from '../api/route.js';
+import { loadRateLimitSettings } from '../auth/rate-limit.js';
 import { loadSignInSettings, type SignInSettings } from '../auth/settings.js';
 import type { WalletProofVerifier } from '../auth/wallet-message.js';
 import type { ChainAdapter } from '../chain/adapter.js';
@@ -28,7 +30,7 @@ import { createDatabase, DatabaseConfigError, loadDatabaseConfig } from '../db/i
 import { createDemo } from '../demo/index.js';
 import { EngineError } from '../errors.js';
 import type { AgentKeyService } from '../keys/agent-keys.js';
-import { requireSealer, sealerFromEnv } from '../keys/settings.js';
+import { requireSealer, requireSubkey, sealerFromEnv } from '../keys/settings.js';
 import { createHttpServer } from '../mcp/http.js';
 import { loadHttpSettings } from '../mcp/public.js';
 import { loadFeeSponsorSettings } from '../payouts/fee-sponsorship.js';
@@ -40,6 +42,7 @@ interface SignInWiring {
   readonly routes: Route[];
   readonly crossOrigin: readonly string[];
   readonly agentKeys: AgentKeyService;
+  readonly rateLimit: V1RateLimit;
   readonly close: () => Promise<void>;
 }
 
@@ -72,6 +75,8 @@ function signInWiring(
   }
   // Before the database, so a missing key stops the server with nothing open.
   const sealer = requireSealer(env, 'UJIRA_SIGN_IN=on');
+  const addressKey = requireSubkey(env, 'rate_limit_address', 'UJIRA_SIGN_IN=on');
+  const rateLimits = loadRateLimitSettings(env);
   const db = createDatabase(config);
   const v1 = v1Routes({
     db,
@@ -83,6 +88,8 @@ function signInWiring(
     log,
     sealer,
     agentAccounts,
+    addressKey,
+    rateLimits,
   });
   return { ...v1, close: () => db.close() };
 }
@@ -179,6 +186,8 @@ export async function startWeb(
   const settings = loadSettings(env);
   const http = loadHttpSettings(env);
   const signInSettings = loadSignInSettings(env);
+  // Read even while sign in is off, so a bad limit is found when it is set.
+  loadRateLimitSettings(env);
   checkReceiptsWritable(settings.receiptsPath);
   const demo = withDemo ? createDemo({ base: settings, env, log }) : undefined;
   const wiring = createEngine(settings, {
@@ -207,11 +216,14 @@ export async function startWeb(
     settings: http,
     log,
     extra: routes,
+    // With sign in off, /v1 serves only the ping and the OpenAPI document,
+    // which need no database, and there is none to keep buckets in.
     v1: nodeHandler(
       createV1App({
         log,
         routes: signIn?.routes ?? [],
         crossOrigin: signIn?.crossOrigin ?? [],
+        ...(signIn === undefined ? {} : { rateLimit: signIn.rateLimit }),
       }).app,
     ),
     deepHealth: observe.deepHealth,

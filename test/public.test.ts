@@ -79,9 +79,24 @@ describe('loadHttpSettings', () => {
       maxBodyBytes: 65_536,
       requestTimeoutMs: 120_000,
       allowedOrigins: ['https://claude.ai', 'https://claude.com'],
-      clientIp: { trustProxy: true },
+      clientIp: { trustProxy: false },
       limits: { maxAmount: 100_000_000n, payoutsPerHour: 5, toolCallsPerMinute: 120 },
     });
+  });
+
+  it('trusts X-Forwarded-For only when UJIRA_TRUST_PROXY is set', () => {
+    const headers = { 'x-forwarded-for': '192.0.2.1, 203.0.113.6' };
+    const unset = loadHttpSettings({});
+    expect(clientAddress(headers, '10.0.0.1', unset.clientIp)).toBe('10.0.0.1');
+    for (const off of ['0', 'false', ' ']) {
+      const s = loadHttpSettings({ UJIRA_TRUST_PROXY: off });
+      expect(clientAddress(headers, '10.0.0.1', s.clientIp)).toBe('10.0.0.1');
+    }
+    for (const on of ['1', 'true']) {
+      const s = loadHttpSettings({ UJIRA_TRUST_PROXY: on });
+      // The last entry is the one the proxy wrote; the first is the caller's claim.
+      expect(clientAddress(headers, '10.0.0.1', s.clientIp)).toBe('203.0.113.6');
+    }
   });
 
   it('reads every setting', () => {

@@ -2,10 +2,9 @@
 // Copyright 2026 Qomira Labs
 
 // Embed sessions and settings against a real database, as the app and the
-// worker reach them: what is stored, what the lookup finds, what the prune
-// removes, and that no method reaches another tenant's rows. Two principals
-// with two projects each; the matrix fails when a method is added without a
-// case.
+// worker reach them: what is stored, what the lookup finds and what the prune
+// removes. That no method reaches another tenant's rows is the embed matrix
+// in src/db/tenancy.
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
@@ -17,16 +16,9 @@ import type { Database, ProjectContext } from '../database.js';
 import type { Schema } from '../schema.js';
 import { testAccount, testAccounts, testContract, testHex32 } from '../testing/accounts.js';
 import { insertProject, insertTenant } from '../testing/admin-tenants.js';
-import { caseProblems } from '../testing/cross-tenant.js';
 import { databaseAsServiceRoles } from '../testing/databases.js';
 import { createTestDatabase, type TestDatabase } from '../testing/harness.js';
-import {
-  embedRepositories,
-  embedRetention,
-  embedSessions,
-  embedSettings,
-  embedTokens,
-} from './embed-sessions.js';
+import { embedRetention, embedSessions, embedSettings, embedTokens } from './embed-sessions.js';
 import { mandates } from './mandates.js';
 import { recipients } from './recipients.js';
 import { RepositoryInputError } from './values.js';
@@ -104,7 +96,6 @@ async function world(name: string) {
 
 const asA = async <T>(work: (tx: Kysely<Schema>) => Promise<T>): Promise<T> =>
   db.tenant(a.first.context).transaction(work);
-const foreign = (): readonly Rows[] => [b.first, b.second, a.second];
 
 async function revokedAt(id: string): Promise<Date | null | undefined> {
   const result = await admin.query<{ revoked_at: Date | null }>(
@@ -327,76 +318,5 @@ describe('the embed session prune', () => {
     expect(await codeOf(db.unscoped(async (tx) => embedRetention.deleteExpired(tx, 1)))).toBe(
       '42501',
     );
-  });
-});
-
-const cases: Record<string, () => Promise<void>> = {
-  'embedSessions.create': async () => {
-    for (const other of foreign()) {
-      const planted = asA(async (tx) =>
-        embedSessions.create(tx, {
-          recipientId: other.recipientId,
-          tokenSha256: hash(),
-          lifetimeSeconds: 600,
-        }),
-      );
-      expect(await codeOf(planted)).toBe('23503');
-    }
-  },
-  'embedSessions.get': async () => {
-    for (const other of foreign()) {
-      expect(await asA(async (tx) => embedSessions.get(tx, other.sessionId))).toBeUndefined();
-    }
-    expect(await asA(async (tx) => embedSessions.get(tx, a.first.sessionId))).toBeDefined();
-  },
-  'embedSessions.list': async () => {
-    const own = await asA(async (tx) => embedSessions.list(tx, { limit: 100 }));
-    const ids = new Set(own.items.map((s) => s.id));
-    for (const other of foreign()) expect(ids.has(other.sessionId)).toBe(false);
-    for (const other of foreign()) {
-      const theirs = await asA(async (tx) =>
-        embedSessions.list(tx, { recipientId: other.recipientId, limit: 100 }),
-      );
-      expect(theirs.items).toEqual([]);
-    }
-  },
-  'embedSessions.revoke': async () => {
-    for (const other of foreign()) {
-      expect(await asA(async (tx) => embedSessions.revoke(tx, other.sessionId))).toBeUndefined();
-      expect(await revokedAt(other.sessionId)).toBeNull();
-    }
-  },
-  'embedSettings.allowedOrigins': async () => {
-    await db
-      .tenant(b.first.context)
-      .transaction(async (tx) =>
-        embedSettings.setAllowedOrigins(tx, ['https://bravo.example.com']),
-      );
-    expect(await asA(async (tx) => embedSettings.allowedOrigins(tx))).not.toContain(
-      'https://bravo.example.com',
-    );
-  },
-  'embedSettings.setAllowedOrigins': async () => {
-    await asA(async (tx) => embedSettings.setAllowedOrigins(tx, ['https://alpha.example.com']));
-    const theirs = await db
-      .tenant(b.second.context)
-      .transaction(async (tx) => embedSettings.allowedOrigins(tx));
-    expect(theirs).not.toContain('https://alpha.example.com');
-    const second = await db
-      .tenant(a.second.context)
-      .transaction(async (tx) => embedSettings.allowedOrigins(tx));
-    expect(second).not.toContain('https://alpha.example.com');
-  },
-};
-
-describe('across tenants', () => {
-  it('has a case for every repository method, and no case without one', () => {
-    expect(caseProblems(embedRepositories, Object.keys(cases))).toEqual([]);
-  });
-
-  it.each(Object.keys(cases))('%s cannot reach another tenant', async (name) => {
-    const run = cases[name];
-    if (run === undefined) throw new Error(`no case named ${name}`);
-    await run();
   });
 });

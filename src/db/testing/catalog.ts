@@ -18,7 +18,18 @@
 //   can never silently match no rows or every row;
 // - point at another tenant table only through a foreign key that carries
 //   every tenant column of the target, so a row can never reference another
-//   tenant's row.
+//   tenant's row;
+// - have a read policy for the service roles, and bind every permissive
+//   policy a service role is under to the transaction's tenant: each USING
+//   and WITH CHECK holds `principal = current_principal_id()` as a top level
+//   conjunct, a project table's reads hold its project unless the scope is
+//   all, its writes hold its project outright, and a principal wide table's
+//   writes refuse scope all. A policy that ORs a tenant test with anything
+//   else is no tenant test at all, so it is reported too;
+// - reach a tenant root through composite foreign keys: a chain of keys that
+//   carry its tenant columns, ending at ujira.projects for a project table
+//   and at ujira.principals for a principal wide one, so a row can never
+//   name a project of another principal.
 //
 // Every new tenant table is held to this the moment it is migrated, by the
 // catalog test, without anyone remembering to add a test for it.
@@ -117,14 +128,95 @@ interface ForeignKeyRow {
   readonly target_columns: number[];
 }
 
-export function tenantColumnsOf(table: string): TenantColumns {
-  return TENANT_COLUMNS[table] ?? DEFAULT_COLUMNS;
+interface PolicyRow {
+  readonly table_oid: number;
+  readonly name: string;
+  readonly command: string;
+  readonly using_expr: string | null;
+  readonly check_expr: string | null;
 }
+
+interface PrimaryKeyRow {
+  readonly table_oid: number;
+  readonly columns: number[];
+}
+
+export function tenantColumnsOf(
+  table: string,
+  roots: Readonly<Record<string, TenantColumns>> = TENANT_COLUMNS,
+): TenantColumns {
+  return roots[table] ?? DEFAULT_COLUMNS;
+}
+
+// Strips one pair of parentheses when it encloses the whole expression.
+function unwrap(expression: string): string {
+  let text = expression.trim();
+  for (;;) {
+    if (!text.startsWith('(') || !text.endsWith(')')) return text;
+    let depth = 0;
+    let quoted = false;
+    let enclosesAll = true;
+    for (let at = 0; at < text.length; at += 1) {
+      const char = text.charAt(at);
+      if (char === "'") quoted = !quoted;
+      if (quoted) continue;
+      if (char === '(') depth += 1;
+      if (char === ')') depth -= 1;
+      if (depth === 0 && at < text.length - 1) {
+        enclosesAll = false;
+        break;
+      }
+    }
+    if (!enclosesAll) return text;
+    text = text.slice(1, -1).trim();
+  }
+}
+
+// The top level conjuncts of a deparsed policy expression, each without its
+// outer parentheses and with the schema dropped from function names, so the
+// result does not depend on the reader's search_path. Postgres parenthesises
+// every boolean operand when it deparses, so a top level holds ANDs or ORs,
+// never both. A top level OR is returned whole: none of its parts holds on
+// its own, so none of them can count as a tenant test.
+export function conjunctsOf(expression: string): string[] {
+  const text = unwrap(expression.replace(/\bujira\./g, ''));
+  const parts: string[] = [];
+  let depth = 0;
+  let quoted = false;
+  let start = 0;
+  let disjunction = false;
+  for (let at = 0; at < text.length; at += 1) {
+    const char = text.charAt(at);
+    if (char === "'") quoted = !quoted;
+    if (quoted) continue;
+    if (char === '(') depth += 1;
+    if (char === ')') depth -= 1;
+    if (depth !== 0) continue;
+    if (text.startsWith(' AND ', at)) {
+      parts.push(text.slice(start, at));
+      start = at + ' AND '.length;
+    } else if (text.startsWith(' OR ', at)) {
+      disjunction = true;
+    }
+  }
+  if (disjunction) return [text];
+  parts.push(text.slice(start));
+  return parts.map(unwrap);
+}
+
+const POLICY_COMMANDS: Readonly<Record<string, string>> = {
+  r: 'SELECT',
+  a: 'INSERT',
+  w: 'UPDATE',
+  d: 'DELETE',
+  '*': 'ALL',
+};
 
 export async function catalogProblems(
   client: pg.ClientBase,
   exceptions: readonly string[] = CATALOG_EXCEPTIONS,
   sealed: readonly string[] = Object.keys(SEALED_TABLES),
+  roots: Readonly<Record<string, TenantColumns>> = TENANT_COLUMNS,
 ): Promise<string[]> {
   const tables = (
     await client.query<TableRow>(
@@ -146,11 +238,12 @@ export async function catalogProblems(
   const sealedTables = tables.filter((table) => sealed.includes(table.name));
   const tenantOids = new Set(tenant.map((table) => table.oid));
   const nameOf = new Map(tables.map((table) => [table.oid, table.name]));
-  const columnsOf = (oid: number): TenantColumns => tenantColumnsOf(nameOf.get(oid) ?? '');
+  const labelOf = (oid: number): string => nameOf.get(oid) ?? String(oid);
+  const columnsOf = (oid: number): TenantColumns => tenantColumnsOf(nameOf.get(oid) ?? '', roots);
   const problems: string[] = [];
 
   const names = new Set<string>([DEFAULT_COLUMNS.principal, 'project_id']);
-  for (const columns of Object.values(TENANT_COLUMNS)) {
+  for (const columns of Object.values(roots)) {
     names.add(columns.principal);
     if (columns.project !== null) names.add(columns.project);
   }
@@ -177,7 +270,7 @@ export async function catalogProblems(
     }
     if (!table.rls) problems.push(`${table.name}: row level security is not enabled`);
     if (!table.forced) problems.push(`${table.name}: row level security is not forced`);
-    const expected = tenantColumnsOf(table.name);
+    const expected = tenantColumnsOf(table.name, roots);
     for (const name of [expected.principal, expected.project]) {
       if (name === null) continue;
       const found = column(table.oid, name);
@@ -217,8 +310,98 @@ export async function catalogProblems(
   for (const grant of grants) {
     if (!grant.covered) {
       problems.push(
-        `${nameOf.get(grant.table_oid) ?? String(grant.table_oid)}: ${grant.role} is granted ${grant.command} with no policy for it`,
+        `${labelOf(grant.table_oid)}: ${grant.role} is granted ${grant.command} with no policy for it`,
       );
+    }
+  }
+
+  const primaryKeys = (
+    await client.query<PrimaryKeyRow>(
+      `select conrelid::int as table_oid, conkey::int[] as columns
+         from pg_constraint
+        where contype = 'p' and conrelid = any($1::oid[])`,
+      [[...tenantOids]],
+    )
+  ).rows;
+  // A table whose own key is its tenant column is that tenant: a principal,
+  // or a project, which a new row creates rather than names.
+  const isOwnKey = (oid: number, name: string | null): boolean => {
+    if (name === null) return false;
+    const at = column(oid, name)?.attnum;
+    const key = primaryKeys.find((row) => row.table_oid === oid)?.columns;
+    return at !== undefined && key?.length === 1 && key[0] === at;
+  };
+
+  // Only the policies a service role is under: a permissive policy for one
+  // of them or for PUBLIC. A restrictive policy can only narrow what the
+  // permissive ones allow, and the definer function roles are reached only
+  // through functions that name what they read.
+  const policies = (
+    await client.query<PolicyRow>(
+      `select p.polrelid::int as table_oid,
+              p.polname as name,
+              p.polcmd::text as command,
+              pg_get_expr(p.polqual, p.polrelid) as using_expr,
+              pg_get_expr(p.polwithcheck, p.polrelid) as check_expr
+         from pg_policy p
+        where p.polrelid = any($1::oid[])
+          and p.polpermissive
+          and (
+            0::oid = any(p.polroles)
+            or exists (
+              select 1 from pg_roles r
+               where r.rolname = any($2::text[]) and r.oid = any(p.polroles)
+            )
+          )
+        order by p.polrelid, p.polname`,
+      [[...tenantOids], [...SERVICE_ROLES]],
+    )
+  ).rows;
+  for (const table of tenant) {
+    const own = policies.filter((policy) => policy.table_oid === table.oid);
+    if (!own.some((policy) => policy.command === 'r' || policy.command === '*')) {
+      problems.push(`${table.name}: has no tenant read policy for the service roles`);
+    }
+    const tenantColumns = tenantColumnsOf(table.name, roots);
+    const principalBound = `${tenantColumns.principal} = current_principal_id()`;
+    const project = tenantColumns.project;
+    const projectBound = project === null ? null : `${project} = current_project_id()`;
+    const projectRead =
+      project === null ? null : `project_scope_all() OR (${project} = current_project_id())`;
+    const notAll = 'NOT project_scope_all()';
+    const writeGuards = [notAll, 'current_project_id() IS NOT NULL'];
+    for (const policy of own) {
+      const command = POLICY_COMMANDS[policy.command] ?? policy.command;
+      const clauses: [string, string, boolean][] = [];
+      // UPDATE and ALL check new rows with USING when they name no WITH CHECK.
+      const writes = policy.command === 'a' || policy.command === 'w' || policy.command === '*';
+      if (policy.using_expr !== null) {
+        clauses.push(['USING', policy.using_expr, writes && policy.check_expr === null]);
+      }
+      if (policy.check_expr !== null) clauses.push(['WITH CHECK', policy.check_expr, true]);
+      for (const [clause, expression, checksNewRows] of clauses) {
+        const where = `${table.name}: policy ${policy.name} (${command}) ${clause}`;
+        const parts = conjunctsOf(expression);
+        if (!parts.includes(principalBound)) {
+          problems.push(`${where} does not bind ${tenantColumns.principal} to the principal`);
+        }
+        if (projectBound !== null && projectRead !== null) {
+          // Reads may span the principal's projects under scope all; nothing
+          // else may, and a write must land in the transaction's project. A
+          // new project names no project yet, so it need only refuse scope all.
+          const allowed =
+            clause === 'USING' && policy.command === 'r'
+              ? [projectBound, projectRead]
+              : policy.command === 'a' && isOwnKey(table.oid, project)
+                ? [projectBound, notAll]
+                : [projectBound];
+          if (!parts.some((part) => allowed.includes(part))) {
+            problems.push(`${where} does not bind ${project ?? ''} to the project`);
+          }
+        } else if (checksNewRows && !parts.some((part) => writeGuards.includes(part))) {
+          problems.push(`${where} does not refuse a write under scope all`);
+        }
+      }
     }
   }
 
@@ -230,21 +413,21 @@ export async function catalogProblems(
               conkey::int[] as source_columns,
               confkey::int[] as target_columns
          from pg_constraint
-        where contype = 'f' and conrelid = any($1::oid[])`,
+        where contype = 'f' and conrelid = any($1::oid[])
+        order by conrelid, conname`,
       [[...tenantOids]],
     )
   ).rows;
-  for (const key of foreignKeys) {
-    if (!tenantOids.has(key.target_oid)) continue;
+  // Each tenant column of the target must be filled from the source's column
+  // of the same kind, in the same position of the key.
+  const carriesTenant = (key: ForeignKeyRow): boolean => {
     const source = columnsOf(key.source_oid);
     const target = columnsOf(key.target_oid);
-    // Each tenant column of the target must be filled from the source's
-    // column of the same kind, in the same position of the key.
     const pairs: [string | null, string | null][] = [
       [source.principal, target.principal],
       [source.project, target.project],
     ];
-    const composite = pairs.every(([from, to]) => {
+    return pairs.every(([from, to]) => {
       if (to === null) return true;
       if (from === null) return false;
       const sourceAt = column(key.source_oid, from)?.attnum;
@@ -253,9 +436,51 @@ export async function catalogProblems(
       const position = key.source_columns.indexOf(sourceAt);
       return position !== -1 && key.target_columns[position] === targetAt;
     });
-    if (!composite) {
+  };
+  for (const key of foreignKeys) {
+    if (!tenantOids.has(key.target_oid)) continue;
+    if (!carriesTenant(key)) {
       problems.push(
-        `${nameOf.get(key.source_oid) ?? String(key.source_oid)}: foreign key ${key.name} to ${nameOf.get(key.target_oid) ?? String(key.target_oid)} does not carry its tenant columns`,
+        `${labelOf(key.source_oid)}: foreign key ${key.name} to ${labelOf(key.target_oid)} does not carry its tenant columns`,
+      );
+    }
+  }
+
+  // The composite tenant key. A principal is its own root. Any other tenant
+  // table must hang off a rooted tenant table through a key that carries its
+  // tenant columns, and a project table off one that carries a project too,
+  // or nothing ties its project to its principal. A project is rooted by its
+  // principal alone, since it is the project.
+  const rooted = new Set(
+    tenant
+      .filter((table) => isOwnKey(table.oid, columnsOf(table.oid).principal))
+      .map((table) => table.oid),
+  );
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const table of tenant) {
+      if (rooted.has(table.oid)) continue;
+      const own = columnsOf(table.oid);
+      const needsProject = own.project !== null && !isOwnKey(table.oid, own.project);
+      const anchor = foreignKeys.find(
+        (key) =>
+          key.source_oid === table.oid &&
+          key.target_oid !== table.oid &&
+          rooted.has(key.target_oid) &&
+          carriesTenant(key) &&
+          (!needsProject || columnsOf(key.target_oid).project !== null),
+      );
+      if (anchor !== undefined) {
+        rooted.add(table.oid);
+        grew = true;
+      }
+    }
+  }
+  for (const table of tenant) {
+    if (!rooted.has(table.oid)) {
+      const root = columnsOf(table.oid).project === null ? 'ujira.principals' : 'ujira.projects';
+      problems.push(
+        `${table.name}: no chain of composite foreign keys ties its tenant columns to ${root}`,
       );
     }
   }
@@ -282,9 +507,7 @@ export async function catalogProblems(
     )
   ).rows;
   for (const row of reachable) {
-    problems.push(
-      `${nameOf.get(row.table_oid) ?? String(row.table_oid)}: is sealed, and ${row.role} holds a right on it`,
-    );
+    problems.push(`${labelOf(row.table_oid)}: is sealed, and ${row.role} holds a right on it`);
   }
 
   return problems;

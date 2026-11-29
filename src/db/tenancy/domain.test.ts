@@ -25,14 +25,11 @@ import { insertProject, insertTenant } from '../testing/admin-tenants.js';
 import { caseProblems } from '../testing/cross-tenant.js';
 import { databaseAsServiceRoles } from '../testing/databases.js';
 import { createTestDatabase, type TestDatabase } from '../testing/harness.js';
-import { agentKeyRepositories, agentKeys } from './agent-keys.js';
-import { mandateRepositories, mandates } from './mandates.js';
-import { payoutMethods, recipientPii, recipientRepositories, recipients } from './recipients.js';
-import {
-  signingRequestRepositories,
-  signingRequests,
-  type NewSigningRequest,
-} from './signing-requests.js';
+import { agentKeys } from '../repositories/agent-keys.js';
+import { mandates } from '../repositories/mandates.js';
+import { payoutMethods, recipientPii, recipients } from '../repositories/recipients.js';
+import { signingRequests, type NewSigningRequest } from '../repositories/signing-requests.js';
+import { CROSS_TENANT_SUITES } from './registry.js';
 
 const adminUrl = inject('dbAdminUrl');
 const roleUrls = inject('dbRoleUrls');
@@ -55,12 +52,7 @@ interface World {
   readonly second: Rows;
 }
 
-const REPOSITORIES = {
-  ...agentKeyRepositories,
-  ...mandateRepositories,
-  ...recipientRepositories,
-  ...signingRequestRepositories,
-};
+const REPOSITORIES = CROSS_TENANT_SUITES.domain;
 
 let database: TestDatabase;
 let admin: pg.Client;

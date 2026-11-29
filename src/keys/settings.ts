@@ -10,7 +10,13 @@
 // wrong variable, or cut short, is still most of a key.
 
 import { EngineError } from '../errors.js';
-import { createSealer, SealError, type Sealer } from './sealer.js';
+import {
+  createSealer,
+  deriveSubkey,
+  SealError,
+  type Sealer,
+  type SubkeyPurpose,
+} from './sealer.js';
 
 export const KEY_ENCRYPTION_KEY_VARIABLE = 'UJIRA_KEY_ENCRYPTION_KEY';
 
@@ -47,4 +53,12 @@ export function requireSealer(env: Env, why: string): Sealer {
     );
   }
   return sealer;
+}
+
+// A key derived from the configured key encryption key, for a role that
+// already requires one. `why` is as for requireSealer.
+export function requireSubkey(env: Env, purpose: SubkeyPurpose, why: string): Buffer {
+  requireSealer(env, why);
+  // requireSealer has just proven the value is there and well formed.
+  return deriveSubkey(env[KEY_ENCRYPTION_KEY_VARIABLE]?.trim() ?? '', purpose);
 }

@@ -39,10 +39,14 @@ FROM node:22-slim
 # This image is the testnet server behind ujira.co, which runs the demo (the
 # faucet, the public /mcp and the SDP rail). A host that wants the product
 # alone sets UJIRA_DEMO_FEATURES=off; a mainnet image must not set it at all.
+# Railway terminates TLS at its proxy, which writes the caller's address into
+# X-Real-IP and X-Forwarded-For, so the image trusts those headers. Run it facing
+# the internet directly only with UJIRA_TRUST_PROXY=0.
 ENV NODE_ENV=production \
     PORT=8080 \
     UJIRA_NETWORK=testnet \
     UJIRA_DEMO_FEATURES=on \
+    UJIRA_TRUST_PROXY=1 \
     UJIRA_RECEIPTS_FILE=/data/receipts.json \
     UJIRA_CONSOLE_DIR=/app/console/dist \
     UJIRA_EMBED_DIR=/app/embed/dist

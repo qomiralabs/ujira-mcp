@@ -3,6 +3,8 @@
 
 import type { Context } from 'hono';
 
+import type { TokenAuthenticator, TokenAuthResult } from '../auth/token-auth.js';
+
 export const REQUEST_ID_HEADER = 'Ujira-Request-Id';
 
 /**
@@ -16,6 +18,19 @@ export interface V1Bindings {
   readonly client?: string;
 }
 
+/**
+ * The API key check the rate limit already made for this request, so the
+ * route's own authenticate does not look the key up a second time, or record
+ * a refused key twice. It names the authenticator that made it, and only that
+ * same one reuses it.
+ */
+export interface KeyCheck {
+  readonly tokens: TokenAuthenticator;
+  readonly authorization: string;
+  readonly origin: string | null;
+  readonly result: TokenAuthResult;
+}
+
 export interface V1Variables {
   requestId: string;
   /**
@@ -23,6 +38,7 @@ export interface V1Variables {
    * by the widget's routes, once its token allows that page.
    */
   corsOrigin?: string;
+  keyCheck: KeyCheck | undefined;
 }
 
 export interface V1Env {

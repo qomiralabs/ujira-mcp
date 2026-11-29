@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Qomira Labs
 
-// The fee sponsor's daily cap per principal. Each method runs inside a
-// transaction that db.tenant() opened and takes no tenant id: the principal and
-// the project come from the context, so a project can only ever charge its own
-// principal's cap and move its own reservations.
+// The fee sponsor's daily caps: per principal, per member and for the whole
+// service. Each method runs inside a transaction that db.tenant() opened and
+// takes no tenant id: the principal and the project come from the context, so
+// a project can only ever charge its own principal's cap, a member of its own
+// principal, and move its own reservations.
 //
 // Every method locks the principal's day row before it touches a sponsorship,
 // in that order, so two requests of one principal queue rather than deadlock,
 // and no two of them can both pass the cap on totals read before the other
-// wrote.
+// wrote. A reservation then locks the member's and the service's day through
+// ujira.fee_sponsor_shared_lock, and the trigger on the sponsorships moves
+// those two totals in the same order, so the caps past one principal hold
+// under races the same way.
 
 import { sql, type Kysely } from 'kysely';
 
@@ -23,6 +27,8 @@ const CURRENT_PRINCIPAL = sql<string>`ujira.current_principal_id()`;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 // The network keeps fees as a signed 64 bit integer, and so do the columns.
 const INT64_MAX = (1n << 63n) - 1n;
+// The members table's own check on an address.
+const WALLET = /^[A-Za-z0-9]{1,128}$/;
 
 export interface NewSponsoredFee {
   // The principal signed transaction inside the fee bump, as 64 hex digits.
@@ -33,16 +39,29 @@ export interface NewSponsoredFee {
   readonly maxFee: bigint;
   // What the principal may use in one day, in stroops.
   readonly dailyCap: bigint;
+  // The signed in wallet sending it, as the chain adapter writes it. It must
+  // be an active member of the context's principal, and is who the member cap
+  // charges.
+  readonly memberWallet: string;
+  // What one member may use in one day across every principal, in stroops.
+  readonly memberDailyCap: bigint;
+  // What the sponsor pays for everyone together in one day, in stroops.
+  readonly globalDailyCap: bigint;
 }
 
+// Which cap refused: the principal's, the member's or the whole service's.
+export type FeeCap = 'principal' | 'member' | 'global';
+
 export type SponsoredFeeReservation =
-  // Counted against the day: the transaction may be sent.
+  // Counted against the day: the transaction may be sent. `used` is the
+  // principal's total.
   | { readonly kind: 'reserved'; readonly used: bigint }
   // Already counted by an earlier attempt with the same envelope, which may be
   // sent again at no extra cost to the cap.
   | { readonly kind: 'replay'; readonly used: bigint }
-  // It would take the day past the cap. Nothing was written.
-  | { readonly kind: 'capped'; readonly used: bigint };
+  // It would take the day past a cap. Nothing was written. `used` is the
+  // total of the cap that refused.
+  | { readonly kind: 'capped'; readonly cap: FeeCap; readonly used: bigint };
 
 export interface SettledFee {
   readonly innerTxHash: string;
@@ -80,6 +99,31 @@ async function lockDay(db: Tx, on: string): Promise<bigint> {
   // could hide it.
   if (used === undefined) throw new Error('the fee sponsor day row is out of reach');
   return BigInt(used);
+}
+
+interface SharedDay {
+  readonly memberId: string;
+  readonly memberUsed: bigint;
+  readonly globalUsed: bigint;
+}
+
+// Locks the member's and the service's day, after the principal's, and
+// returns both totals. Undefined when the wallet is not an active member of
+// the context's principal.
+async function lockShared(db: Tx, wallet: string, on: string): Promise<SharedDay | undefined> {
+  const found = await sql<{ member: string; member_used: string; global_used: string }>`
+    select member, member_used_stroops::text as member_used,
+           global_used_stroops::text as global_used
+      from ujira.fee_sponsor_shared_lock(${wallet}, ${on}::date)
+  `.execute(db);
+  const row = found.rows[0];
+  return row === undefined
+    ? undefined
+    : {
+        memberId: row.member,
+        memberUsed: BigInt(row.member_used),
+        globalUsed: BigInt(row.global_used),
+      };
 }
 
 async function addToDay(db: Tx, on: string, delta: bigint): Promise<void> {
@@ -134,33 +178,49 @@ async function close(
 }
 
 export const feeSponsorships = {
-  // Counts a sponsored transaction against its principal's day, or says why
-  // not. The same envelope twice counts once.
+  // Counts a sponsored transaction against its principal's day, its member's
+  // day and the service's day, or says which cap refused. The same envelope
+  // twice counts once. Throws RepositoryInputError for memberWallet when that
+  // wallet is not an active member of the context's principal.
   reserve: async (db: Tx, input: NewSponsoredFee): Promise<SponsoredFeeReservation> => {
     const hash = hex32Bytes(input.innerTxHash, 'innerTxHash');
     const on = day(input.day);
     const maxFee = stroops(input.maxFee, 'maxFee', 1n);
     const cap = stroops(input.dailyCap, 'dailyCap', 0n);
+    if (!WALLET.test(input.memberWallet)) throw new RepositoryInputError('memberWallet');
+    const memberCap = stroops(input.memberDailyCap, 'memberDailyCap', 0n);
+    const globalCap = stroops(input.globalDailyCap, 'globalDailyCap', 0n);
     const used = await lockDay(db, on);
     const existing = await held(db, hash);
     if (existing !== undefined && existing.status !== 'released') {
       return { kind: 'replay', used };
     }
-    if (used + maxFee > cap) return { kind: 'capped', used };
+    if (used + maxFee > cap) return { kind: 'capped', cap: 'principal', used };
+    const shared = await lockShared(db, input.memberWallet, on);
+    if (shared === undefined) throw new RepositoryInputError('memberWallet');
+    if (shared.memberUsed + maxFee > memberCap) {
+      return { kind: 'capped', cap: 'member', used: shared.memberUsed };
+    }
+    if (shared.globalUsed + maxFee > globalCap) {
+      return { kind: 'capped', cap: 'global', used: shared.globalUsed };
+    }
+    // The trigger on the table adds the reservation to the member's and the
+    // service's day, on the rows locked above.
     if (existing === undefined) {
       await sql`
         insert into ujira.fee_sponsorships (
-          principal_id, project_id, inner_tx_hash, day, max_fee_stroops
+          principal_id, project_id, inner_tx_hash, day, max_fee_stroops, member_id
         ) values (
           ${CURRENT_PRINCIPAL}, ujira.current_project_id(), ${hash}, ${on}::date,
-          ${maxFee.toString()}::bigint
+          ${maxFee.toString()}::bigint, ${shared.memberId}::uuid
         )
       `.execute(db);
     } else {
       await sql`
         update ujira.fee_sponsorships
            set status = 'reserved', day = ${on}::date,
-               max_fee_stroops = ${maxFee.toString()}::bigint, charged_stroops = null
+               max_fee_stroops = ${maxFee.toString()}::bigint, charged_stroops = null,
+               member_id = ${shared.memberId}::uuid
          where inner_tx_hash = ${hash} and status = 'released'
       `.execute(db);
     }

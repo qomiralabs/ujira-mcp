@@ -547,6 +547,8 @@ describe('the /v1 error envelope', () => {
       CHAIN_UNAVAILABLE: 'Stellar is not answering right now. Try again in a moment.',
       RATE_LIMITED: 'Too many tries. Wait a minute and try again.',
       ORIGIN_NOT_ALLOWED: 'Open UJIRA from ujira.co to do this.',
+      PRINCIPAL_LIMIT_REACHED: 'One wallet can own only a few organisations. Use one you have.',
+      PROJECT_LIMIT_REACHED: 'This organisation has all the projects it can. Use one of them.',
     };
     for (const [code, sentence] of Object.entries(words)) {
       // The server's own message, which can name a contract, is not what a person reads.

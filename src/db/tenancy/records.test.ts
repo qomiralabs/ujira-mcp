@@ -15,7 +15,7 @@ import { afterAll, beforeAll, describe, expect, inject, it, vi } from 'vitest';
 
 import type { Database, ProjectContext } from '../database.js';
 import type { Schema } from '../schema.js';
-import { insertTenant } from '../testing/admin-tenants.js';
+import { insertMember, insertTenant } from '../testing/admin-tenants.js';
 import { caseProblems } from '../testing/cross-tenant.js';
 import { databaseAsServiceRoles } from '../testing/databases.js';
 import { createTestDatabase, type TestDatabase } from '../testing/harness.js';
@@ -30,6 +30,8 @@ const roleUrls = inject('dbRoleUrls');
 
 interface World {
   readonly tenant: ProjectContext;
+  // The signed in wallet the fee sponsor caps charge.
+  readonly wallet: string;
   readonly outboxEventId: string;
   readonly endpointId: string;
 }
@@ -63,6 +65,7 @@ async function ownerOf(table: string, id: string): Promise<string | undefined> {
 // audit row.
 async function world(name: string): Promise<World> {
   const tenant = await insertTenant(admin, name);
+  const { wallet } = await insertMember(admin, tenant.principalId);
   const made = await db.tenant(tenant).transaction(async (tx) => {
     const event = await outbox.append(tx, { eventType: 'payout.held', payload: {} });
     const endpoint = await webhookEndpoints.create(tx, {
@@ -79,7 +82,7 @@ async function world(name: string): Promise<World> {
     await audit.record(tx, { action: 'api_key.created', actor: { kind: 'system' } });
     return { outboxEventId: event.id, endpointId: endpoint.id };
   });
-  return { tenant, ...made };
+  return { tenant, wallet, ...made };
 }
 
 const asA = async <T>(work: (tx: Kysely<Schema>) => Promise<T>): Promise<T> =>
@@ -106,10 +109,30 @@ async function feeReservedByB(maxFee = 10n): Promise<string> {
   const held = await db
     .tenant(b.tenant)
     .transaction(async (tx) =>
-      feeSponsorships.reserve(tx, { innerTxHash, day: FEE_DAY, maxFee, dailyCap: 1_000_000n }),
+      feeSponsorships.reserve(tx, { innerTxHash, day: FEE_DAY, maxFee, ...feeCaps(b.wallet) }),
     );
   if (held.kind !== 'reserved') throw new Error(`expected a reservation, got ${held.kind}`);
   return innerTxHash;
+}
+
+function feeCaps(memberWallet: string) {
+  return {
+    dailyCap: 1_000_000n,
+    memberWallet,
+    memberDailyCap: 1_000_000n,
+    globalDailyCap: 1n << 40n,
+  };
+}
+
+async function memberDayOf(wallet: string): Promise<string | undefined> {
+  const row = await admin.query<{ used: string }>(
+    `select d.used_stroops::text as used
+       from ujira.fee_sponsor_member_days as d
+       join ujira.members as m on m.id = d.member_id
+      where m.wallet_address = $1 and d.day = $2`,
+    [wallet, FEE_DAY],
+  );
+  return row.rows[0]?.used;
 }
 
 async function feeDayOf(principalId: string): Promise<string | undefined> {
@@ -130,15 +153,32 @@ async function feeStatusOf(innerTxHash: string): Promise<string[]> {
 
 const cases: Record<string, () => Promise<void>> = {
   // The cap charged is the context's principal's: the same envelope reserved by
-  // B is a new reservation for A, and B's day does not move.
+  // B is a new reservation for A, and B's day does not move. Nor can A charge
+  // B's member: a wallet outside A's principal is refused before anything is
+  // written.
   'feeSponsorships.reserve': async () => {
     const innerTxHash = await feeReservedByB();
     const before = await feeDayOf(b.tenant.principalId);
+    const memberBefore = await memberDayOf(b.wallet);
+    const theirs = asA(async (tx) =>
+      feeSponsorships.reserve(tx, {
+        innerTxHash: txHash(),
+        day: FEE_DAY,
+        maxFee: 7n,
+        ...feeCaps(b.wallet),
+      }),
+    );
+    await expect(theirs).rejects.toMatchObject({
+      name: 'RepositoryInputError',
+      field: 'memberWallet',
+    });
+    expect(await memberDayOf(b.wallet)).toBe(memberBefore);
     const mine = await asA(async (tx) =>
-      feeSponsorships.reserve(tx, { innerTxHash, day: FEE_DAY, maxFee: 7n, dailyCap: 1_000_000n }),
+      feeSponsorships.reserve(tx, { innerTxHash, day: FEE_DAY, maxFee: 7n, ...feeCaps(a.wallet) }),
     );
     expect(mine.kind).toBe('reserved');
     expect(await feeDayOf(b.tenant.principalId)).toBe(before);
+    expect(await memberDayOf(b.wallet)).toBe(memberBefore);
     const owners = await admin.query<{ principal_id: string }>(
       "select principal_id from ujira.fee_sponsorships where inner_tx_hash = decode($1, 'hex') order by 1",
       [innerTxHash],

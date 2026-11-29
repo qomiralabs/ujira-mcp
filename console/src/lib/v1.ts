@@ -80,6 +80,8 @@ const V1_ERRORS: Record<string, string> = {
   IDEMPOTENCY_IN_PROGRESS: 'That request is still being handled. Wait a moment and refresh.',
   TASK_ID_REUSED: 'This task ID is taken on this mandate. Use a new one.',
   API_KEY_LIMIT_REACHED: 'This project has 20 active keys. Revoke one to make another.',
+  PRINCIPAL_LIMIT_REACHED: 'One wallet can own only a few organisations. Use one you have.',
+  PROJECT_LIMIT_REACHED: 'This organisation has all the projects it can. Use one of them.',
   TOKEN_ENVIRONMENT_MISMATCH:
     'That key is for the other network. Test keys work on testnet, live keys on mainnet.',
   RECIPIENT_LABEL_TAKEN: 'Someone on this mandate already has that name.',

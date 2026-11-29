@@ -31,6 +31,8 @@ import { EngineError } from '../src/errors.js';
 import { FeeSponsorCapError } from '../src/payouts/errors.js';
 import {
   DEFAULT_FEE_SPONSOR_DAILY_CAP,
+  DEFAULT_FEE_SPONSOR_GLOBAL_DAILY_CAP,
+  DEFAULT_FEE_SPONSOR_MEMBER_DAILY_CAP,
   SponsoredSubmitter,
   loadFeeSponsorSettings,
   secondsToNextUtcDay,
@@ -113,37 +115,66 @@ class FeeChargingNetwork implements StellarNetworkPort {
   }
 }
 
-/** The fee sponsorship tables' rules, in memory: one total per principal and day. */
+/**
+ * The fee sponsorship tables' rules, in memory: one total per principal and
+ * day, one per member and day, and one for the service per day.
+ */
 class MemoryLedger implements FeeLedger {
   days = new Map<string, bigint>();
   rows = new Map<
     string,
-    { principal: string; day: string; status: string; maxFee: bigint; charged: bigint | null }
+    {
+      principal: string;
+      member: string;
+      day: string;
+      status: string;
+      maxFee: bigint;
+      charged: bigint | null;
+    }
   >();
 
   private dayKey = (principal: string, day: string) => `${principal}/${day}`;
+  private memberKey = (member: string, day: string) => `member/${member}/${day}`;
+  private globalKey = (day: string) => `global/${day}`;
   private rowKey = (t: { principalId: string; projectId: string }, hash: string) =>
     `${t.principalId}/${t.projectId}/${hash}`;
 
+  private add(key: string, delta: bigint): void {
+    this.days.set(key, (this.days.get(key) ?? 0n) + delta);
+  }
+
   reserve(
     tenant: { principalId: string; projectId: string },
-    entry: { innerTxHash: string; day: string; maxFee: bigint; dailyCap: bigint },
+    entry: Parameters<FeeLedger['reserve']>[1],
   ): Promise<FeeReservation> {
     const dk = this.dayKey(tenant.principalId, entry.day);
+    const mk = this.memberKey(entry.memberWallet, entry.day);
+    const gk = this.globalKey(entry.day);
     const used = this.days.get(dk) ?? 0n;
     const row = this.rows.get(this.rowKey(tenant, entry.innerTxHash));
     if (row !== undefined && row.status !== 'released') {
       return Promise.resolve({ kind: 'replay', used });
     }
-    if (used + entry.maxFee > entry.dailyCap) return Promise.resolve({ kind: 'capped', used });
+    if (used + entry.maxFee > entry.dailyCap) {
+      return Promise.resolve({ kind: 'capped', cap: 'principal', used });
+    }
+    const member = this.days.get(mk) ?? 0n;
+    if (member + entry.maxFee > entry.memberDailyCap) {
+      return Promise.resolve({ kind: 'capped', cap: 'member', used: member });
+    }
+    const global = this.days.get(gk) ?? 0n;
+    if (global + entry.maxFee > entry.globalDailyCap) {
+      return Promise.resolve({ kind: 'capped', cap: 'global', used: global });
+    }
     this.rows.set(this.rowKey(tenant, entry.innerTxHash), {
       principal: tenant.principalId,
+      member: entry.memberWallet,
       day: entry.day,
       status: 'reserved',
       maxFee: entry.maxFee,
       charged: null,
     });
-    this.days.set(dk, used + entry.maxFee);
+    for (const key of [dk, mk, gk]) this.add(key, entry.maxFee);
     return Promise.resolve({ kind: 'reserved', used: used + entry.maxFee });
   }
   private close(
@@ -155,8 +186,13 @@ class MemoryLedger implements FeeLedger {
     const row = this.rows.get(this.rowKey(tenant, hash));
     if (row?.status !== 'reserved') return Promise.resolve(false);
     const kept = charged < row.maxFee ? charged : row.maxFee;
-    const dk = this.dayKey(row.principal, row.day);
-    this.days.set(dk, (this.days.get(dk) ?? 0n) - row.maxFee + kept);
+    for (const key of [
+      this.dayKey(row.principal, row.day),
+      this.memberKey(row.member, row.day),
+      this.globalKey(row.day),
+    ]) {
+      this.add(key, kept - row.maxFee);
+    }
     row.status = status;
     row.charged = kept;
     return Promise.resolve(true);
@@ -176,22 +212,55 @@ class MemoryLedger implements FeeLedger {
   usedBy(principalId: string, day = '2026-11-27'): bigint {
     return this.days.get(this.dayKey(principalId, day)) ?? 0n;
   }
+  usedByMember(wallet: string, day = '2026-11-27'): bigint {
+    return this.days.get(this.memberKey(wallet, day)) ?? 0n;
+  }
+  usedByAll(day = '2026-11-27'): bigint {
+    return this.days.get(this.globalKey(day)) ?? 0n;
+  }
 }
+
+// The signed in wallets sending, which the member cap counts. Only the
+// principal's own key signs the envelopes in this file.
+const ANNE = testSigner('anne').publicKey;
+const BEN = testSigner('ben').publicKey;
+const CARA = testSigner('cara').publicKey;
 
 const ALPHA = {
   principalId: '00000000-0000-4000-8000-00000000000a',
   projectId: '00000000-0000-4000-8000-0000000000a1',
+  wallet: ANNE,
 };
 const ALPHA_TWO = {
   principalId: ALPHA.principalId,
   projectId: '00000000-0000-4000-8000-0000000000a2',
+  wallet: ANNE,
 };
 const BRAVO = {
   principalId: '00000000-0000-4000-8000-00000000000b',
   projectId: '00000000-0000-4000-8000-0000000000b1',
+  wallet: BEN,
+};
+// A third principal, made by the same wallet as ALPHA.
+const CHARLIE_BY_ANNE = {
+  principalId: '00000000-0000-4000-8000-00000000000c',
+  projectId: '00000000-0000-4000-8000-0000000000c1',
+  wallet: ANNE,
+};
+const DELTA = {
+  principalId: '00000000-0000-4000-8000-00000000000d',
+  projectId: '00000000-0000-4000-8000-0000000000d1',
+  wallet: CARA,
 };
 
-function world(options: { dailyCap?: bigint; withSponsor?: boolean } = {}) {
+function world(
+  options: {
+    dailyCap?: bigint;
+    memberDailyCap?: bigint;
+    globalDailyCap?: bigint;
+    withSponsor?: boolean;
+  } = {},
+) {
   const chain = new FeeChargingNetwork();
   const adapter = new StellarChainAdapter({
     gateway: new FakeMandateRpc(),
@@ -207,7 +276,11 @@ function world(options: { dailyCap?: bigint; withSponsor?: boolean } = {}) {
   const submitter = new SponsoredSubmitter({
     adapter,
     ledger,
-    settings: { dailyCap: options.dailyCap ?? DEFAULT_FEE_SPONSOR_DAILY_CAP },
+    settings: {
+      dailyCap: options.dailyCap ?? DEFAULT_FEE_SPONSOR_DAILY_CAP,
+      memberDailyCap: options.memberDailyCap ?? DEFAULT_FEE_SPONSOR_MEMBER_DAILY_CAP,
+      globalDailyCap: options.globalDailyCap ?? DEFAULT_FEE_SPONSOR_GLOBAL_DAILY_CAP,
+    },
     log: (line) => logs.push(line),
     now: () => clock,
   });
@@ -336,6 +409,112 @@ describe('the daily cap', () => {
   });
 });
 
+describe('the caps past one principal', () => {
+  // One pause or resume reserves 20000 and settles at 200, as above.
+  async function action(adapter: StellarChainAdapter, kind: 'pause' | 'resume' = 'pause') {
+    const req = await adapter.prepareMandateAction(MANDATE, { kind }, o());
+    return { req, xdr: signed(req) };
+  }
+
+  async function answerOf(submit: () => Promise<unknown>) {
+    const route = defineRoute({
+      method: 'post',
+      path: '/v1/test/submit',
+      operationId: 'testSubmit',
+      summary: 'Relays a signed envelope through the fee sponsor',
+      response: z.object({}).strict(),
+      errors: ['RATE_LIMITED'],
+      handler: async () => {
+        await submit();
+        return {};
+      },
+    });
+    const { app } = createV1App({ routes: [route] });
+    const response = await app.request('/v1/test/submit', { method: 'POST' });
+    return {
+      status: response.status,
+      retryAfter: response.headers.get('retry-after'),
+      body: errorEnvelopeSchema.parse(await response.json()),
+    };
+  }
+
+  it('holds one wallet to its member cap across every principal it signs for', async () => {
+    // Room for two settled actions and one open reservation per wallet, far
+    // more than that per principal.
+    const { submitter, chain, adapter, ledger, logs } = world({
+      dailyCap: 1_000_000n,
+      memberDailyCap: 20_300n,
+    });
+    const a = await action(adapter, 'pause');
+    const b = await action(adapter, 'resume');
+    await submitter.submit(ALPHA, a.xdr, a.req, o());
+    await submitter.submit(CHARLIE_BY_ANNE, b.xdr, b.req, o());
+    expect(ledger.usedByMember(ANNE)).toBe(400n);
+
+    const c = await action(adapter);
+    const answer = await answerOf(() => submitter.submit(ALPHA_TWO, c.xdr, c.req, o()));
+    expect(answer.status).toBe(429);
+    expect(answer.retryAfter).toBe('7200');
+    expect(answer.body.error.code).toBe('RATE_LIMITED');
+    expect(answer.body.error.reason).toBe('FEE_SPONSOR_MEMBER_CAP');
+    expect(answer.body.error.message).toContain('your wallet');
+    expect(chain.submitted).toHaveLength(2);
+    // Each principal has plenty left, and another wallet is not held back.
+    expect(ledger.usedBy(ALPHA.principalId)).toBe(200n);
+    await submitter.submit(BRAVO, c.xdr, c.req, o());
+    expect(chain.submitted).toHaveLength(3);
+    const capped = logs.filter((l) => l.startsWith('event=fee_sponsor_cap_reached '));
+    expect(capped).toHaveLength(1);
+    expect(capped[0]).toContain('cap=member');
+    expect(capped[0]).toContain('capStroops=20300');
+    expect(capped[0]).not.toContain(ANNE);
+  });
+
+  it('holds everyone together to the global cap, whatever wallet or principal sends', async () => {
+    const { submitter, chain, adapter, ledger } = world({ globalDailyCap: 20_300n });
+    const a = await action(adapter, 'pause');
+    const b = await action(adapter, 'resume');
+    await submitter.submit(ALPHA, a.xdr, a.req, o());
+    await submitter.submit(BRAVO, b.xdr, b.req, o());
+    expect(ledger.usedByAll()).toBe(400n);
+
+    const c = await action(adapter);
+    const refused = await refusal(() => submitter.submit(DELTA, c.xdr, c.req, o()));
+    expect(refused).toBeInstanceOf(FeeSponsorCapError);
+    expect((refused as FeeSponsorCapError).scope).toBe('global');
+    expect((refused as FeeSponsorCapError).message).toContain('UJIRA has paid all');
+    expect(chain.submitted).toHaveLength(2);
+    expect(ledger.usedBy(DELTA.principalId)).toBe(0n);
+    expect(ledger.usedByMember(CARA)).toBe(0n);
+  });
+
+  it('names the principal cap when that is the one that refused', async () => {
+    const { submitter, adapter } = world({ dailyCap: 19_999n });
+    const { req, xdr } = await action(adapter);
+    const answer = await answerOf(() => submitter.submit(ALPHA, xdr, req, o()));
+    expect(answer.body.error.reason).toBe('FEE_SPONSOR_PRINCIPAL_CAP');
+  });
+
+  it('gives the member and the service their room back when the network refuses', async () => {
+    const { submitter, adapter, ledger, chain } = world();
+    chain.balances.set(sponsor.publicKey, RESERVE);
+    const { req, xdr } = await action(adapter);
+    await refusal(() => submitter.submit(ALPHA, xdr, req, o()));
+    expect(ledger.usedByMember(ANNE)).toBe(0n);
+    expect(ledger.usedByAll()).toBe(0n);
+  });
+
+  it('sends nothing for a caller with no signed in wallet', async () => {
+    const { submitter, adapter, chain, ledger } = world();
+    const { req, xdr } = await action(adapter);
+    const error = await refusal(() => submitter.submit({ ...ALPHA, wallet: null }, xdr, req, o()));
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(FeeSponsorCapError);
+    expect(chain.submitted).toHaveLength(0);
+    expect(ledger.rows.size).toBe(0);
+  });
+});
+
 describe('a ledger that fails after the send', () => {
   // The transaction has already gone out, so its own outcome is the answer;
   // a reservation left open only overcounts the day, never undercounts it.
@@ -371,25 +550,45 @@ describe('a ledger that fails after the send', () => {
 });
 
 describe('settings', () => {
-  it('reads the cap in stroops, with a default', () => {
-    expect(loadFeeSponsorSettings({})).toEqual({ dailyCap: 50_000_000n });
-    expect(loadFeeSponsorSettings({ UJIRA_FEE_SPONSOR_DAILY_CAP: '' })).toEqual({
-      dailyCap: 50_000_000n,
-    });
+  // 5 XLM per principal, 10 XLM per member and 100 XLM for everyone, a day.
+  const DEFAULTS = {
+    dailyCap: 50_000_000n,
+    memberDailyCap: 100_000_000n,
+    globalDailyCap: 1_000_000_000n,
+  };
+
+  it('reads each cap in stroops, with a default', () => {
+    expect(loadFeeSponsorSettings({})).toEqual(DEFAULTS);
+    expect(
+      loadFeeSponsorSettings({
+        UJIRA_FEE_SPONSOR_DAILY_CAP: '',
+        UJIRA_FEE_SPONSOR_MEMBER_DAILY_CAP: '',
+        UJIRA_FEE_SPONSOR_GLOBAL_DAILY_CAP: '',
+      }),
+    ).toEqual(DEFAULTS);
     expect(loadFeeSponsorSettings({ UJIRA_FEE_SPONSOR_DAILY_CAP: '25000000' })).toEqual({
+      ...DEFAULTS,
       dailyCap: 25_000_000n,
     });
+    expect(
+      loadFeeSponsorSettings({
+        UJIRA_FEE_SPONSOR_MEMBER_DAILY_CAP: '70000000',
+        UJIRA_FEE_SPONSOR_GLOBAL_DAILY_CAP: '5000000000',
+      }),
+    ).toEqual({ ...DEFAULTS, memberDailyCap: 70_000_000n, globalDailyCap: 5_000_000_000n });
   });
 
   it('refuses anything but a whole number of stroops in range, naming the key', () => {
-    for (const bad of ['0', '-5', '1.5', '1e9', 'lots', '9223372036854775808']) {
-      expect(() => loadFeeSponsorSettings({ UJIRA_FEE_SPONSOR_DAILY_CAP: bad })).toThrow(
-        EngineError,
-      );
+    for (const key of [
+      'UJIRA_FEE_SPONSOR_DAILY_CAP',
+      'UJIRA_FEE_SPONSOR_MEMBER_DAILY_CAP',
+      'UJIRA_FEE_SPONSOR_GLOBAL_DAILY_CAP',
+    ]) {
+      for (const bad of ['0', '-5', '1.5', '1e9', 'lots', '9223372036854775808']) {
+        expect(() => loadFeeSponsorSettings({ [key]: bad })).toThrow(EngineError);
+      }
+      expect(() => loadFeeSponsorSettings({ [key]: 'x' })).toThrow(new RegExp(key));
     }
-    expect(() => loadFeeSponsorSettings({ UJIRA_FEE_SPONSOR_DAILY_CAP: 'x' })).toThrow(
-      /UJIRA_FEE_SPONSOR_DAILY_CAP/,
-    );
   });
 
   it('counts the seconds to the next UTC day', () => {

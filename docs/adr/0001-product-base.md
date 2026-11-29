@@ -360,36 +360,38 @@ Reading payouts back (2026-11-27). `GET /v1/payouts` is newest first on `(create
 
 Errors share one envelope: `{ "error": { "code": "...", "message": "...", "requestId": "..." } }`.
 
-| Code                                                  | Status   | When                                                                                         |
-| ----------------------------------------------------- | -------- | -------------------------------------------------------------------------------------------- |
-| `INVALID_REQUEST`                                     | 400      | schema failure; `details` names paths, never values                                          |
-| `PAYLOAD_TOO_LARGE`, `UNSUPPORTED_MEDIA_TYPE`         | 413, 415 |                                                                                              |
-| `TOKEN_MALFORMED`, `TOKEN_INVALID`, `SESSION_INVALID` | 401      |                                                                                              |
-| `TOKEN_ENVIRONMENT_MISMATCH`                          | 401      | a `ujk_live_` key on testnet, or a `ujk_test_` key on mainnet                                |
-| `FORBIDDEN`, `ORIGIN_NOT_ALLOWED`                     | 403      | missing scope or role, cross site write                                                      |
-| `NOT_FOUND`                                           | 404      | also for rows of another tenant                                                              |
-| `IDEMPOTENCY_KEY_REQUIRED`, `IDEMPOTENCY_KEY_INVALID` | 400      |                                                                                              |
-| `IDEMPOTENCY_KEY_REUSED`                              | 422      | same key, different body                                                                     |
-| `DESTINATION_INVALID`                                 | 422      | a wallet the widget sent cannot be paid; `reason` says why                                   |
-| `WALLET_PROOF_INVALID`, `WALLET_PROOF_EXPIRED`        | 422      | the proof did not hold, or its challenge is spent or lapsed; `reason` says which             |
-| `DESTINATION_NOT_RECEIVABLE`                          | 422      | a proven wallet cannot receive yet, such as `NO_TRUSTLINE`; the same proof may be sent again |
-| `IDEMPOTENCY_IN_PROGRESS`                             | 409      | same key while the first request runs                                                        |
-| `TASK_ID_REUSED`                                      | 409      | same task on the same mandate under another key                                              |
-| `API_KEY_LIMIT_REACHED`                               | 409      | the project already holds 20 active keys                                                     |
-| `RECIPIENT_LABEL_TAKEN`                               | 409      | a recipient on the mandate has that label, any case                                          |
-| `MANDATE_REFUSED`                                     | 409      | the mandate refuses the change; `details` names why                                          |
-| `MANDATE_PRINCIPAL_MISMATCH`                          | 403      | import: the chain names another wallet as principal                                          |
-| `AGENT_KEY_MISSING`                                   | 409      | the project has no agent key on this network yet                                             |
-| `MANDATE_TAKEN`                                       | 409      | the contract is attached to another project                                                  |
-| `SIGNING_REQUEST_USED`                                | 409      | the chain already took a transaction for it                                                  |
-| `SIGNING_REQUEST_EXPIRED`                             | 410      | the signing window closed; prepare it again                                                  |
-| `MANDATE_AGENT_MISMATCH`                              | 422      | import: not this project's agent and UJIRA executor                                          |
-| `RECIPIENT_MODE_UNSUPPORTED`                          | 422      | attested only recipients, refused at prepare                                                 |
-| `SIGNING_REQUEST_MISMATCH`, `SIGNATURE_INVALID`       | 422      | the signed envelope is not the one prepared                                                  |
-| `CONTRACT_REFUSED`, `TX_FAILED`                       | 422      | the chain refused it; `details` names the spec error                                         |
-| `RATE_LIMITED`                                        | 429      | with `Retry-After`                                                                           |
-| `CHAIN_UNAVAILABLE`, `DB_UNAVAILABLE`                 | 503      |                                                                                              |
-| `INTERNAL`                                            | 500      |                                                                                              |
+| Code                                                  | Status   | When                                                                                                                                   |
+| ----------------------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `INVALID_REQUEST`                                     | 400      | schema failure; `details` names paths, never values                                                                                    |
+| `PAYLOAD_TOO_LARGE`, `UNSUPPORTED_MEDIA_TYPE`         | 413, 415 |                                                                                                                                        |
+| `TOKEN_MALFORMED`, `TOKEN_INVALID`, `SESSION_INVALID` | 401      |                                                                                                                                        |
+| `TOKEN_ENVIRONMENT_MISMATCH`                          | 401      | a `ujk_live_` key on testnet, or a `ujk_test_` key on mainnet                                                                          |
+| `FORBIDDEN`, `ORIGIN_NOT_ALLOWED`                     | 403      | missing scope or role, cross site write                                                                                                |
+| `NOT_FOUND`                                           | 404      | also for rows of another tenant                                                                                                        |
+| `IDEMPOTENCY_KEY_REQUIRED`, `IDEMPOTENCY_KEY_INVALID` | 400      |                                                                                                                                        |
+| `IDEMPOTENCY_KEY_REUSED`                              | 422      | same key, different body                                                                                                               |
+| `DESTINATION_INVALID`                                 | 422      | a wallet the widget sent cannot be paid; `reason` says why                                                                             |
+| `WALLET_PROOF_INVALID`, `WALLET_PROOF_EXPIRED`        | 422      | the proof did not hold, or its challenge is spent or lapsed; `reason` says which                                                       |
+| `DESTINATION_NOT_RECEIVABLE`                          | 422      | a proven wallet cannot receive yet, such as `NO_TRUSTLINE`; the same proof may be sent again                                           |
+| `IDEMPOTENCY_IN_PROGRESS`                             | 409      | same key while the first request runs                                                                                                  |
+| `TASK_ID_REUSED`                                      | 409      | same task on the same mandate under another key                                                                                        |
+| `API_KEY_LIMIT_REACHED`                               | 409      | the project already holds 20 active keys                                                                                               |
+| `PRINCIPAL_LIMIT_REACHED`                             | 409      | the wallet already owns as many principals as one wallet may, 3 by default                                                             |
+| `PROJECT_LIMIT_REACHED`                               | 409      | the principal already has as many projects as it may, 10 by default, Main included                                                     |
+| `RECIPIENT_LABEL_TAKEN`                               | 409      | a recipient on the mandate has that label, any case                                                                                    |
+| `MANDATE_REFUSED`                                     | 409      | the mandate refuses the change; `details` names why                                                                                    |
+| `MANDATE_PRINCIPAL_MISMATCH`                          | 403      | import: the chain names another wallet as principal                                                                                    |
+| `AGENT_KEY_MISSING`                                   | 409      | the project has no agent key on this network yet                                                                                       |
+| `MANDATE_TAKEN`                                       | 409      | the contract is attached to another project                                                                                            |
+| `SIGNING_REQUEST_USED`                                | 409      | the chain already took a transaction for it                                                                                            |
+| `SIGNING_REQUEST_EXPIRED`                             | 410      | the signing window closed; prepare it again                                                                                            |
+| `MANDATE_AGENT_MISMATCH`                              | 422      | import: not this project's agent and UJIRA executor                                                                                    |
+| `RECIPIENT_MODE_UNSUPPORTED`                          | 422      | attested only recipients, refused at prepare                                                                                           |
+| `SIGNING_REQUEST_MISMATCH`, `SIGNATURE_INVALID`       | 422      | the signed envelope is not the one prepared                                                                                            |
+| `CONTRACT_REFUSED`, `TX_FAILED`                       | 422      | the chain refused it; `details` names the spec error                                                                                   |
+| `RATE_LIMITED`                                        | 429      | with `Retry-After`; a fee sponsor cap adds `reason`, `FEE_SPONSOR_PRINCIPAL_CAP`, `FEE_SPONSOR_MEMBER_CAP` or `FEE_SPONSOR_GLOBAL_CAP` |
+| `CHAIN_UNAVAILABLE`, `DB_UNAVAILABLE`                 | 503      |                                                                                                                                        |
+| `INTERNAL`                                            | 500      |                                                                                                                                        |
 
 A payout the mandate refuses is not an error: it is created with status `blocked` and the spec error name, so the caller has a record and a receipt of the refusal.
 
@@ -413,20 +415,22 @@ Every job payload is `{ principalId, projectId, payoutId }` and runs inside a te
 
 ### 7.7 Config keys (new)
 
-| Key                                                                                                                                                      | Meaning                                                            |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `UJIRA_ROLES`                                                                                                                                            | `web`, `worker` or `web,worker`                                    |
-| `UJIRA_DB_APP_URL`                                                                                                                                       | app login through the transaction pooler                           |
-| `UJIRA_DB_WORKER_URL`                                                                                                                                    | worker login through the session pooler (LISTEN needs it)          |
-| `UJIRA_DB_MIGRATOR_URL`                                                                                                                                  | migrator login through the session pooler                          |
-| `UJIRA_DB_POOL_SIZE`                                                                                                                                     | per process, default 5                                             |
-| `UJIRA_STORE`                                                                                                                                            | `file` or `postgres`, for the cutover only                         |
-| `UJIRA_KEY_ENCRYPTION_KEY`                                                                                                                               | 32 bytes, base64; encrypts agent keys and personal data            |
-| `UJIRA_EXECUTOR_SECRET`                                                                                                                                  | existing; the shared executor                                      |
-| `UJIRA_FEE_SPONSOR_SECRET`, `UJIRA_FEE_SPONSOR_DAILY_CAP`                                                                                                | fee bump account and its per principal daily cap in stroops        |
-| `UJIRA_DEMO_FEATURES`                                                                                                                                    | `on` enables `src/demo`; refused unless `UJIRA_NETWORK=testnet`    |
-| `UJIRA_WORKER_CONCURRENCY`                                                                                                                               | default 4                                                          |
-| `UJIRA_BACKUP_S3_ENDPOINT`, `UJIRA_BACKUP_S3_BUCKET`, `UJIRA_BACKUP_S3_ACCESS_KEY_ID`, `UJIRA_BACKUP_S3_SECRET_ACCESS_KEY`, `UJIRA_BACKUP_AGE_RECIPIENT` | off site backup target and the public key backups are encrypted to |
+| Key                                                                                                                                                      | Meaning                                                                        |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `UJIRA_ROLES`                                                                                                                                            | `web`, `worker` or `web,worker`                                                |
+| `UJIRA_DB_APP_URL`                                                                                                                                       | app login through the transaction pooler                                       |
+| `UJIRA_DB_WORKER_URL`                                                                                                                                    | worker login through the session pooler (LISTEN needs it)                      |
+| `UJIRA_DB_MIGRATOR_URL`                                                                                                                                  | migrator login through the session pooler                                      |
+| `UJIRA_DB_POOL_SIZE`                                                                                                                                     | per process, default 5                                                         |
+| `UJIRA_STORE`                                                                                                                                            | `file` or `postgres`, for the cutover only                                     |
+| `UJIRA_KEY_ENCRYPTION_KEY`                                                                                                                               | 32 bytes, base64; encrypts agent keys and personal data                        |
+| `UJIRA_EXECUTOR_SECRET`                                                                                                                                  | existing; the shared executor                                                  |
+| `UJIRA_FEE_SPONSOR_SECRET`, `UJIRA_FEE_SPONSOR_DAILY_CAP`                                                                                                | fee bump account and its per principal daily cap in stroops                    |
+| `UJIRA_FEE_SPONSOR_MEMBER_DAILY_CAP`, `UJIRA_FEE_SPONSOR_GLOBAL_DAILY_CAP`                                                                               | daily caps per member across principals, and for the whole service, in stroops |
+| `UJIRA_MAX_PRINCIPALS_PER_MEMBER`, `UJIRA_MAX_PROJECTS_PER_PRINCIPAL`                                                                                    | how many principals one wallet may own, and projects one principal may have    |
+| `UJIRA_DEMO_FEATURES`                                                                                                                                    | `on` enables `src/demo`; refused unless `UJIRA_NETWORK=testnet`                |
+| `UJIRA_WORKER_CONCURRENCY`                                                                                                                               | default 4                                                                      |
+| `UJIRA_BACKUP_S3_ENDPOINT`, `UJIRA_BACKUP_S3_BUCKET`, `UJIRA_BACKUP_S3_ACCESS_KEY_ID`, `UJIRA_BACKUP_S3_SECRET_ACCESS_KEY`, `UJIRA_BACKUP_AGE_RECIPIENT` | off site backup target and the public key backups are encrypted to             |
 
 ## 8. Data rules and how they are enforced
 
@@ -500,6 +504,7 @@ Agent secrets are encrypted with AES-256-GCM under `UJIRA_KEY_ENCRYPTION_KEY`, w
 | Recipient cannot receive (no account, no trustline) | The destination check blocks before the request; reconcile marks `needs_attention` if it changes later.                                                                                                                                 |
 | No rail for the recipient                           | `blocked` with `RECIPIENT_HAS_NO_METHOD`. With one rail there is no fallback; a partner rail later becomes the second.                                                                                                                  |
 | Executor or fee sponsor low on XLM                  | Alert log line below a threshold; jobs fail and retry rather than skip.                                                                                                                                                                 |
+| One wallet fanning out to drain the sponsor         | Caps on principals per wallet and projects per principal, and daily sponsor caps per principal, per member and for the service, all counted under locks in Postgres (section 20).                                                       |
 | A partner rail down                                 | Not in this build; the rail interface reports health so routing can skip it.                                                                                                                                                            |
 
 ## 11. Test strategy
@@ -600,3 +605,13 @@ The console's `/api` and its per mandate MCP at `/m/<mandate>/mcp` were built wi
 - The public demo mandate is unchanged and open to everyone.
 
 Under decision 10, the SDP rail and its distribution account are for the public demo mandate only: a console mandate's allowlist never gets the distribution account, and its engine has no SDP rail, sign in on or off. Mandates that already allowlisted the account keep that entry on chain; nothing pays through it.
+
+## 20. Amendment, 2026-11-29: caps past one tenant, and agent keys on first use
+
+A security review found that one free wallet could sign in, make principals and projects without limit, and draw a fresh 5 XLM daily fee allowance with each principal until the fee sponsor was empty, and that every new project called friendbot inside the request. What changes:
+
+- A wallet may own at most `UJIRA_MAX_PRINCIPALS_PER_MEMBER` principals (3 by default) and a principal may have at most `UJIRA_MAX_PROJECTS_PER_PRINCIPAL` projects (10 by default, Main included). Past either, `POST /v1/principals` answers `PRINCIPAL_LIMIT_REACHED` and `POST /v1/projects` answers `PROJECT_LIMIT_REACHED`, both 409, and nothing is written. Only principals the wallet owns count, not ones it was added to. Each count runs in the same transaction as the write, after an advisory lock on the owner wallet or the principal, so racing creates are counted one after another. A project context sees only its own project, so the project count comes from `ujira.principal_project_count()`, a definer function that counts the context's principal and nothing else.
+- The fee sponsor keeps its per principal daily cap and adds two: per member, across every principal the signed in wallet sends for (`UJIRA_FEE_SPONSOR_MEMBER_DAILY_CAP`, 10 XLM by default), and for the whole service (`UJIRA_FEE_SPONSOR_GLOBAL_DAILY_CAP`, 100 XLM by default). The two totals live in sealed tables, `fee_sponsor_member_days` and `fee_sponsor_global_days`, reachable only through functions owned by `ujira_fn_caps`. A reservation locks the principal's day, then the member's and the service's through `ujira.fee_sponsor_shared_lock`, in the same transaction as today; a trigger on `fee_sponsorships` moves the two totals whenever a sponsorship is reserved, settled or released, so the app cannot move them any other way. Every path takes the three locks in the same order, so the caps hold under races and cannot deadlock. A sponsorship names the member it charges, by a key that carries its principal. A refusal is `429 RATE_LIMITED` with `Retry-After` and a `reason` naming the cap.
+- Making a principal or a project no longer makes its agent key. The key is made and funded the first time a mandate needs it, at `POST /v1/mandates/prepare` or import, which already provisioned a missing key. Creating a project now does no work outside the database.
+
+Trade off: the service wide total is one row per day that every reservation locks for the length of a short transaction. That is fine at testnet volume and is the first thing to shard, by spreading the day over a fixed number of rows, if reservations ever queue on it.

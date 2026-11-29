@@ -47,7 +47,11 @@ import {
   type MandateStore,
   type RecipientWallet,
 } from '../src/payouts/mandate-store.js';
-import { SponsoredSubmitter, type FeeLedger } from '../src/payouts/fee-sponsorship.js';
+import {
+  DEFAULT_FEE_SPONSOR_SETTINGS,
+  SponsoredSubmitter,
+  type FeeLedger,
+} from '../src/payouts/fee-sponsorship.js';
 import { MandateService, type Relay } from '../src/payouts/mandates.js';
 import {
   ASSET,
@@ -375,7 +379,7 @@ export function mandateHarness(
       : new SponsoredSubmitter({
           adapter,
           ledger: o.sponsor.ledger,
-          settings: { dailyCap: o.sponsor.dailyCap },
+          settings: { ...DEFAULT_FEE_SPONSOR_SETTINGS, dailyCap: o.sponsor.dailyCap },
           log: () => undefined,
           now: () => clock.now,
         });

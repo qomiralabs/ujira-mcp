@@ -151,7 +151,8 @@ function token(name: string) {
 
 const txHash = (): string => createHash('sha256').update(randomUUID()).digest('hex');
 
-async function rows(context: ProjectContext): Promise<Rows> {
+// `wallet` is a member of the context's principal, which the fee sponsor caps charge.
+async function rows(context: ProjectContext, wallet: string): Promise<Rows> {
   const world = await payoutWorld(db, context);
   const origin = `https://${context.projectId}.example.com`;
   const made = await db.tenant(context).transaction(async (tx) => {
@@ -183,6 +184,9 @@ async function rows(context: ProjectContext): Promise<Rows> {
       day: FEE_DAY,
       maxFee: 10n,
       dailyCap: 1_000_000n,
+      memberWallet: wallet,
+      memberDailyCap: 1_000_000n,
+      globalDailyCap: 1n << 40n,
     });
     const event = await outbox.append(tx, { eventType: 'payout.held', payload: {} });
     const endpoint = await webhookEndpoints.create(tx, {
@@ -269,11 +273,12 @@ async function rows(context: ProjectContext): Promise<Rows> {
 }
 
 async function tenant(name: string): Promise<Tenant> {
+  const ownerWallet = testAccount();
   const created = await db.unscoped(async (tx) =>
     entryPoints.createPrincipal(tx, {
       name,
       projectName: `${name} one`,
-      ownerWallet: testAccount(),
+      ownerWallet,
     }),
   );
   const first = { principalId: created.principalId, projectId: created.projectId };
@@ -286,7 +291,11 @@ async function tenant(name: string): Promise<Tenant> {
     .transaction(async (tx) =>
       members.add(tx, { walletAddress: testAccount(), role: 'developer' }),
     );
-  return { memberId: member.memberId, first: await rows(first), second: await rows(second) };
+  return {
+    memberId: member.memberId,
+    first: await rows(first, ownerWallet),
+    second: await rows(second, ownerWallet),
+  };
 }
 
 beforeAll(async () => {
@@ -645,6 +654,11 @@ const cases: Record<string, () => Promise<void>> = {
   'projects.create': async () => {
     await refused(async (tx) => projects.create(tx, { name: 'made under scope all' }));
   },
+  'projects.createWithinLimit': async () => {
+    await refused(async (tx) =>
+      projects.createWithinLimit(tx, { name: 'made under scope all' }, 1000),
+    );
+  },
   'projects.rename': async () => {
     await refused(async (tx) => projects.rename(tx, a.first.context.projectId, 'renamed'));
   },
@@ -751,6 +765,9 @@ const cases: Record<string, () => Promise<void>> = {
         day: FEE_DAY,
         maxFee: 5n,
         dailyCap: 1_000_000n,
+        memberWallet: testAccount(),
+        memberDailyCap: 1_000_000n,
+        globalDailyCap: 1_000_000n,
       }),
     );
   },

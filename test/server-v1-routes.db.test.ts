@@ -51,6 +51,8 @@ let adapter: StellarChainAdapter;
 let request: Request;
 let call: Call;
 let keyService: AgentKeyService;
+// Every friendbot call the composed routes make.
+let friendbotCalls = 0;
 const lines: string[] = [];
 const kek = randomBytes(32).toString('base64');
 
@@ -72,11 +74,15 @@ beforeAll(async () => {
     log: (line) => lines.push(line),
     sealer: createSealer(kek),
     addressKey: randomBytes(32),
-    // Friendbot always obliges here; funding failures are the key module's tests.
+    // Friendbot always obliges here, and counts; funding failures are the
+    // key module's tests.
     agentAccounts: new StellarAgentAccounts({
       network: TESTNET,
       chain: {
-        friendbot: () => Promise.resolve(),
+        friendbot: () => {
+          friendbotCalls += 1;
+          return Promise.resolve();
+        },
         accountFacts: () => Promise.resolve({ exists: true, trustlines: [], memoRequired: false }),
       },
     }),
@@ -241,10 +247,11 @@ describe('recipients as the web role serves them', () => {
     expect(onAlices.status).toBe(404);
   });
 
-  it('gives a principal made through the routes a funded agent key for its first project', async () => {
+  it('makes no agent key and calls no friendbot when a principal or a project is made', async () => {
     const kp = wallet();
     const { token } = await signInWith(call, kp, { client: `client-${randomUUID()}` });
     if (token === undefined) throw new Error('sign in failed');
+    const before = friendbotCalls;
     const made = await request('POST', '/v1/principals', {
       cookie: token,
       body: { name: 'Keyed' },
@@ -252,23 +259,62 @@ describe('recipients as the web role serves them', () => {
     expect(made.status).toBe(201);
     const project = made.json?.['project'] as { id: string; principalId: string };
     const context = { principalId: project.principalId, projectId: project.id };
-    const key = await keyService.active(context);
-    expect(key?.network).toBe(TESTNET);
-    expect(key?.funding.status).toBe('funded');
-    expect((await keyService.activeSigner(context)).publicKey).toBe(key?.publicKey);
-
     const second = await request('POST', '/v1/projects', {
       cookie: token,
       body: { principalId: context.principalId, name: 'Second' },
     });
     expect(second.status).toBe(201);
-    const next = second.json?.['project'] as { id: string };
-    const other = await keyService.active({ principalId: context.principalId, projectId: next.id });
-    expect(other?.publicKey).toBeDefined();
-    expect(other?.publicKey).not.toBe(key?.publicKey);
-    await expect(keyService.signer(context, other?.id ?? randomUUID())).rejects.toMatchObject({
+    const next = {
+      principalId: context.principalId,
+      projectId: (second.json?.['project'] as { id: string }).id,
+    };
+    expect(friendbotCalls).toBe(before);
+    expect(await keyService.active(context)).toBeUndefined();
+    expect(await keyService.active(next)).toBeUndefined();
+
+    // The first use makes and funds it, one per project, as a mandate prepare does.
+    const key = await keyService.provision(context, 'first-prepare');
+    expect(key.network).toBe(TESTNET);
+    expect(key.funding.status).toBe('funded');
+    expect(friendbotCalls).toBe(before + 1);
+    expect((await keyService.activeSigner(context)).publicKey).toBe(key.publicKey);
+    const other = await keyService.provision(next, 'first-prepare');
+    expect(other.publicKey).not.toBe(key.publicKey);
+    await expect(keyService.signer(context, other.id)).rejects.toMatchObject({
       code: 'KEY_NOT_FOUND',
     });
+  });
+
+  it('refuses a fourth principal for one wallet and an eleventh project, by default', async () => {
+    const kp = wallet();
+    const { token } = await signInWith(call, kp, { client: `client-${randomUUID()}` });
+    if (token === undefined) throw new Error('sign in failed');
+    const ids: string[] = [];
+    for (const name of ['One', 'Two', 'Three']) {
+      const made = await request('POST', '/v1/principals', { cookie: token, body: { name } });
+      expect(made.status).toBe(201);
+      ids.push((made.json?.['principal'] as { id: string }).id);
+    }
+    const fourth = await request('POST', '/v1/principals', {
+      cookie: token,
+      body: { name: 'Four' },
+    });
+    expect(fourth.status).toBe(409);
+    expect(codeOf(fourth)).toBe('PRINCIPAL_LIMIT_REACHED');
+    const principalId = ids[0] ?? randomUUID();
+    for (let n = 2; n <= 10; n += 1) {
+      const added = await request('POST', '/v1/projects', {
+        cookie: token,
+        body: { principalId, name: `Project ${String(n)}` },
+      });
+      expect(added.status).toBe(201);
+    }
+    const eleventh = await request('POST', '/v1/projects', {
+      cookie: token,
+      body: { principalId, name: 'Eleven' },
+    });
+    expect(eleventh.status).toBe(409);
+    expect(codeOf(eleventh)).toBe('PROJECT_LIMIT_REACHED');
   });
 
   it('serves the mandate routes and the signed submit only when it knows the UJIRA executor', () => {

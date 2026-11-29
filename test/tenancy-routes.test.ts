@@ -440,7 +440,7 @@ describe('the tenancy service', () => {
   it('reports SESSION_INVALID when the session ended before the principal was written', async () => {
     const tenancy = new Tenancy({
       store: {
-        createPrincipal: () => Promise.resolve(undefined),
+        createPrincipal: () => Promise.resolve({ kind: 'session_ended' }),
         principals: () => Promise.resolve([]),
         projects: () => Promise.resolve([]),
         createProject: () => Promise.reject(new Error('not called')),

@@ -200,6 +200,26 @@ export const projects = {
     return id;
   },
 
+  // As create, or undefined when the principal already has `limit` projects.
+  // The project context sees only its own project, so the count comes from a
+  // definer function that counts the context's principal and nothing else. Two
+  // creates racing are put in order by the lock, so neither can count past the
+  // other.
+  createWithinLimit: async (
+    db: Tx,
+    input: { readonly name: string; readonly id?: string },
+    limit: number,
+  ): Promise<string | undefined> => {
+    await sql`select pg_advisory_xact_lock(hashtextextended(ujira.current_principal_id()::text, 199))`.execute(
+      db,
+    );
+    const counted = await sql<{ projects: number }>`
+      select ujira.principal_project_count()::integer as projects
+    `.execute(db);
+    if ((counted.rows[0]?.projects ?? 0) >= limit) return undefined;
+    return projects.create(db, input);
+  },
+
   rename: async (db: Tx, id: string, name: string): Promise<boolean> => {
     const result = await db
       .updateTable('ujira.projects')

@@ -35,7 +35,12 @@ import type {
   SessionProject,
 } from '../src/db/index.js';
 import type { Permission } from '../src/tenancy/roles.js';
-import { Tenancy, type TenancyStore, type TenancyOptions } from '../src/tenancy/tenancy.js';
+import {
+  Tenancy,
+  type PrincipalCreation,
+  type TenancyOptions,
+  type TenancyStore,
+} from '../src/tenancy/tenancy.js';
 import {
   clientFor,
   MemorySignInStore,
@@ -112,9 +117,16 @@ export class MemoryTenancyStore extends MemorySignInStore implements TenancyStor
     readonly ownerWallet: string;
     readonly name: string;
     readonly projectName: string;
-  }): Promise<{ principalId: string; project: SessionProject } | undefined> {
+    readonly maxOwned: number;
+  }): Promise<PrincipalCreation> {
     this.check();
-    if (this.live(input.tokenSha256) === undefined) return Promise.resolve(undefined);
+    if (this.live(input.tokenSha256) === undefined) {
+      return Promise.resolve({ kind: 'session_ended' });
+    }
+    const owned = (this.memberships.get(this.memberOf(input.ownerWallet)) ?? []).filter(
+      (p) => p.role === 'owner',
+    ).length;
+    if (owned >= input.maxOwned) return Promise.resolve({ kind: 'limit_reached' });
     const principalId = randomUUID();
     const project: Project = {
       id: randomUUID(),
@@ -132,6 +144,7 @@ export class MemoryTenancyStore extends MemorySignInStore implements TenancyStor
       actorId: this.memberOf(input.ownerWallet),
     });
     return Promise.resolve({
+      kind: 'created',
       principalId,
       project: {
         projectId: project.id,
@@ -167,9 +180,13 @@ export class MemoryTenancyStore extends MemorySignInStore implements TenancyStor
 
   createProject(
     context: ProjectContext,
-    input: { readonly name: string; readonly actorMemberId: string },
-  ): Promise<Project> {
+    input: { readonly name: string; readonly actorMemberId: string; readonly maxProjects: number },
+  ): Promise<Project | undefined> {
     this.check();
+    const have = [...this.projectRows.values()].filter(
+      (p) => p.principalId === context.principalId,
+    ).length;
+    if (have >= input.maxProjects) return Promise.resolve(undefined);
     const project: Project = {
       id: context.projectId,
       principalId: context.principalId,
@@ -242,9 +259,7 @@ export interface TenancyHarness {
   readonly call: Call;
 }
 
-export function tenancyHarness(
-  options: Pick<TenancyOptions, 'onProjectCreated'> = {},
-): TenancyHarness {
+export function tenancyHarness(options: Pick<TenancyOptions, 'limits'> = {}): TenancyHarness {
   const clock: Clock = { now: START };
   const store = new MemoryTenancyStore(clock);
   const lines: string[] = [];

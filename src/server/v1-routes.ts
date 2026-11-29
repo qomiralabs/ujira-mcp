@@ -8,10 +8,13 @@
 // a test can build exactly what the server mounts, on a test database and a
 // fake chain.
 //
-// Every new project gets its agent key here, and recipients seal a person's
-// email, both under the key encryption key. A project without a key could
-// not drive a mandate, so the key is required: the web role refuses to start
-// without one rather than serving half of /v1.
+// A project gets its agent key the first time a mandate needs one, at prepare
+// or import, and recipients seal a person's email, both under the key
+// encryption key. Making a project never makes a key: funding one calls
+// friendbot, which can take up to a minute, and a create that anyone signed in
+// can send must stay cheap. A project without a key could not drive a
+// mandate, so the key encryption key is required: the web role refuses to
+// start without one rather than serving half of /v1.
 //
 // The rate limit is built here too, on the same database and the same key
 // authenticator as the routes, so the key it counts is the key the route
@@ -63,7 +66,7 @@ import { v1McpRoutes } from '../mcp/v1.js';
 import { databaseMcpReads } from '../mcp/v1-reads.js';
 import {
   databaseFeeLedger,
-  DEFAULT_FEE_SPONSOR_DAILY_CAP,
+  DEFAULT_FEE_SPONSOR_SETTINGS,
   SponsoredSubmitter,
   type FeeSponsorSettings,
 } from '../payouts/fee-sponsorship.js';
@@ -77,7 +80,7 @@ import { postgresMandateStore } from '../payouts/postgres-mandate-store.js';
 import { createRecipientService } from '../payouts/recipients.js';
 import { createReceiptService } from '../receipts/service.js';
 import { postgresTenancyStore } from '../tenancy/postgres-store.js';
-import { Tenancy } from '../tenancy/tenancy.js';
+import { Tenancy, type TenancyLimits } from '../tenancy/tenancy.js';
 
 /** What a recipient's wallet must be able to take: testnet USDC, as CODE:ISSUER. */
 export const RECIPIENT_DESTINATION_ASSET =
@@ -100,8 +103,10 @@ export interface V1RoutesOptions {
    * are not served, since a mandate UJIRA cannot execute would never pay.
    */
   readonly executor?: string;
-  /** The fee sponsor's daily cap per principal; the default cap when left out. */
+  /** The fee sponsor's daily caps; the defaults when left out. */
   readonly feeSponsor?: FeeSponsorSettings;
+  /** How many principals a wallet may own and projects a principal may have; the defaults when left out. */
+  readonly tenancyLimits?: TenancyLimits;
   readonly log: (line: string) => void;
   /** Seals agent secrets and recipient emails under the key encryption key. */
   readonly sealer: Sealer;
@@ -146,9 +151,7 @@ export function v1Routes(o: V1RoutesOptions): V1Routes {
   const tenancy = new Tenancy({
     store: postgresTenancyStore(db),
     log,
-    onProjectCreated: async (context, requestId) => {
-      await agentKeys.provision(context, requestId);
-    },
+    ...(o.tenancyLimits === undefined ? {} : { limits: o.tenancyLimits }),
   });
   const session = { signIn, origin: o.origin };
   const environment = tokenEnvironmentFor(o.network);
@@ -196,11 +199,12 @@ export function v1Routes(o: V1RoutesOptions): V1Routes {
   ];
   if (o.executor !== undefined) {
     // Every principal signed transaction goes out fee bumped, charged to the
-    // principal's daily allowance, when the adapter has a fee sponsor.
+    // principal's, the signed in member's and the service's daily allowance,
+    // when the adapter has a fee sponsor.
     const sponsored = new SponsoredSubmitter({
       adapter: o.adapter,
       ledger: databaseFeeLedger(db),
-      settings: o.feeSponsor ?? { dailyCap: DEFAULT_FEE_SPONSOR_DAILY_CAP },
+      settings: o.feeSponsor ?? DEFAULT_FEE_SPONSOR_SETTINGS,
       log,
     });
     const mandates = new MandateService({

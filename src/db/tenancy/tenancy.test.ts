@@ -168,6 +168,21 @@ const cases: Record<string, () => Promise<void>> = {
     const id = await asA(async (tx) => projects.create(tx, { name: 'made by a' }));
     expect(await principalOf('ujira.projects', 'id', id)).toBe(a.first.principalId);
   },
+  // B's projects never count against A's limit, and the project lands on A.
+  'projects.createWithinLimit': async () => {
+    const counted = await admin.query<{ n: number }>(
+      'select count(*)::integer as n from ujira.projects where principal_id = $1',
+      [a.first.principalId],
+    );
+    const have = counted.rows[0]?.n ?? 0;
+    const id = await asA(async (tx) =>
+      projects.createWithinLimit(tx, { name: 'within a' }, have + 1),
+    );
+    expect(await principalOf('ujira.projects', 'id', id ?? randomUUID())).toBe(a.first.principalId);
+    expect(
+      await asA(async (tx) => projects.createWithinLimit(tx, { name: 'over a' }, have + 1)),
+    ).toBeUndefined();
+  },
   'projects.rename': async () => {
     expect(await asA(async (tx) => projects.rename(tx, b.first.projectId, 'taken'))).toBe(false);
     expect(await asA(async (tx) => projects.rename(tx, a.second.projectId, 'taken'))).toBe(false);

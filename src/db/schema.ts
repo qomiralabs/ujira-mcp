@@ -354,6 +354,20 @@ export interface FeeSponsorshipsTable {
   readonly status: Generated<string>;
   readonly created_at: Generated<Date>;
   readonly updated_at: Generated<Date>;
+  // Null on rows from before the member cap, which count against no member.
+  readonly member_id: string | null;
+}
+
+// Sealed: reached only through the fee sponsor cap functions.
+export interface FeeSponsorMemberDaysTable {
+  readonly member_id: string;
+  readonly day: Day;
+  readonly used_stroops: Generated<string>;
+}
+
+export interface FeeSponsorGlobalDaysTable {
+  readonly day: Day;
+  readonly used_stroops: Generated<string>;
 }
 
 // ujira.amount is numeric, so it reads back as text.
@@ -521,6 +535,8 @@ export interface Schema {
   'ujira.payout_methods': PayoutMethodsTable;
   'ujira.fee_sponsor_days': FeeSponsorDaysTable;
   'ujira.fee_sponsorships': FeeSponsorshipsTable;
+  'ujira.fee_sponsor_member_days': FeeSponsorMemberDaysTable;
+  'ujira.fee_sponsor_global_days': FeeSponsorGlobalDaysTable;
   'ujira.signing_requests': SigningRequestsTable;
   'ujira.embed_sessions': EmbedSessionsTable;
   'ujira.embed_settings': EmbedSettingsTable;
@@ -788,7 +804,10 @@ export const SCHEMA_COLUMNS = {
     status: true,
     created_at: true,
     updated_at: true,
+    member_id: true,
   },
+  'ujira.fee_sponsor_member_days': { member_id: true, day: true, used_stroops: true },
+  'ujira.fee_sponsor_global_days': { day: true, used_stroops: true },
   'ujira.payouts': {
     principal_id: true,
     project_id: true,

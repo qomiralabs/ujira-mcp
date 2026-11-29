@@ -23,9 +23,11 @@ import { readWalletDestination } from './destination.js';
 import { resolveLocale, translator, type MessageKey, type Translate } from './i18n/catalogue.js';
 import {
   afterChallengeFailed,
+  afterLoadFailed,
   afterProofFailed,
   afterSaveFailed,
   type Expired,
+  type Message,
   type Shown,
 } from './outcomes.js';
 import {
@@ -137,7 +139,9 @@ export class UjiraOnboarding extends LitElement {
     step: { state: true },
     answers: { state: true },
     message: { state: true },
+    messageValues: { state: true },
     reference: { state: true },
+    loadFailure: { state: true },
     session: { state: true },
     loading: { state: true },
     stopped: { state: true },
@@ -169,8 +173,12 @@ export class UjiraOnboarding extends LitElement {
   declare private step: StepId;
   declare private answers: Answers;
   declare private message: MessageKey | '';
+  /** The placeholders the message on screen fills, such as how many seconds to wait. */
+  declare private messageValues: Readonly<Record<string, string>>;
   /** UJIRA's reference for the refusal on screen, or for why the widget stopped. */
   declare private reference: string;
+  /** What to say when the session could not be had. */
+  declare private loadFailure: Message;
   declare private session: OnboardingSession | undefined;
   declare private loading: Loading;
   /** Why the widget cannot go on at all, such as an expired link. */
@@ -202,7 +210,9 @@ export class UjiraOnboarding extends LitElement {
     this.step = 'wallet';
     this.answers = initialAnswers();
     this.message = '';
+    this.messageValues = {};
     this.reference = '';
+    this.loadFailure = { key: 'widget.loadFailed' };
     this.session = undefined;
     this.loading = 'idle';
     this.stopped = '';
@@ -301,7 +311,7 @@ export class UjiraOnboarding extends LitElement {
     return {
       t,
       answers: this.answers,
-      message: this.message === '' ? '' : t(this.message),
+      message: this.message === '' ? '' : t(this.message, this.messageValues),
       reference: this.message === '' ? '' : this.reference,
       busy: this.working !== '',
       ...(this.working === '' ? {} : { busyLabel: t(this.working) }),
@@ -344,6 +354,7 @@ export class UjiraOnboarding extends LitElement {
     if (this.loading === 'failed') {
       return {
         kind: 'failed',
+        message: this.loadFailure,
         reference: this.reference,
         retry: () => {
           void this.load(api);
@@ -374,17 +385,20 @@ export class UjiraOnboarding extends LitElement {
       if (ticket !== this.loads) return;
       if (isExpiry(error)) this.stopped = 'widget.expired';
       this.reference = referenceOf(error);
+      this.loadFailure = afterLoadFailed(error);
       this.loading = 'failed';
     }
   }
 
-  private show(key: MessageKey, reference = ''): void {
+  private show(key: MessageKey, reference = '', values: Message['values'] = {}): void {
     this.message = key;
+    this.messageValues = values;
     this.reference = reference;
   }
 
   private clear(): void {
     this.message = '';
+    this.messageValues = {};
     this.reference = '';
   }
 
@@ -395,7 +409,7 @@ export class UjiraOnboarding extends LitElement {
       this.reference = outcome.reference;
       return;
     }
-    this.show(outcome.key, outcome.reference);
+    this.show(outcome.key, outcome.reference, outcome.values);
   }
 
   private chrome(t: Translate): TemplateResult {

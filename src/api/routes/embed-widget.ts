@@ -11,12 +11,14 @@
 // An API key or a session cookie is not an embed token and is refused here,
 // and an embed token is refused everywhere else, because it is not a key.
 
+import { routePath } from 'hono/route';
 import { z } from 'zod';
 
-import type { AuthenticateEmbed, EmbedCaller } from '../../auth/embed-auth.js';
+import type { AuthenticateEmbed, EmbedCaller, EmbedCredentials } from '../../auth/embed-auth.js';
+import { DatabaseUnavailableError } from '../../db/index.js';
 import { EmbedError, WALLET_METHOD, type EmbedOnboardingService } from '../../identity/embed.js';
 import { WalletProofError, type WalletProofService } from '../../identity/wallet-proof.js';
-import { addLogContext } from '../../log.js';
+import { addLogContext, logLine } from '../../log.js';
 import type { V1Context } from '../context.js';
 import { ApiError } from '../errors.js';
 import { defineRoute, type Route } from '../route.js';
@@ -39,12 +41,11 @@ export function embedAuthenticate(
   authenticate: AuthenticateEmbed,
 ): (c: V1Context) => Promise<EmbedCaller> {
   return async (c) => {
+    // Set before the lookup, so a store outage is not looked up a second
+    // time just to decide whether the page may read the 503.
+    c.set('corsChecked', true);
     const origin = c.req.header('origin') ?? null;
-    const result = await authenticate({
-      authorization: c.req.header('authorization') ?? null,
-      origin,
-      fetchSite: c.req.header('sec-fetch-site') ?? null,
-    });
+    const result = await authenticate(credentialsOf(c, origin));
     if (!result.ok) {
       if (result.code === 'TOKEN_INVALID' && origin !== null) c.set('corsOrigin', origin);
       throw new ApiError(result.code, MESSAGES[result.code]);
@@ -52,6 +53,49 @@ export function embedAuthenticate(
     if (origin !== null) c.set('corsOrigin', result.origin);
     addLogContext({ principalId: result.caller.principalId, projectId: result.caller.projectId });
     return result.caller;
+  };
+}
+
+function credentialsOf(c: V1Context, origin: string | null): EmbedCredentials {
+  return {
+    authorization: c.req.header('authorization') ?? null,
+    origin,
+    fetchSite: c.req.header('sec-fetch-site') ?? null,
+  };
+}
+
+/**
+ * Which page may read a refusal made before the widget's route checked the
+ * token, such as the rate limit's 429: the page the token allows, and no
+ * other. Unlike the route's own refusal of a token, a dead token gets
+ * nothing here, since the page will hear that from the route once it may
+ * call again.
+ *
+ * When the store cannot be reached the refusal still stands, unreadable,
+ * and the outage is logged rather than turning a 429 into a 503.
+ */
+export function embedRefusalOrigin(
+  authenticate: AuthenticateEmbed,
+  log: (line: string) => void,
+): (c: V1Context) => Promise<string | undefined> {
+  return async (c) => {
+    // A page on its own origin, the hosted invite page, needs no CORS.
+    const origin = c.req.header('origin');
+    if (origin === undefined) return undefined;
+    try {
+      const result = await authenticate(credentialsOf(c, origin));
+      return result.ok ? result.origin : undefined;
+    } catch (error) {
+      if (!(error instanceof DatabaseUnavailableError)) throw error;
+      log(
+        logLine('v1_refusal_cors_failed', {
+          requestId: c.get('requestId'),
+          route: routePath(c, -1),
+          reason: error.reason,
+        }),
+      );
+      return undefined;
+    }
   };
 }
 

@@ -51,12 +51,19 @@ export const ErrorEnvelope = z.object({
   }),
 });
 
-/** A refusal as the widget reads it: the HTTP status and the envelope's fields. */
+/** The longest Retry-After the widget counts down from; past it, a plain "try again". */
+export const MAX_RETRY_AFTER_SECONDS = 3_600;
+
+/**
+ * A refusal as the widget reads it: the HTTP status, the envelope's fields,
+ * and how many seconds Retry-After said to wait, when it said.
+ */
 export const Problem = z.object({
   status: z.number(),
   code: z.string().check(z.maxLength(64)),
   reason: z.optional(z.string().check(z.maxLength(64))),
   requestId: z.optional(z.string().check(z.maxLength(128))),
+  retryAfterSeconds: z.optional(z.int().check(z.minimum(1), z.maximum(MAX_RETRY_AFTER_SECONDS))),
 });
 export type Problem = z.infer<typeof Problem>;
 

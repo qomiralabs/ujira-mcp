@@ -177,6 +177,38 @@ describe('the HTTP client', () => {
     });
   });
 
+  it('reads how long to wait from Retry-After, and only a plain count of seconds', async () => {
+    const limited =
+      (retryAfter: string): typeof fetch =>
+      () =>
+        Promise.resolve(
+          new Response(JSON.stringify({ error: { code: 'RATE_LIMITED', requestId: 'r-429' } }), {
+            status: 429,
+            headers: { 'retry-after': retryAfter },
+          }),
+        );
+    const waits: unknown[] = [];
+    // A wait of more than an hour is not one a person sits through, so it
+    // reads as a plain "try again" rather than a count nobody will watch.
+    const headers = ['30', ' 7 ', '3600', '3601', '0', '-3', '1.5', 'Wed, 21 Oct 2026', ''];
+    for (const header of headers) {
+      const client = httpClient({
+        baseUrl: 'https://ujira.co',
+        token: 't',
+        fetch: limited(header),
+      });
+      waits.push(problemOf(await rejection(client.session()))?.retryAfterSeconds);
+    }
+    expect(waits).toEqual([30, 7, 3600, ...headers.slice(3).map(() => undefined)]);
+    const client = httpClient({ baseUrl: 'https://ujira.co', token: 't', fetch: limited('30') });
+    expect(problemOf(await rejection(client.session()))).toEqual({
+      status: 429,
+      code: 'RATE_LIMITED',
+      requestId: 'r-429',
+      retryAfterSeconds: 30,
+    });
+  });
+
   it('reads a 401 as an expired token', async () => {
     const { fetch } = server(401, { error: { code: 'TOKEN_INVALID', message: 'no' } });
     const client = httpClient({ baseUrl: 'https://ujira.co', token: 't', fetch });

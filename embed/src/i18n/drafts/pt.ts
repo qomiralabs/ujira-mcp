@@ -24,6 +24,10 @@ export const pt: Draft = {
     'Não conseguimos conectar. Verifique sua conexão com a internet e tente de novo.',
   'widget.retry': 'Tentar de novo',
   'widget.saveFailed': 'Não conseguimos salvar. Tente de novo em instantes.',
+  // Too many requests just now. Try again in {seconds} seconds.
+  'widget.rateLimited': null,
+  // Too many requests just now. Try again in 1 second.
+  'widget.rateLimited.one': null,
   'widget.expired': 'Este link de configuração expirou. Peça um novo a quem paga você.',
   // This setup link is not complete. Ask the people paying you for a new one.
   'widget.notReady': null,

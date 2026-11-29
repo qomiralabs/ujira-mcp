@@ -22,6 +22,10 @@ export const sw: Draft = {
     'Hatukuweza kuunganisha. Angalia muunganisho wako wa intaneti, kisha ujaribu tena.',
   'widget.retry': 'Jaribu tena',
   'widget.saveFailed': 'Hatukuweza kuhifadhi hilo. Jaribu tena baada ya muda mfupi.',
+  // Too many requests just now. Try again in {seconds} seconds.
+  'widget.rateLimited': null,
+  // Too many requests just now. Try again in 1 second.
+  'widget.rateLimited.one': null,
   'widget.expired':
     'Kiungo hiki cha usajili kimeisha muda wake. Omba kipya kutoka kwa wanaokulipa.',
   // This setup link is not complete. Ask the people paying you for a new one.

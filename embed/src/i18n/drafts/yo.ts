@@ -32,6 +32,10 @@ export const yo: Draft = {
   'widget.retry': null,
   // We could not save that. Try again in a moment.
   'widget.saveFailed': null,
+  // Too many requests just now. Try again in {seconds} seconds.
+  'widget.rateLimited': null,
+  // Too many requests just now. Try again in 1 second.
+  'widget.rateLimited.one': null,
   // This setup link has expired. Ask the people paying you for a new one.
   'widget.expired': null,
   // This setup link is not complete. Ask the people paying you for a new one.

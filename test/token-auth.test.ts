@@ -370,6 +370,92 @@ describe('last used', () => {
   });
 });
 
+describe('asking before the store', () => {
+  class Refused extends Error {}
+
+  /** Counts how often it is asked, and refuses once `open` is false. */
+  function gate(open = true) {
+    const g = {
+      asked: 0,
+      open,
+      ask: () => {
+        g.asked += 1;
+        return g.open ? Promise.resolve() : Promise.reject(new Refused('over the limit'));
+      },
+    };
+    return g;
+  }
+
+  it('asks before a lookup, and its refusal stops the check with nothing looked up or recorded', async () => {
+    const s = setup();
+    const g = gate(false);
+    await expect(
+      s.auth.authenticate(bearer(issueToken('test').token), REQUEST, g.ask),
+    ).rejects.toBeInstanceOf(Refused);
+    expect(g.asked).toBe(1);
+    expect([s.keys.finds, s.keys.events.length, s.keys.touches]).toEqual([0, 0, 0]);
+  });
+
+  it('asks before recording a key from the wrong environment', async () => {
+    const s = setup();
+    const g = gate(false);
+    await expect(
+      s.auth.authenticate(bearer(issueToken('live').token), REQUEST, g.ask),
+    ).rejects.toBeInstanceOf(Refused);
+    expect(s.keys.events).toEqual([]);
+    g.open = true;
+    await s.auth.authenticate(bearer(issueToken('live').token), REQUEST, g.ask);
+    expect([g.asked, s.keys.events.length]).toEqual([2, 1]);
+  });
+
+  it('asks once for a refused key, before the lookup and not again before the record', async () => {
+    const s = setup();
+    const g = gate();
+    const result = await s.auth.authenticate(bearer(issueToken('test').token), REQUEST, g.ask);
+    expect(result).toEqual({ ok: false, code: 'TOKEN_INVALID' });
+    expect([g.asked, s.keys.finds, s.keys.events.length]).toEqual([1, 1, 1]);
+  });
+
+  it('asks once for a good key it has to look up, and lets it in', async () => {
+    const s = setup();
+    const { secret } = await s.issue();
+    const g = gate();
+    expect((await s.auth.authenticate(bearer(secret), REQUEST, g.ask)).ok).toBe(true);
+    expect([g.asked, s.keys.finds, s.keys.touches]).toEqual([1, 1, 1]);
+  });
+
+  it('never asks for a key settled in memory: malformed, from a web page, or good and cached', async () => {
+    const s = setup();
+    const { secret } = await s.issue();
+    await s.auth.authenticate(bearer(secret), REQUEST);
+    const g = gate(false);
+    expect((await s.auth.authenticate(bearer(secret), REQUEST, g.ask)).ok).toBe(true);
+    expect(await s.auth.authenticate(bearer(withBadChecksum(secret)), REQUEST, g.ask)).toEqual({
+      ok: false,
+      code: 'TOKEN_MALFORMED',
+    });
+    expect(
+      await s.auth.authenticate(
+        { authorization: `Bearer ${secret}`, origin: 'https://evil.example' },
+        REQUEST,
+        g.ask,
+      ),
+    ).toEqual({ ok: false, code: 'ORIGIN_NOT_ALLOWED' });
+    expect(g.asked).toBe(0);
+  });
+
+  it('asks for a cached key sent with the wrong secret, since refusing it writes a record', async () => {
+    const s = setup();
+    const { secret } = await s.issue();
+    await s.auth.authenticate(bearer(secret), REQUEST);
+    const g = gate(false);
+    await expect(s.auth.authenticate(bearer(forge(secret)), REQUEST, g.ask)).rejects.toBeInstanceOf(
+      Refused,
+    );
+    expect([g.asked, s.keys.finds, s.keys.events.length]).toEqual([1, 1, 0]);
+  });
+});
+
 describe('logs', () => {
   it('never carry a key, its prefix or its hash, on any path', async () => {
     const s = setup();

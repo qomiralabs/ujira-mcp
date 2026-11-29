@@ -35,6 +35,7 @@ import { errorEnvelopeSchema } from '../errors.js';
 import { embedSessionRoutes } from './embed-sessions.js';
 import {
   EMBED_WIDGET_PATHS,
+  REFUSAL_CHECKS_BURST,
   embedAuthenticate,
   embedRefusalOrigin,
   embedWidgetApiError,
@@ -145,6 +146,7 @@ function harness(
     ...proofsOver,
   };
   const store = { finds: 0, down: false };
+  const clock = { now: Date.now() };
   const authenticator = createEmbedAuthenticator({
     store: {
       find: (hash) => {
@@ -186,7 +188,7 @@ function harness(
       }),
     ],
     crossOrigin: EMBED_WIDGET_PATHS,
-    refusalOrigin: embedRefusalOrigin(authenticator, log),
+    refusalOrigin: embedRefusalOrigin(authenticator, log, { now: () => clock.now }),
     log,
     ...(options.addressBudget === undefined
       ? {}
@@ -221,7 +223,7 @@ function harness(
       body: text === '' ? undefined : (JSON.parse(text) as unknown),
     };
   };
-  return { token: issued.token, lookup, live, store, added, proved, lines, send };
+  return { token: issued.token, lookup, live, store, clock, added, proved, lines, send };
 }
 
 function codeOf(body: unknown): string {
@@ -648,6 +650,35 @@ describe('a refusal made before the route ran', () => {
     expect(failed).toHaveLength(1);
     expect(failed[0]).toContain('reason=connect_failed');
     expect(failed[0]).not.toContain(token);
+  });
+
+  it('stops looking up forged tokens for a 429 once its address has spent a few checks', async () => {
+    const { token, store, clock, send } = harness({}, {}, { addressBudget: 0 });
+    const forged = () => allowed(issueEmbedToken('test').token);
+    for (let i = 0; i < 50; i += 1) {
+      const answer = await send('GET', '/v1/embed/onboarding', forged());
+      expect(answer.status).toBe(429);
+      expect(answer.headers.get('access-control-allow-origin')).toBeNull();
+    }
+    expect(store.finds).toBe(REFUSAL_CHECKS_BURST);
+    // The page its token allows hears nothing readable either, until a check is free again.
+    const spent = await send('GET', '/v1/embed/onboarding', allowed(token));
+    expect(spent.headers.get('access-control-allow-origin')).toBeNull();
+    expect(store.finds).toBe(REFUSAL_CHECKS_BURST);
+    clock.now += 1_000;
+    expectReadable((await send('GET', '/v1/embed/onboarding', allowed(token))).headers, SHOP);
+    expect(store.finds).toBe(REFUSAL_CHECKS_BURST + 1);
+  });
+
+  it('checks a token for a refusal the address budget let through, one check per request', async () => {
+    const { token, lookup, store, send } = harness({}, {}, { addressBudget: 20 });
+    const path = `/v1/embed/recipients/${lookup.recipientId}/methods`;
+    for (let i = 0; i < 12; i += 1) {
+      const answer = await send('POST', path, allowed(token), {});
+      expect(answer.status).toBe(400);
+      expectReadable(answer.headers, SHOP);
+    }
+    expect(store.finds).toBe(12);
   });
 
   it('answers a preflight the same, whoever asks', async () => {

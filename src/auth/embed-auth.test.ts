@@ -122,6 +122,27 @@ describe('embed token authentication', () => {
     expect(asked).toHaveLength(2);
   });
 
+  it('asks before the lookup only, and a refusal there stops it with nothing looked up', async () => {
+    const { token, asked, authenticate } = world();
+    let gates = 0;
+    const closed = (): Promise<void> => {
+      gates += 1;
+      return Promise.reject(new RangeError('no checks left'));
+    };
+    const allowed = credentials({ authorization: `Bearer ${token}`, origin: SHOP });
+    await expect(authenticate(allowed, closed)).rejects.toBeInstanceOf(RangeError);
+    expect([gates, asked.length]).toEqual([1, 0]);
+    const malformed = credentials({ authorization: `Bearer ${token}x`, origin: SHOP });
+    expect(await authenticate(malformed, closed)).toEqual({ ok: false, code: 'TOKEN_INVALID' });
+    expect(gates).toBe(1);
+    const open = (): Promise<void> => {
+      gates += 1;
+      return Promise.resolve();
+    };
+    expect((await authenticate(allowed, open)).ok).toBe(true);
+    expect([gates, asked.length]).toEqual([2, 1]);
+  });
+
   it('takes the page origin from Origin first, then from a same origin read only', () => {
     expect(pageOrigin(credentials({ origin: SHOP, fetchSite: 'same-origin' }), APP)).toBe(SHOP);
     expect(pageOrigin(credentials({ fetchSite: 'same-origin' }), APP)).toBe(APP);

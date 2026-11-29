@@ -12,6 +12,13 @@
 // A key that fails on its environment or at the lookup is recorded as a security
 // event, by its public prefix only. A malformed one has no prefix worth keeping.
 //
+// The checksum stops typos, not anyone trying: a well formed key costs nothing
+// to make. So a caller can pass `beforeStore`, which is asked once, right before
+// a check would first touch the store, and can stop it there by throwing. The
+// rate limit spends the client address's budget in it, so a flood of made up
+// keys stops costing lookups and records once that budget is gone. A check
+// that settles in memory, a good key in the cache included, never asks.
+//
 // A good lookup is cached for at most 30 seconds, so a key revoked on another
 // instance stops working within that time everywhere. A hit still has its
 // secret compared, because the cache is keyed by the public prefix.
@@ -67,8 +74,18 @@ export interface TokenCredentials {
   readonly origin: string | null;
 }
 
+/**
+ * Asked once, right before a check would first read or write the store.
+ * Whatever it throws stops the check there and comes out of it unchanged.
+ */
+export type BeforeStore = () => Promise<void>;
+
 export interface TokenAuthenticator {
-  authenticate(credentials: TokenCredentials, requestId: string): Promise<TokenAuthResult>;
+  authenticate(
+    credentials: TokenCredentials,
+    requestId: string,
+    beforeStore?: BeforeStore,
+  ): Promise<TokenAuthResult>;
   /** Drops a key from this instance's cache, so a key revoked here stops here at once. */
   forget(prefix: string): void;
 }
@@ -195,7 +212,14 @@ export function createTokenAuthenticator(options: TokenAuthOptions): TokenAuthen
       cache.delete(prefix);
     },
 
-    authenticate: async (credentials, requestId) => {
+    authenticate: async (credentials, requestId, beforeStore) => {
+      let asked = false;
+      const reachStore = async (): Promise<void> => {
+        if (asked || beforeStore === undefined) return;
+        asked = true;
+        await beforeStore();
+      };
+
       if (credentials.origin !== null && !origins.has(credentials.origin)) {
         return refuse('ORIGIN_NOT_ALLOWED', requestId);
       }
@@ -203,18 +227,24 @@ export function createTokenAuthenticator(options: TokenAuthOptions): TokenAuthen
       const parsed = presented === undefined ? null : parseToken(presented);
       if (parsed === null) return refuse('TOKEN_MALFORMED', requestId);
       if (parsed.environment !== options.environment) {
+        await reachStore();
         await report({ kind: 'token_env_mismatch', tokenPrefix: parsed.prefix }, requestId);
         return refuse('TOKEN_ENVIRONMENT_MISMATCH', requestId);
       }
 
       const at = now().getTime();
       const cached = fresh(parsed.prefix, at);
-      const lookup = cached?.lookup ?? (await options.store.find(parsed.prefix));
+      let lookup = cached?.lookup;
+      if (lookup === undefined) {
+        await reachStore();
+        lookup = await options.store.find(parsed.prefix);
+      }
 
       // Every check runs whichever failed, so the time taken says nothing either.
       const secretOk = secretMatches(parsed.secret, lookup?.secretSha256);
       const live = lookup?.revokedAt === null && lookup.expiresAt.getTime() > at;
       if (lookup === undefined || !secretOk || !live) {
+        await reachStore();
         await report({ kind: 'token_invalid', tokenPrefix: parsed.prefix }, requestId);
         return refuse('TOKEN_INVALID', requestId);
       }

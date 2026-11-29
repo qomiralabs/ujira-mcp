@@ -7,6 +7,14 @@
 // session, no credential, or a key that is not valid, spends the budget of
 // the client address it came from: sending junk keys earns no fresh bucket.
 //
+// A well formed key is free to make up, so checking one is where a flood
+// would cost the most: a lookup and a security event each. Any check that
+// has to reach the store first spends a token of the client address's
+// budget, and once that budget is gone the request is refused with no lookup
+// and no record. Only a good key already in this instance's cache skips the
+// address, so a busy server stays on its key's budget alone; one the cache
+// has not seen spends a token of both, once per cache window.
+//
 // The key is checked once, here, and the route's authenticate reuses the
 // answer, so a refused key is recorded once and a good one costs one lookup.
 //
@@ -28,7 +36,11 @@ import { routePath } from 'hono/route';
 
 import type { RateLimitDecision, RateLimiter } from '../auth/rate-limit.js';
 import { rateLimitHeaders } from '../auth/rate-limit.js';
-import { presentsApiKey, type TokenAuthenticator } from '../auth/token-auth.js';
+import {
+  presentsApiKey,
+  type TokenAuthenticator,
+  type TokenAuthResult,
+} from '../auth/token-auth.js';
 import { DatabaseUnavailableError } from '../db/index.js';
 import { addLogContext, logLine } from '../log.js';
 import type { KeyCheck, V1Context, V1Env } from './context.js';
@@ -53,14 +65,40 @@ function routeOf(c: V1Context): string {
   return routePath(c, -1);
 }
 
+/** Thrown from the key check's store gate, to carry the address's refusal out of it. */
+class AddressRefused extends Error {
+  override readonly name = 'AddressRefused';
+  constructor(readonly decision: RateLimitDecision) {
+    super('the client address is out of budget');
+  }
+}
+
 async function decide(o: V1RateLimit, c: V1Context): Promise<RateLimitDecision> {
+  // Taken at most once, however many times it is asked for.
+  let address: Promise<RateLimitDecision> | undefined;
+  const byAddress = (): Promise<RateLimitDecision> =>
+    (address ??= o.limiter.forAddress(clientOf(c)));
+
   const authorization = c.req.header('authorization');
   // Only a header shaped like an API key is checked here. Anything else, an
   // embed token or plain junk, is counted by address and authenticated by the
   // route as before, so the widget's calls are not logged as refused keys.
   if (authorization !== undefined && presentsApiKey(authorization)) {
     const origin = c.req.header('origin') ?? null;
-    const result = await o.tokens.authenticate({ authorization, origin }, c.get('requestId'));
+    let result: TokenAuthResult;
+    try {
+      result = await o.tokens.authenticate(
+        { authorization, origin },
+        c.get('requestId'),
+        async () => {
+          const decision = await byAddress();
+          if (!decision.allowed) throw new AddressRefused(decision);
+        },
+      );
+    } catch (error) {
+      if (error instanceof AddressRefused) return error.decision;
+      throw error;
+    }
     const check: KeyCheck = { tokens: o.tokens, authorization, origin, result };
     c.set('keyCheck', check);
     if (result.ok) {
@@ -69,7 +107,7 @@ async function decide(o: V1RateLimit, c: V1Context): Promise<RateLimitDecision> 
       return o.limiter.forKey(tenant.tokenId);
     }
   }
-  return o.limiter.forAddress(clientOf(c));
+  return byAddress();
 }
 
 export function rateLimitMiddleware(
@@ -89,6 +127,7 @@ export function rateLimitMiddleware(
     }
     const headers = headersOf(decision);
     if (!decision.allowed) {
+      c.set('rateLimited', decision.kind);
       log(
         logLine('v1_rate_limited', {
           requestId,

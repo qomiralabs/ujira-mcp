@@ -151,23 +151,26 @@ describe('the budget per API key', () => {
     const owner = await h.member('owner');
     const keyA = await h.keyFor(owner, ['payouts:read']);
     const keyB = await h.keyFor(owner, ['payouts:read']);
+    // The server using the keys, not the dashboard that made them, whose
+    // address has spent most of its budget doing so.
+    const client = '198.51.100.3';
 
-    const first = await h.request('GET', '/v1/probe', { key: keyA });
+    const first = await h.request('GET', '/v1/probe', { key: keyA, client });
     expect(first.status).toBe(200);
     expect(first.headers.get('ratelimit-limit')).toBe('2');
     expect(first.headers.get('ratelimit-remaining')).toBe('1');
     expect(first.headers.get('retry-after')).toBeNull();
-    expect((await h.request('GET', '/v1/probe', { key: keyA })).status).toBe(200);
-    expectRefused(await h.request('GET', '/v1/probe', { key: keyA }));
+    expect((await h.request('GET', '/v1/probe', { key: keyA, client })).status).toBe(200);
+    expectRefused(await h.request('GET', '/v1/probe', { key: keyA, client }));
     // The budget is the key's: another address does not get a fresh one.
     expectRefused(await h.request('GET', '/v1/probe', { key: keyA, client: '198.51.100.4' }));
 
-    const other = await h.request('GET', '/v1/probe', { key: keyB });
+    const other = await h.request('GET', '/v1/probe', { key: keyB, client });
     expect(other.status).toBe(200);
     expect(other.headers.get('ratelimit-remaining')).toBe('1');
 
     h.clock.now += 1_000;
-    expect((await h.request('GET', '/v1/probe', { key: keyA })).status).toBe(200);
+    expect((await h.request('GET', '/v1/probe', { key: keyA, client })).status).toBe(200);
   });
 
   it('logs the refusal with the budget that ran out and the tenant, never the key or the address', async () => {
@@ -261,9 +264,59 @@ describe('the budget per client address', () => {
     expectRefused(await junk());
     // Without a key the same address is out of budget as well.
     expectRefused(await h.request('GET', '/v1/openapi.json', { client }));
-    // Each refused key is looked up and recorded once, not again by the route.
-    expect(h.keys.events).toHaveLength(4);
-    expect(h.keys.finds).toBe(4);
+    // Each refused key within the budget is looked up and recorded once, not
+    // again by the route, and the one past it not at all.
+    expect(h.keys.events).toHaveLength(3);
+    expect(h.keys.finds).toBe(3);
+  });
+
+  it('stops looking up and recording forged keys once their address is out of budget', async () => {
+    const h = limited();
+    const client = '198.51.100.15';
+    const forged = () => h.request('GET', '/v1/probe', { key: issueToken('test').token, client });
+    const live = () => h.request('GET', '/v1/probe', { key: issueToken('live').token, client });
+    for (let i = 0; i < 3; i += 1) expect(codeOf(await forged())).toBe('TOKEN_INVALID');
+    for (let i = 0; i < 50; i += 1) expectRefused(await (i % 2 === 0 ? forged() : live()));
+    expect(h.keys.finds).toBe(3);
+    expect(h.keys.events).toHaveLength(3);
+    expect(h.buckets.keys.size).toBe(1);
+    expect(refusals(h.lines)).toHaveLength(50);
+    expect(refusals(h.lines).every((l) => l.includes('limit=client_address'))).toBe(true);
+    expect(h.lines.filter((l) => l.startsWith('event=token_refused'))).toHaveLength(3);
+    // Once the bucket refills, a key is checked again.
+    h.clock.now += 1_000;
+    expect(codeOf(await forged())).toBe('TOKEN_INVALID');
+    expect([h.keys.finds, h.keys.events.length]).toEqual([4, 4]);
+  });
+
+  it('lets a good key it has cached past an address that is out of budget, on its own budget', async () => {
+    const h = limited();
+    const owner = await h.member('owner');
+    const key = await h.keyFor(owner, ['payouts:read']);
+    const client = '198.51.100.16';
+    const forged = () => h.request('GET', '/v1/probe', { key: issueToken('test').token, client });
+    expect((await h.request('GET', '/v1/probe', { key, client })).status).toBe(200);
+    for (let i = 0; i < 2; i += 1) expect(codeOf(await forged())).toBe('TOKEN_INVALID');
+    expectRefused(await h.request('GET', '/v1/openapi.json', { client }));
+    const answer = await h.request('GET', '/v1/probe', { key, client });
+    expect(answer.status).toBe(200);
+    expect(answer.headers.get('ratelimit-limit')).toBe('2');
+    expect(answer.headers.get('ratelimit-remaining')).toBe('0');
+  });
+
+  it('refuses a good key it has not cached while its address is out of budget, with no lookup', async () => {
+    const h = limited();
+    const owner = await h.member('owner');
+    const key = await h.keyFor(owner, ['payouts:read']);
+    const client = '198.51.100.17';
+    for (let i = 0; i < 3; i += 1) await h.request('GET', '/v1/openapi.json', { client });
+    const before = h.keys.finds;
+    const answer = await h.request('GET', '/v1/probe', { key, client });
+    expectRefused(answer);
+    expect(answer.headers.get('ratelimit-limit')).toBe('3');
+    expect(h.keys.finds).toBe(before);
+    h.clock.now += 1_000;
+    expect((await h.request('GET', '/v1/probe', { key, client })).status).toBe(200);
   });
 
   it('counts a bearer that is not an API key by address and leaves it to the route', async () => {

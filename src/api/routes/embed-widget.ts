@@ -15,6 +15,7 @@ import { routePath } from 'hono/route';
 import { z } from 'zod';
 
 import type { AuthenticateEmbed, EmbedCaller, EmbedCredentials } from '../../auth/embed-auth.js';
+import { createLocalBudget } from '../../auth/local-budget.js';
 import { DatabaseUnavailableError } from '../../db/index.js';
 import { EmbedError, WALLET_METHOD, type EmbedOnboardingService } from '../../identity/embed.js';
 import { WalletProofError, type WalletProofService } from '../../identity/wallet-proof.js';
@@ -22,6 +23,7 @@ import { addLogContext, logLine } from '../../log.js';
 import type { V1Context } from '../context.js';
 import { ApiError } from '../errors.js';
 import { defineRoute, type Route } from '../route.js';
+import { clientOf } from '../session.js';
 
 /** What the app answers a CORS preflight on, as Hono patterns. */
 export const EMBED_WIDGET_PATHS = ['/v1/embed/onboarding', '/v1/embed/recipients/*'] as const;
@@ -56,6 +58,20 @@ export function embedAuthenticate(
   };
 }
 
+/**
+ * Token checks for a 429 an address may have made after its budget ran out:
+ * enough for a widget that retries when told to, and a bound on what a flood
+ * can make the store do.
+ */
+export const REFUSAL_CHECKS_BURST = 5;
+const REFUSAL_CHECKS_PER_SECOND = 1;
+const REFUSAL_CHECKS_MAX_ADDRESSES = 10_000;
+
+/** Stops a refusal's token check before the store, when its address has none left. */
+class NoChecksLeft extends Error {
+  override readonly name = 'NoChecksLeft';
+}
+
 function credentialsOf(c: V1Context, origin: string | null): EmbedCredentials {
   return {
     authorization: c.req.header('authorization') ?? null,
@@ -71,21 +87,42 @@ function credentialsOf(c: V1Context, origin: string | null): EmbedCredentials {
  * nothing here, since the page will hear that from the route once it may
  * call again.
  *
+ * A refusal the address budget let through is checked like the request it
+ * was, once. The address budget's own 429 is checked only while the address
+ * has a check left in a small budget of its own, kept in this process, so
+ * a flood of made up tokens from one address past its limit stops costing
+ * lookups after a few. A widget that waits as told still reads its 429.
+ *
  * When the store cannot be reached the refusal still stands, unreadable,
  * and the outage is logged rather than turning a 429 into a 503.
  */
 export function embedRefusalOrigin(
   authenticate: AuthenticateEmbed,
   log: (line: string) => void,
+  options: { readonly now?: () => number } = {},
 ): (c: V1Context) => Promise<string | undefined> {
+  const checks = createLocalBudget(
+    {
+      capacity: REFUSAL_CHECKS_BURST,
+      refillPerSecond: REFUSAL_CHECKS_PER_SECOND,
+      maxKeys: REFUSAL_CHECKS_MAX_ADDRESSES,
+    },
+    options.now,
+  );
   return async (c) => {
     // A page on its own origin, the hosted invite page, needs no CORS.
     const origin = c.req.header('origin');
     if (origin === undefined) return undefined;
+    const beforeStore =
+      c.get('rateLimited') === 'client_address'
+        ? (): Promise<void> =>
+            checks.take(clientOf(c)) ? Promise.resolve() : Promise.reject(new NoChecksLeft())
+        : undefined;
     try {
-      const result = await authenticate(credentialsOf(c, origin));
+      const result = await authenticate(credentialsOf(c, origin), beforeStore);
       return result.ok ? result.origin : undefined;
     } catch (error) {
+      if (error instanceof NoChecksLeft) return undefined;
       if (!(error instanceof DatabaseUnavailableError)) throw error;
       log(
         logLine('v1_refusal_cors_failed', {

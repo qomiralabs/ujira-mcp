@@ -3,6 +3,7 @@
 
 import type { Context } from 'hono';
 
+import type { RateLimitKind } from '../auth/rate-limit.js';
 import type { TokenAuthenticator, TokenAuthResult } from '../auth/token-auth.js';
 
 export const REQUEST_ID_HEADER = 'Ujira-Request-Id';
@@ -44,6 +45,11 @@ export interface V1Variables {
    */
   corsChecked?: boolean;
   keyCheck: KeyCheck | undefined;
+  /**
+   * The budget the rate limit refused this request on, if it did. A refusal
+   * on the client address's budget gets no more store work than it must.
+   */
+  rateLimited?: RateLimitKind;
 }
 
 export interface V1Env {

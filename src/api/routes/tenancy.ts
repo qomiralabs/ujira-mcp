@@ -78,6 +78,11 @@ function toApiError(error: unknown): unknown {
       return new ApiError('FORBIDDEN', 'Your role cannot create projects here');
     case 'SESSION_INVALID':
       return new ApiError('SESSION_INVALID', 'Sign in again');
+    // The service's own sentence, which names the configured limit and
+    // nothing the caller sent.
+    case 'PRINCIPAL_LIMIT_REACHED':
+    case 'PROJECT_LIMIT_REACHED':
+      return new ApiError(error.code, error.message);
   }
 }
 
@@ -107,12 +112,12 @@ export function tenancyRoutes(o: TenancyRouteOptions): Route[] {
     operationId: 'createPrincipal',
     summary: 'Create an organisation',
     description:
-      'Creates the principal and its first project, Main, and makes the signed in person its owner.',
+      'Creates the principal and its first project, Main, and makes the signed in person its owner. A wallet that already owns as many principals as one wallet may answers PRINCIPAL_LIMIT_REACHED.',
     tags: ['tenancy'],
     body: z.object({ name }).strict(),
     status: 201,
     response: z.object({ principal: principalView, project: projectView }).strict(),
-    errors: ['SESSION_INVALID', 'ORIGIN_NOT_ALLOWED', 'DB_UNAVAILABLE'],
+    errors: ['SESSION_INVALID', 'ORIGIN_NOT_ALLOWED', 'PRINCIPAL_LIMIT_REACHED', 'DB_UNAVAILABLE'],
     handler: async ({ body }, c) => {
       const actor = await actorOf(c, session, true);
       const created = await tenancyCall(() =>
@@ -144,12 +149,19 @@ export function tenancyRoutes(o: TenancyRouteOptions): Route[] {
     operationId: 'createProject',
     summary: 'Create a project',
     description:
-      'Owners and admins of the principal may create projects. A principal the person does not belong to answers NOT_FOUND.',
+      'Owners and admins of the principal may create projects. A principal the person does not belong to answers NOT_FOUND, and one that already has as many projects as it may answers PROJECT_LIMIT_REACHED.',
     tags: ['tenancy'],
     body: z.object({ principalId, name }).strict(),
     status: 201,
     response: z.object({ project: projectView }).strict(),
-    errors: ['SESSION_INVALID', 'ORIGIN_NOT_ALLOWED', 'FORBIDDEN', 'NOT_FOUND', 'DB_UNAVAILABLE'],
+    errors: [
+      'SESSION_INVALID',
+      'ORIGIN_NOT_ALLOWED',
+      'FORBIDDEN',
+      'NOT_FOUND',
+      'PROJECT_LIMIT_REACHED',
+      'DB_UNAVAILABLE',
+    ],
     handler: async ({ body }, c) => {
       const actor = await actorOf(c, session, true);
       const project = await tenancyCall(() =>

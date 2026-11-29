@@ -214,6 +214,7 @@ export {
 } from './repositories/recipients.js';
 export {
   feeSponsorships,
+  type FeeCap,
   type NewSponsoredFee,
   type SettledFee,
   type SponsoredFeeReservation,

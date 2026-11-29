@@ -53,6 +53,15 @@ export const entryPoints = {
     return { principalId: row.principal_id, projectId: row.project_id, memberId: row.member_id };
   },
 
+  // Puts the principal creates of one owner wallet in order until the
+  // transaction ends, so two at once cannot both count under a limit on how
+  // many that wallet owns. Takes no row and reads nothing.
+  lockOwner: async (db: Tx, ownerWallet: string): Promise<void> => {
+    await sql`
+      select pg_advisory_xact_lock(hashtextextended(${`ujira.principal_owner|${ownerWallet}`}, 0))
+    `.execute(db);
+  },
+
   // The token the prefix names, whatever its tenant, or undefined. The
   // caller compares the secret's hash in constant time and checks expiry
   // and revocation before trusting the tenant it names.

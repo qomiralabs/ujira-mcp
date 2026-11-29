@@ -213,7 +213,9 @@ describe('grants on ujira', () => {
     expect(columns.rows.map((row) => row.column_name)).toEqual(['role', 'status']);
   });
 
-  it('lets the app move a fee sponsorship and its day total, and never whose it is or which transaction', async () => {
+  // The member a sponsorship charges can change when a released envelope is
+  // sent again by someone else; its key keeps that member in the same principal.
+  it('lets the app move a fee sponsorship and its day total, and never its tenant or which transaction', async () => {
     const columns = await client.query<{ table_name: string; column_name: string }>(
       `select table_name::text as table_name, column_name::text as column_name
          from information_schema.column_privileges
@@ -227,6 +229,7 @@ describe('grants on ujira', () => {
       'fee_sponsorships.charged_stroops',
       'fee_sponsorships.day',
       'fee_sponsorships.max_fee_stroops',
+      'fee_sponsorships.member_id',
       'fee_sponsorships.status',
     ]);
   });
@@ -422,6 +425,8 @@ describe('grants on ujira', () => {
         'function ujira.console_tenant(text,text,text)',
         'function ujira.create_principal(text,text,text,text)',
         'function ujira.embed_session_resolve(bytea)',
+        'function ujira.fee_sponsor_shared_lock(text,date)',
+        'function ujira.principal_project_count()',
         'function ujira.session_create(bytea,text,integer,integer)',
         'function ujira.session_principals(bytea)',
         'function ujira.session_projects(bytea)',
@@ -470,6 +475,7 @@ describe('roles', () => {
     expect(roles.rows.map((role) => role.rolname)).toEqual([
       'ujira_app',
       'ujira_fn_audit',
+      'ujira_fn_caps',
       'ujira_fn_console',
       'ujira_fn_principals',
       'ujira_fn_rate_limits',
@@ -572,7 +578,11 @@ describe('roles', () => {
       'ujira.create_principal(text,text,text,text)': 'ujira_fn_principals',
       'ujira.embed_session_resolve(bytea)': 'ujira_fn_tokens',
       'ujira.embed_sessions_delete_expired(integer)': 'ujira_fn_tokens',
+      'ujira.fee_sponsor_shared_add(uuid,date,bigint)': 'ujira_fn_caps',
+      'ujira.fee_sponsor_shared_count()': 'ujira_fn_caps',
+      'ujira.fee_sponsor_shared_lock(text,date)': 'ujira_fn_caps',
       'ujira.idempotency_keys_delete_expired(integer)': 'ujira_retention',
+      'ujira.principal_project_count()': 'ujira_fn_caps',
       'ujira.rate_limit_buckets_delete_refilled(integer)': 'ujira_retention',
       'ujira.reconcile_targets(integer,timestamp with time zone,uuid,integer)':
         'ujira_fn_reconcile',

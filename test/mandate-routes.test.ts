@@ -487,12 +487,17 @@ describe('POST /v1/signing/submit', () => {
 
   it('fee bumps the signed envelope, charged to the principal, and stops at the daily cap', async () => {
     const charged: string[] = [];
+    // The signed in wallet is who the member cap charges.
+    const wallets = new Set<string>();
     let refuse = false;
     const ledger: FeeLedger = {
       reserve: (tenant, entry): Promise<FeeReservation> => {
         charged.push(`${tenant.principalId}:${entry.innerTxHash}`);
+        wallets.add(entry.memberWallet);
         return Promise.resolve(
-          refuse ? { kind: 'capped', used: entry.dailyCap } : { kind: 'reserved', used: 1n },
+          refuse
+            ? { kind: 'capped', cap: 'principal', used: entry.dailyCap }
+            : { kind: 'reserved', used: 1n },
         );
       },
       settle: () => Promise.resolve(true),
@@ -508,6 +513,7 @@ describe('POST /v1/signing/submit', () => {
     expect(sent.json?.['txHash']).toBe(Buffer.from(bump.hash()).toString('hex'));
     const inner = Buffer.from(bump.innerTransaction.hash()).toString('hex');
     expect(charged).toEqual([`${context.principalId}:${inner}`]);
+    expect([...wallets]).toEqual([expect.stringMatching(/^G[A-Z2-7]{55}$/)]);
     expect(h.store.mandateRows.size).toBe(1);
 
     refuse = true;

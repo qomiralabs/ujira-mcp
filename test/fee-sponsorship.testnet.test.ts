@@ -123,13 +123,18 @@ describe.skipIf(!on)('fee sponsorship on testnet', () => {
       const submitter = new SponsoredSubmitter({
         adapter,
         ledger,
-        settings: { dailyCap: 1_000n * UNIT },
+        settings: {
+          dailyCap: 1_000n * UNIT,
+          memberDailyCap: 1_000n * UNIT,
+          globalDailyCap: 1_000n * UNIT,
+        },
         log: (line) => logs.push(line),
       });
       const { txHash } = await submitter.submit(
         {
           principalId: '00000000-0000-4000-8000-000000000001',
           projectId: '00000000-0000-4000-8000-000000000002',
+          wallet: owner.publicKey(),
         },
         tx.toXdr(),
         req,

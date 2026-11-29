@@ -3,14 +3,18 @@
 
 // Sends the transactions principals sign with the fee paid by UJIRA's fee
 // sponsor, so a principal never needs XLM. Each principal may use the sponsor
-// up to a daily cap, across all of its projects, kept in the database so every
-// instance of the server sees the same total.
+// up to a daily cap, across all of its projects; each signed in member up to
+// a daily cap across every principal they sign for, since one wallet can make
+// several principals; and everyone together up to a daily cap for the whole
+// service, so no number of wallets can drain the sponsor for everyone. The
+// totals are kept in the database so every instance of the server sees the
+// same ones.
 //
 // The fee is reserved at the fee bump's maximum before the transaction leaves
-// and settled at what the network charged once it is final. A principal past
-// its cap gets a refusal that says when the day turns, and nothing is sent.
-// The sponsor's own balance is watched by the server's alert watch, which
-// writes fee_sponsor_low.
+// and settled at what the network charged once it is final. A caller past any
+// cap gets a refusal that says which one and when the day turns, and nothing
+// is sent. The sponsor's own balance is watched by the server's alert watch,
+// which writes fee_sponsor_low.
 
 import { z } from 'zod';
 
@@ -25,18 +29,37 @@ import {
 import { feeSponsorships, type Database, type ProjectContext } from '../db/index.js';
 import { EngineError } from '../errors.js';
 import { errorCode, logLine, type Log } from '../log.js';
-import { FeeSponsorCapError } from './errors.js';
+import { FeeSponsorCapError, type FeeSponsorCapScope } from './errors.js';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
 export interface FeeSponsorSettings {
   /** Stroops each principal may have the sponsor pay in one UTC day. */
   readonly dailyCap: bigint;
+  /** Stroops each signed in member may have it pay in one UTC day, across principals. */
+  readonly memberDailyCap: bigint;
+  /** Stroops the sponsor pays for everyone together in one UTC day. */
+  readonly globalDailyCap: bigint;
 }
 
 // Five XLM a day covers dozens of mandate actions at testnet prices, where a
 // resource fee is well under one XLM, and bounds what one principal can cost.
 export const DEFAULT_FEE_SPONSOR_DAILY_CAP = 50_000_000n;
+
+// Two principals' worth: a person trying UJIRA with more than one organisation
+// is not held back, and one who makes more gains nothing by it.
+export const DEFAULT_FEE_SPONSOR_MEMBER_DAILY_CAP = 100_000_000n;
+
+// A hundred XLM a day, a small part of what testnet friendbot gives a sponsor,
+// so the sponsor outlives a bad day and the low balance alert has time to
+// fire. Raise it with the traffic, not before.
+export const DEFAULT_FEE_SPONSOR_GLOBAL_DAILY_CAP = 1_000_000_000n;
+
+export const DEFAULT_FEE_SPONSOR_SETTINGS: FeeSponsorSettings = {
+  dailyCap: DEFAULT_FEE_SPONSOR_DAILY_CAP,
+  memberDailyCap: DEFAULT_FEE_SPONSOR_MEMBER_DAILY_CAP,
+  globalDailyCap: DEFAULT_FEE_SPONSOR_GLOBAL_DAILY_CAP,
+};
 
 // The network's fees are signed 64 bit integers.
 const INT64_MAX = (1n << 63n) - 1n;
@@ -49,6 +72,8 @@ const stroops = z
 
 const settingsSchema = z.object({
   UJIRA_FEE_SPONSOR_DAILY_CAP: stroops.optional(),
+  UJIRA_FEE_SPONSOR_MEMBER_DAILY_CAP: stroops.optional(),
+  UJIRA_FEE_SPONSOR_GLOBAL_DAILY_CAP: stroops.optional(),
 });
 
 export function loadFeeSponsorSettings(env: Env = process.env): FeeSponsorSettings {
@@ -62,12 +87,23 @@ export function loadFeeSponsorSettings(env: Env = process.env): FeeSponsorSettin
     const names = [...new Set(parsed.error.issues.map((i) => String(i.path[0])))].join(', ');
     throw new EngineError('config_invalid', `${names} must be a whole number of stroops above 0`);
   }
-  return { dailyCap: parsed.data.UJIRA_FEE_SPONSOR_DAILY_CAP ?? DEFAULT_FEE_SPONSOR_DAILY_CAP };
+  const d = parsed.data;
+  return {
+    dailyCap: d.UJIRA_FEE_SPONSOR_DAILY_CAP ?? DEFAULT_FEE_SPONSOR_DAILY_CAP,
+    memberDailyCap: d.UJIRA_FEE_SPONSOR_MEMBER_DAILY_CAP ?? DEFAULT_FEE_SPONSOR_MEMBER_DAILY_CAP,
+    globalDailyCap: d.UJIRA_FEE_SPONSOR_GLOBAL_DAILY_CAP ?? DEFAULT_FEE_SPONSOR_GLOBAL_DAILY_CAP,
+  };
 }
 
 export type FeeReservation =
   | { readonly kind: 'reserved' | 'replay'; readonly used: bigint }
-  | { readonly kind: 'capped'; readonly used: bigint };
+  | { readonly kind: 'capped'; readonly cap: FeeSponsorCapScope; readonly used: bigint };
+
+/** Who a sponsored transaction is for: the tenant, and the signed in wallet sending it. */
+export interface FeePayer extends ProjectContext {
+  /** Null when no wallet is signed in, which the sponsor refuses. */
+  readonly wallet: string | null;
+}
 
 /** Where the daily totals live: the database in the server, memory in tests. */
 export interface FeeLedger {
@@ -78,6 +114,9 @@ export interface FeeLedger {
       readonly day: string;
       readonly maxFee: bigint;
       readonly dailyCap: bigint;
+      readonly memberWallet: string;
+      readonly memberDailyCap: bigint;
+      readonly globalDailyCap: bigint;
     },
   ): Promise<FeeReservation>;
   settle(
@@ -132,18 +171,31 @@ export class SponsoredSubmitter {
 
   /**
    * Checks the envelope against its signing request, then relays it inside a
-   * fee bump charged to the tenant's principal. Throws FeeSponsorCapError past
-   * the cap, before anything is sent, and the adapter's ChainError otherwise.
+   * fee bump charged to the tenant's principal, the signed in member and the
+   * service's day. Throws FeeSponsorCapError past any cap, before anything is
+   * sent, and the adapter's ChainError otherwise.
    */
   submit(
-    tenant: ProjectContext,
+    payer: FeePayer,
     signedXdr: string,
     expected: SigningRequest,
     o: CallOptions,
   ): Promise<SubmitResult> {
+    const { wallet } = payer;
+    // Every route that relays has already refused a caller with no wallet, so
+    // reaching here without one is a bug, not a request to answer.
+    if (wallet === null) {
+      return Promise.reject(new Error('a sponsored transaction needs the wallet that sends it'));
+    }
+    const tenant: ProjectContext = { principalId: payer.principalId, projectId: payer.projectId };
     const at = this.now();
     const day = utcDay(at);
     const { ledger, settings, log } = this.o;
+    const caps: Readonly<Record<FeeSponsorCapScope, bigint>> = {
+      principal: settings.dailyCap,
+      member: settings.memberDailyCap,
+      global: settings.globalDailyCap,
+    };
     const budget: FeeBudget = {
       reserve: async (fee) => {
         const got = await ledger.reserve(tenant, {
@@ -151,19 +203,24 @@ export class SponsoredSubmitter {
           day,
           maxFee: fee.maxFee,
           dailyCap: settings.dailyCap,
+          memberWallet: wallet,
+          memberDailyCap: settings.memberDailyCap,
+          globalDailyCap: settings.globalDailyCap,
         });
         if (got.kind === 'capped') {
+          // Ids and numbers only: the wallet is a person's address.
           log(
             logLine('fee_sponsor_cap_reached', {
               principalId: tenant.principalId,
               projectId: tenant.projectId,
+              cap: got.cap,
               day,
               usedStroops: got.used,
               maxFeeStroops: fee.maxFee,
-              capStroops: settings.dailyCap,
+              capStroops: caps[got.cap],
             }),
           );
-          throw new FeeSponsorCapError(secondsToNextUtcDay(at));
+          throw new FeeSponsorCapError(secondsToNextUtcDay(at), got.cap);
         }
       },
       settle: async (fee, charged) => {

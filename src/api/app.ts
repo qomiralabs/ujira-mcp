@@ -227,9 +227,15 @@ export function createV1App(options: V1AppOptions = {}): V1App {
     // Any route that relays a principal signed transaction can hit the daily
     // fee cap, so it is answered here once rather than in each of them.
     if (error instanceof FeeSponsorCapError) {
-      return errorResponse(c, 'RATE_LIMITED', 429, error.message, undefined, {
-        'retry-after': String(error.retryAfterSeconds),
-      });
+      return errorResponse(
+        c,
+        'RATE_LIMITED',
+        429,
+        error.message,
+        undefined,
+        { 'retry-after': String(error.retryAfterSeconds) },
+        error.reason,
+      );
     }
     if (error instanceof HTTPException) {
       const code = codeForStatus(error.status);

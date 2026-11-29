@@ -62,6 +62,10 @@ export const SEALED_TABLES: Readonly<Record<string, string>> = {
   'ujira.sessions': 'resolves to a tenant, so cannot sit under one',
   // Keyed by a digest of what is limited; the key format refuses a raw id.
   'ujira.rate_limit_buckets': 'counters keyed by digests, with no tenant data',
+  // The fee sponsor's daily totals past one principal, moved only by the
+  // trigger on ujira.fee_sponsorships and read only by its locking function.
+  'ujira.fee_sponsor_member_days': 'a person across principals, counted by the cap functions',
+  'ujira.fee_sponsor_global_days': 'the whole service, counted by the cap functions',
 };
 
 export interface TenantColumns {

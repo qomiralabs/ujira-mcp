@@ -51,20 +51,40 @@ export class InvalidLegsError extends PayoutError {
   }
 }
 
+/** Whose daily fee sponsorship ran out: the principal's, the member's or everyone's. */
+export type FeeSponsorCapScope = 'principal' | 'member' | 'global';
+
+const CAP_MESSAGES: Readonly<Record<FeeSponsorCapScope, string>> = {
+  principal:
+    'The daily network fee allowance for this principal is used up; try again tomorrow (UTC)',
+  member:
+    'The daily network fee allowance for your wallet, across all your organisations, is used up; try again tomorrow (UTC)',
+  global: 'UJIRA has paid all the network fees it covers today; try again tomorrow (UTC)',
+};
+
+// A client branches on this rather than the sentence.
+const CAP_REASONS: Readonly<Record<FeeSponsorCapScope, string>> = {
+  principal: 'FEE_SPONSOR_PRINCIPAL_CAP',
+  member: 'FEE_SPONSOR_MEMBER_CAP',
+  global: 'FEE_SPONSOR_GLOBAL_CAP',
+};
+
 /**
- * The principal has used its daily fee sponsorship, so the transaction was
- * not sent. The API answers it as RATE_LIMITED, with Retry-After.
+ * A daily fee sponsorship cap is used up, so the transaction was not sent.
+ * The API answers it as RATE_LIMITED, with Retry-After and a reason naming
+ * the cap.
  */
 export class FeeSponsorCapError extends PayoutError {
   /** Seconds until the UTC day turns and the cap starts again. */
   readonly retryAfterSeconds: number;
+  readonly scope: FeeSponsorCapScope;
+  readonly reason: string;
 
-  constructor(retryAfterSeconds: number) {
-    super(
-      'FEE_SPONSOR_CAP_REACHED',
-      'The daily network fee allowance for this principal is used up; try again tomorrow (UTC)',
-    );
+  constructor(retryAfterSeconds: number, scope: FeeSponsorCapScope = 'principal') {
+    super('FEE_SPONSOR_CAP_REACHED', CAP_MESSAGES[scope]);
     this.name = 'FeeSponsorCapError';
     this.retryAfterSeconds = retryAfterSeconds;
+    this.scope = scope;
+    this.reason = CAP_REASONS[scope];
   }
 }

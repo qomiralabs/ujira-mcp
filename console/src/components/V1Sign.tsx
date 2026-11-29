@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { useApp } from '../app/context';
-import { errorMessage, errorRequestId } from '../lib/api';
+import { ApiError, errorMessage, errorRequestId } from '../lib/api';
 import { shortAddress } from '../lib/strkey';
 import type { V1Api } from '../lib/v1';
 import { v1Network } from '../lib/mandateV1';
@@ -25,7 +25,13 @@ export type SignPhase =
   | { readonly kind: 'signing'; readonly request: SigningRequest }
   | { readonly kind: 'confirming'; readonly request: SigningRequest }
   | { readonly kind: 'done'; readonly txHash: string; readonly caughtUp: boolean }
-  | { readonly kind: 'error'; readonly error: string; readonly requestId: string | null };
+  | {
+      readonly kind: 'error';
+      readonly error: string;
+      readonly requestId: string | null;
+      /** The server's error code, so a screen can say what else to try. */
+      readonly code: string | null;
+    };
 
 export interface SignJob {
   readonly prepare: () => Promise<SigningRequest>;
@@ -86,7 +92,12 @@ export function useV1Signing(v1: V1Api): Signing {
     (e: unknown) => {
       running.current = false;
       request.current = null;
-      set({ kind: 'error', error: errorMessage(e), requestId: errorRequestId(e) });
+      set({
+        kind: 'error',
+        error: errorMessage(e),
+        requestId: errorRequestId(e),
+        code: e instanceof ApiError ? e.code : null,
+      });
     },
     [set],
   );

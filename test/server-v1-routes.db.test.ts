@@ -69,6 +69,7 @@ beforeAll(async () => {
     network: 'testnet',
     log: (line) => lines.push(line),
     sealer: createSealer(kek),
+    addressKey: randomBytes(32),
     // Friendbot always obliges here; funding failures are the key module's tests.
     agentAccounts: new StellarAgentAccounts({
       network: TESTNET,
@@ -278,6 +279,7 @@ describe('recipients as the web role serves them', () => {
         ...(executor === undefined ? {} : { executor }),
         log: () => undefined,
         sealer: createSealer(kek),
+        addressKey: randomBytes(32),
         agentAccounts: new StellarAgentAccounts({
           network: TESTNET,
           chain: {

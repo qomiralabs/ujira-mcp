@@ -100,6 +100,16 @@ const DEFAULT_CACHE_ENTRIES = 10_000;
 const BEARER = /^Bearer (\S+)$/i;
 const SHA256_BYTES = 32;
 
+/**
+ * Whether an Authorization header holds something shaped like an API key.
+ * Other bearer tokens, such as the embed widget's, are left to their own
+ * authenticator rather than refused here.
+ */
+export function presentsApiKey(authorization: string): boolean {
+  const presented = BEARER.exec(authorization)?.[1];
+  return presented !== undefined && parseToken(presented) !== null;
+}
+
 // Compared against when no key was found, so an unknown prefix costs what a
 // wrong secret costs. No secret hashes to this.
 const NO_SECRET = Buffer.alloc(SHA256_BYTES);

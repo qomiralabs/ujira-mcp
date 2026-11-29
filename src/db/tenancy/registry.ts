@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Qomira Labs
+
+// Where every export of src/db/repositories is accounted for. A repository
+// that runs under a tenant belongs to exactly one cross-tenant matrix, named
+// here, and the matrix takes its list from here, so it fails until each
+// method has a case. A repository that runs under no tenant, and every other
+// export that is not a repository, is listed with the reason. registry.test.ts
+// imports every module in the folder and fails on an export found in none of
+// these lists, so a new repository cannot go unregistered.
+
+import { agentKeys } from '../repositories/agent-keys.js';
+import { audit } from '../repositories/audit.js';
+import { consoleMandates, receiptLog } from '../repositories/console-store.js';
+import { embedSessions, embedSettings } from '../repositories/embed-sessions.js';
+import { feeSponsorships } from '../repositories/fee-sponsorships.js';
+import { idempotencyKeys } from '../repositories/idempotency.js';
+import { jobs, payoutJobQueue } from '../repositories/jobs.js';
+import { mandates } from '../repositories/mandates.js';
+import { outbox, webhookDeliveries, webhookEndpoints } from '../repositories/outbox.js';
+import { unwiredJobQueue } from '../repositories/payout-jobs.js';
+import { payoutStats } from '../repositories/payout-stats.js';
+import { payoutViews } from '../repositories/payout-views.js';
+import { payoutLegs, payouts } from '../repositories/payouts.js';
+import { receipts } from '../repositories/receipts.js';
+import { payoutMethods, recipientPii, recipients } from '../repositories/recipients.js';
+import { signingRequests } from '../repositories/signing-requests.js';
+import { apiTokens, members, principals, projects } from '../repositories/tenancy.js';
+import type { Repositories } from '../testing/cross-tenant.js';
+
+// Each matrix by the file it runs in, src/db/tenancy/<name>.test.ts.
+export const CROSS_TENANT_SUITES = {
+  tenancy: { principals, projects, members, apiTokens },
+  records: { audit, feeSponsorships, idempotencyKeys, outbox, webhookEndpoints, webhookDeliveries },
+  domain: { agentKeys, mandates, recipients, recipientPii, payoutMethods, signingRequests },
+  payouts: { payouts, payoutLegs, receipts, payoutViews, payoutStats },
+  embed: { embedSessions, embedSettings },
+  console: { consoleMandates, receiptLog },
+  jobs: { jobs, payoutJobQueue, unwiredJobQueue },
+} as const satisfies Readonly<Record<string, Repositories>>;
+
+export type SuiteName = keyof typeof CROSS_TENANT_SUITES;
+
+// Every tenant repository, for a check that spans them all.
+export const TENANT_REPOSITORIES: Repositories = Object.assign(
+  {},
+  ...Object.values(CROSS_TENANT_SUITES),
+) as Repositories;
+
+// Repositories that run under no tenant context, keyed module#export.
+export const OUTSIDE_TENANCY: Readonly<Record<string, string>> = {
+  'entry-points#entryPoints':
+    'runs in db.unscoped() before a tenant exists: creating a principal, and finding the tenant a key belongs to',
+  'embed-sessions#embedTokens':
+    'finds the tenant an embed token belongs to, in db.unscoped(), before any tenant is known',
+  'embed-sessions#embedRetention':
+    'the worker prune of lapsed sessions, one definer function across every tenant by design',
+  'sessions#authChallenges':
+    'the sealed table ujira.auth_challenges, issued before anyone is known',
+  'sessions#sessions': 'the sealed table ujira.sessions, which resolves to a tenant',
+  'sessions#authRetention': 'prunes the two sealed sign in tables, which hold no tenant rows',
+  'console-store#consoleTenants':
+    'finds or makes the tenant of a console wallet or mandate, in db.unscoped(), through definer functions, before any tenant is known',
+  'console-store#faucetClaims':
+    'demo.faucet_claims, outside schema ujira: test USDC any wallet may ask for, with no tenant',
+  'jobs#reconcileTargets':
+    'the reconcile sweep, one definer function in db.unscoped() that answers only which tenant to open next',
+  'rate-limits#rateLimits': 'the sealed table ujira.rate_limit_buckets, keyed by digests',
+  'security-events#securityEvents': 'ops.security_events, which holds no tenant data',
+};
+
+// Exports that are not repositories: row mappers, page helpers, errors and
+// constants with functions in them. Keyed module#export.
+export const NOT_REPOSITORIES: Readonly<Record<string, string>> = {
+  'audit#AuditScopeError': 'an error class',
+  'newest-first#newerThan': 'a page condition, run inside a repository query',
+  'newest-first#olderThan': 'a page condition, run inside a repository query',
+  'newest-first#pageKey': 'reads the page cursor off a row',
+  'page#PageRequestError': 'an error class',
+  'page#checkedLimit': 'checks a page size',
+  'page#pageOf': 'cuts a page from rows already read',
+  'payout-jobs#payoutJob': 'builds a job value; queues nothing',
+  'payouts#PayoutConflictError': 'an error class',
+  'payouts#toLeg': 'maps a row already read',
+  'payouts#toPayout': 'maps a row already read',
+  'recipients#PayoutMethodRefusedError': 'an error class',
+  'values#RepositoryInputError': 'an error class',
+  'values#bytesHex32': 'converts a value',
+  'values#hex32Bytes': 'converts a value',
+};

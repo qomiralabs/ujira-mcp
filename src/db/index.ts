@@ -35,6 +35,7 @@ export {
   installJobQueue,
   QUEUE_SCHEMA,
   startJobRunner,
+  type CronJob,
   type JobHandler,
   type JobRunner,
   type JobRunnerOptions,
@@ -44,9 +45,13 @@ export {
   jobs,
   MAX_JOB_ATTEMPTS,
   MAX_JOB_DELAY_SECONDS,
+  MAX_RECONCILE_PAGE,
   PAYOUT_JOB_TASKS,
   payoutJobQueue,
+  reconcileTargets,
   type PayoutJobTask,
+  type ReconcileCursor,
+  type ReconcileTarget,
 } from './repositories/jobs.js';
 export { ConnectionUrl } from './connection-url.js';
 // Exported so a deployment can check which roots it is pinning

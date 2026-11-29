@@ -17,7 +17,9 @@ import { dirname } from 'node:path';
 
 import { createV1App } from '../api/app.js';
 import { nodeHandler } from '../api/node.js';
+import type { V1RateLimit } from '../api/rate-limit.js';
 import type { Route } from '../api/route.js';
+import { loadRateLimitSettings, type RateLimitSettings } from '../auth/rate-limit.js';
 import { loadSignInSettings, type SignInSettings } from '../auth/settings.js';
 import type { WalletProofVerifier } from '../auth/wallet-message.js';
 import type { ChainAdapter } from '../chain/adapter.js';
@@ -34,11 +36,12 @@ import {
 import { createDemo } from '../demo/index.js';
 import { EngineError } from '../errors.js';
 import type { AgentKeyService } from '../keys/agent-keys.js';
-import { requireSealer, sealerFromEnv } from '../keys/settings.js';
+import { requireSealer, requireSubkey, sealerFromEnv } from '../keys/settings.js';
 import { createHttpServer } from '../mcp/http.js';
 import { loadHttpSettings } from '../mcp/public.js';
 import { loadFeeSponsorSettings } from '../payouts/fee-sponsorship.js';
 import type { Sealer } from '../keys/sealer.js';
+import type { Heartbeats } from '../worker/heartbeat.js';
 import { observabilityFromEnv } from './observability.js';
 import type { RoleHandle } from './run.js';
 import { postgresStores } from './stores.js';
@@ -48,6 +51,7 @@ interface SignInWiring {
   readonly routes: Route[];
   readonly crossOrigin: readonly string[];
   readonly agentKeys: AgentKeyService;
+  readonly rateLimit: V1RateLimit;
 }
 
 /** The database settings, read before anything opens. */
@@ -64,6 +68,21 @@ function databaseConfig(env: Env): ReturnType<typeof loadDatabaseConfig> {
   }
 }
 
+/** What sign in needs from the environment, read before the database opens. */
+interface SignInKeys {
+  readonly sealer: Sealer;
+  readonly addressKey: Buffer;
+  readonly rateLimits: RateLimitSettings;
+}
+
+function signInKeys(env: Env): SignInKeys {
+  return {
+    sealer: requireSealer(env, 'UJIRA_SIGN_IN=on'),
+    addressKey: requireSubkey(env, 'rate_limit_address', 'UJIRA_SIGN_IN=on'),
+    rateLimits: loadRateLimitSettings(env),
+  };
+}
+
 /**
  * The /v1 routes that need a database, only when UJIRA_SIGN_IN is on. Keys
  * and recipients are managed from a session, so they cannot be served
@@ -71,7 +90,7 @@ function databaseConfig(env: Env): ReturnType<typeof loadDatabaseConfig> {
  */
 function signInWiring(
   db: Database,
-  sealer: Sealer,
+  keys: SignInKeys,
   settings: Extract<SignInSettings, { readonly enabled: true }>,
   env: Env,
   adapter: ChainAdapter & WalletProofVerifier,
@@ -80,6 +99,7 @@ function signInWiring(
   log: (line: string) => void,
   agentAccounts: AgentAccounts,
 ): SignInWiring {
+  const { sealer, addressKey, rateLimits } = keys;
   return v1Routes({
     db,
     adapter,
@@ -90,6 +110,8 @@ function signInWiring(
     log,
     sealer,
     agentAccounts,
+    addressKey,
+    rateLimits,
   });
 }
 
@@ -171,11 +193,16 @@ function listen(server: Server, port: number, host: string): Promise<void> {
   });
 }
 
-/** Builds everything the web role serves from `env`, listens, and resolves once it does. */
+/**
+ * Builds everything the web role serves from `env`, listens, and resolves once
+ * it does. `heartbeats` is the record the worker role beats when it runs in
+ * the same process; the deep health check reads it.
+ */
 export async function startWeb(
   env: Env,
   log: (line: string) => void,
   graceMs: number = WEB_GRACE_MS,
+  heartbeats?: Heartbeats,
 ): Promise<RoleHandle> {
   // First, so a demo asked for on another network stops the server before anything else.
   const withDemo = demoFeatures(env);
@@ -185,6 +212,8 @@ export async function startWeb(
   const settings = loadSettings(env);
   const http = loadHttpSettings(env);
   const signInSettings = loadSignInSettings(env);
+  // Read even while sign in is off, so a bad limit is found when it is set.
+  loadRateLimitSettings(env);
   const postgresStore = settings.store === 'postgres';
   if (!postgresStore) checkReceiptsWritable(settings.receiptsPath);
   // Sign in and the Postgres store share one database, opened only when either
@@ -192,7 +221,7 @@ export async function startWeb(
   // Every setting is read first, so a missing one stops the server with
   // nothing open.
   const dbConfig = signInSettings.enabled || postgresStore ? databaseConfig(env) : undefined;
-  const sealer = signInSettings.enabled ? requireSealer(env, 'UJIRA_SIGN_IN=on') : undefined;
+  const keys = signInSettings.enabled ? signInKeys(env) : undefined;
   const db = dbConfig === undefined ? undefined : createDatabase(dbConfig);
   const stores = postgresStore && db !== undefined ? postgresStores({ db, settings }) : undefined;
   const demo = withDemo ? createDemo({ base: settings, env, log }) : undefined;
@@ -208,7 +237,13 @@ export async function startWeb(
     await db?.close();
     throw error;
   }
-  const observe = observabilityFromEnv({ env, settings, wiring, log });
+  const observe = observabilityFromEnv({
+    env,
+    settings,
+    wiring,
+    log,
+    ...(heartbeats === undefined ? {} : { heartbeats }),
+  });
   const { routes, keepAlive } = consoleFromEnv({
     base: settings,
     wiring,
@@ -219,11 +254,11 @@ export async function startWeb(
     ...(demo === undefined ? {} : { extend: (parts) => demo.console(parts) }),
   });
   const signIn =
-    db === undefined || sealer === undefined || !signInSettings.enabled
+    db === undefined || keys === undefined || !signInSettings.enabled
       ? undefined
       : signInWiring(
           db,
-          sealer,
+          keys,
           signInSettings,
           env,
           wiring.adapter,
@@ -236,11 +271,14 @@ export async function startWeb(
     settings: http,
     log,
     extra: routes,
+    // With sign in off, /v1 serves only the ping and the OpenAPI document,
+    // which need no database, and there is none to keep buckets in.
     v1: nodeHandler(
       createV1App({
         log,
         routes: signIn?.routes ?? [],
         crossOrigin: signIn?.crossOrigin ?? [],
+        ...(signIn === undefined ? {} : { rateLimit: signIn.rateLimit }),
       }).app,
     ),
     deepHealth: observe.deepHealth,

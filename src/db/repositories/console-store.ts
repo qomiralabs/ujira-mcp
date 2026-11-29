@@ -482,6 +482,3 @@ export const faucetClaims = {
     return row.inserted ? 'inserted' : 'updated';
   },
 };
-
-// For the cross-tenant tests, which need a case for each tenant method here.
-export const consoleStoreRepositories = { consoleMandates, receiptLog } as const;

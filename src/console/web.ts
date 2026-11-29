@@ -12,9 +12,11 @@
 // the widget keep answering everywhere so connectors and pages already
 // pointed at an old host do not break.
 
+import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, join } from 'node:path';
 
+import { EXAMPLE_NAME, exampleHeaders } from './embed-example.js';
 import { INVITE_HEADERS, INVITE_HTML, INVITE_PATH } from './invite.js';
 import {
   CACHE_EMBED,
@@ -34,7 +36,7 @@ export interface WebOptions {
   readonly siteDir: string;
   /** The built dashboard app, served under /app. */
   readonly appDir: string;
-  /** The built embed widget, ujira-embed.js, served under /embed/v1/. */
+  /** The built embed widget, ujira-embed.js and example.html, served under /embed/v1/. */
   readonly embedDir: string;
   /** Pages on any other host redirect here; unset leaves every host as it is. */
   readonly canonicalHost?: string;
@@ -188,9 +190,32 @@ export function createWeb(o: WebOptions) {
     res.end(req.method === 'HEAD' ? undefined : INVITE_HTML);
   }
 
-  /** The widget script, for a page on any origin; anything else under /embed is a 404. */
+  /** The example page a platform copies, with a policy built from its own inline blocks. */
+  async function example(req: IncomingMessage, res: ServerResponse, file: string): Promise<void> {
+    const html = await readFile(file, 'utf8');
+    res.writeHead(200, {
+      ...SECURITY_HEADERS,
+      ...exampleHeaders(html),
+      'content-length': String(Buffer.byteLength(html)),
+    });
+    res.end(req.method === 'HEAD' ? undefined : html);
+  }
+
+  /**
+   * The widget script, for a page on any origin, and the example page beside
+   * it; anything else under /embed is a 404.
+   */
   async function embed(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
     const name = path.startsWith(EMBED_BASE) ? path.slice(EMBED_BASE.length) : '';
+    if (name === EXAMPLE_NAME) {
+      const page = fileIn(o.embedDir, `/${EXAMPLE_NAME}`);
+      if (page === undefined || !(await isFile(page))) {
+        await notFound(req, res);
+        return;
+      }
+      await example(req, res, page);
+      return;
+    }
     const file = EMBED_FILE.test(name) ? fileIn(o.embedDir, `/${name}`) : undefined;
     if (file === undefined || !(await isFile(file))) {
       await notFound(req, res);

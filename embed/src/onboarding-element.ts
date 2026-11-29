@@ -7,18 +7,27 @@
 // Given the embed token the integrator's server minted for one recipient,
 // the widget asks which wallet the person uses, takes the address (typed, or
 // shared by Freighter or Albedo), saves it through UJIRA, and has the wallet sign a
-// short message to prove the address is theirs. The integrator owns the look
+// short message to prove the address is theirs. When UJIRA refuses something,
+// the person reads what to do in plain words, with the reference UJIRA gave
+// the refusal. The integrator owns the look
 // (custom properties); the widget owns the flow: which question comes next,
 // what counts as an answer, and what a person sees while it is being saved
 // or after it failed.
 
 import { html, LitElement, nothing, type CSSResultGroup, type TemplateResult } from 'lit';
 
-import { httpClient, isExpiry, type OnboardingClient } from './api/client.js';
-import { WALLET_METHOD, type OnboardingSession, type WalletChallenge } from './api/contract.js';
+import { httpClient, isExpiry, referenceOf, type OnboardingClient } from './api/client.js';
+import { WALLET_METHOD, type OnboardingSession } from './api/contract.js';
+import type { WalletChallenge } from './api/wallet-proof.js';
 import { readWalletDestination } from './destination.js';
 import { resolveLocale, translator, type MessageKey, type Translate } from './i18n/catalogue.js';
-import { afterProofFailed, afterSaveFailed } from './outcomes.js';
+import {
+  afterChallengeFailed,
+  afterProofFailed,
+  afterSaveFailed,
+  type Expired,
+  type Shown,
+} from './outcomes.js';
 import {
   connectsItself,
   findProblem,
@@ -73,7 +82,6 @@ export interface StepChangeDetail {
 export interface CompleteDetail {
   wallet: WalletChoice;
   destination: string;
-  memo: string;
   /** The saved method's id at UJIRA. */
   methodId: string;
 }
@@ -129,6 +137,7 @@ export class UjiraOnboarding extends LitElement {
     step: { state: true },
     answers: { state: true },
     message: { state: true },
+    reference: { state: true },
     session: { state: true },
     loading: { state: true },
     stopped: { state: true },
@@ -160,6 +169,8 @@ export class UjiraOnboarding extends LitElement {
   declare private step: StepId;
   declare private answers: Answers;
   declare private message: MessageKey | '';
+  /** UJIRA's reference for the refusal on screen, or for why the widget stopped. */
+  declare private reference: string;
   declare private session: OnboardingSession | undefined;
   declare private loading: Loading;
   /** Why the widget cannot go on at all, such as an expired link. */
@@ -170,7 +181,6 @@ export class UjiraOnboarding extends LitElement {
   declare private signature: string;
   declare private copied: boolean;
 
-  private problemField: 'answer' | 'memo' = 'answer';
   private methodId = '';
   private built: { key: string; client: OnboardingClient } | undefined;
   /** Counts session loads, so a stale answer never lands over a newer one. */
@@ -192,6 +202,7 @@ export class UjiraOnboarding extends LitElement {
     this.step = 'wallet';
     this.answers = initialAnswers();
     this.message = '';
+    this.reference = '';
     this.session = undefined;
     this.loading = 'idle';
     this.stopped = '';
@@ -291,7 +302,7 @@ export class UjiraOnboarding extends LitElement {
       t,
       answers: this.answers,
       message: this.message === '' ? '' : t(this.message),
-      problemField: this.problemField,
+      reference: this.message === '' ? '' : this.reference,
       busy: this.working !== '',
       ...(this.working === '' ? {} : { busyLabel: t(this.working) }),
       submit: (event: Event) => {
@@ -300,15 +311,11 @@ export class UjiraOnboarding extends LitElement {
       },
       change: (value: string) => {
         this.answers = { ...this.answers, destination: value };
-        this.message = '';
-      },
-      changeMemo: (value: string) => {
-        this.answers = { ...this.answers, memo: value };
-        this.message = '';
+        this.clear();
       },
       choose: (choice: WalletChoice) => {
-        this.answers = { wallet: choice, destination: '', memo: '' };
-        this.message = '';
+        this.answers = { wallet: choice, destination: '' };
+        this.clear();
       },
       proof: {
         challenge: this.challenge,
@@ -317,7 +324,7 @@ export class UjiraOnboarding extends LitElement {
         signature: this.signature,
         changeSignature: (value: string) => {
           this.signature = value;
-          this.message = '';
+          this.clear();
         },
         copy: () => {
           this.copyMessage();
@@ -328,13 +335,16 @@ export class UjiraOnboarding extends LitElement {
   }
 
   private waiting(): Waiting | undefined {
-    if (this.stopped !== '') return { kind: 'stopped', key: this.stopped };
+    if (this.stopped !== '') {
+      return { kind: 'stopped', key: this.stopped, reference: this.reference };
+    }
     const api = this.api;
-    if (api === undefined) return { kind: 'stopped', key: 'widget.notReady' };
+    if (api === undefined) return { kind: 'stopped', key: 'widget.notReady', reference: '' };
     if (this.session !== undefined) return undefined;
     if (this.loading === 'failed') {
       return {
         kind: 'failed',
+        reference: this.reference,
         retry: () => {
           void this.load(api);
         },
@@ -348,6 +358,7 @@ export class UjiraOnboarding extends LitElement {
     const ticket = this.loads;
     this.loading = 'loading';
     this.session = undefined;
+    this.reference = '';
     try {
       const session = await api.session();
       if (ticket !== this.loads) return;
@@ -362,13 +373,29 @@ export class UjiraOnboarding extends LitElement {
     } catch (error) {
       if (ticket !== this.loads) return;
       if (isExpiry(error)) this.stopped = 'widget.expired';
+      this.reference = referenceOf(error);
       this.loading = 'failed';
     }
   }
 
-  private show(key: MessageKey, field: 'answer' | 'memo' = 'answer'): void {
+  private show(key: MessageKey, reference = ''): void {
     this.message = key;
-    this.problemField = field;
+    this.reference = reference;
+  }
+
+  private clear(): void {
+    this.message = '';
+    this.reference = '';
+  }
+
+  /** Shows a refusal, or stops the widget when the token is no longer good. */
+  private refused(outcome: Expired | Shown): void {
+    if (outcome.kind === 'expired') {
+      this.stopped = 'widget.expired';
+      this.reference = outcome.reference;
+      return;
+    }
+    this.show(outcome.key, outcome.reference);
   }
 
   private chrome(t: Translate): TemplateResult {
@@ -405,10 +432,10 @@ export class UjiraOnboarding extends LitElement {
     if (this.step === 'prove') return this.prove();
     const found = findProblem(this.step, this.answers, this.session?.neverPayable ?? []);
     if (found !== undefined) {
-      this.show(found.key, found.field);
+      this.show(found);
       return;
     }
-    this.message = '';
+    this.clear();
     if (this.step === 'address') {
       const chosen = this.answers.wallet;
       return connectsItself(chosen) ? this.connect(chosen) : this.save();
@@ -430,12 +457,12 @@ export class UjiraOnboarding extends LitElement {
       return;
     }
     this.working = '';
-    const read = readWalletDestination(address, '', this.session?.neverPayable ?? []);
+    const read = readWalletDestination(address, this.session?.neverPayable ?? []);
     if (!read.ok) {
       this.show(read.problem);
       return;
     }
-    this.answers = { ...this.answers, destination: read.destination.address, memo: '' };
+    this.answers = { ...this.answers, destination: read.address };
     await this.save();
   }
 
@@ -444,7 +471,6 @@ export class UjiraOnboarding extends LitElement {
     const api = this.api;
     const session = this.session;
     if (api === undefined || session === undefined) return;
-    const memo = this.answers.memo.trim();
     this.working = 'widget.busy';
     try {
       const saved = await api.addMethod(session.recipientId, {
@@ -452,7 +478,6 @@ export class UjiraOnboarding extends LitElement {
         destination: {
           network: session.network,
           address: this.answers.destination.trim(),
-          ...(memo === '' ? {} : { memo }),
         },
       });
       this.methodId = saved.id;
@@ -461,12 +486,7 @@ export class UjiraOnboarding extends LitElement {
       await this.fetchChallenge();
     } catch (error) {
       this.working = '';
-      const outcome = afterSaveFailed(error);
-      if (outcome.kind === 'expired') {
-        this.stopped = 'widget.expired';
-        return;
-      }
-      this.show(outcome.key, outcome.field);
+      this.refused(afterSaveFailed(error));
     }
   }
 
@@ -481,12 +501,9 @@ export class UjiraOnboarding extends LitElement {
     try {
       this.challenge = await api.createWalletChallenge(session.recipientId, this.methodId);
     } catch (error) {
-      if (isExpiry(error)) {
-        this.stopped = 'widget.expired';
-        return;
-      }
-      this.challengeFailed = true;
-      this.show('widget.loadFailed');
+      const outcome = afterChallengeFailed(error);
+      if (outcome.kind === 'message') this.challengeFailed = true;
+      this.refused(outcome);
     }
   }
 
@@ -516,7 +533,7 @@ export class UjiraOnboarding extends LitElement {
     const challenge = this.challenge;
     if (api === undefined || session === undefined) return;
     if (challenge === undefined) {
-      this.message = '';
+      this.clear();
       await this.fetchChallenge();
       return;
     }
@@ -541,12 +558,13 @@ export class UjiraOnboarding extends LitElement {
       this.working = '';
       const outcome = afterProofFailed(error);
       if (outcome.kind === 'expired') {
-        this.stopped = 'widget.expired';
+        this.refused(outcome);
         return;
       }
       // A challenge is good for one try, so the next try gets a new one.
+      // When that fails too, its own words are already on screen.
       await this.fetchChallenge();
-      this.show(outcome.key);
+      if (!this.challengeFailed && this.stopped === '') this.refused(outcome);
     }
   }
 
@@ -571,7 +589,6 @@ export class UjiraOnboarding extends LitElement {
         detail: {
           wallet,
           destination: this.answers.destination.trim(),
-          memo: this.answers.memo.trim(),
           methodId: this.methodId,
         },
         bubbles: true,
@@ -584,7 +601,7 @@ export class UjiraOnboarding extends LitElement {
   private goTo(step: StepId): void {
     if (step === this.step) return;
     this.step = step;
-    this.message = '';
+    this.clear();
     this.moved = true;
     this.dispatchEvent(
       new CustomEvent<StepChangeDetail>(STEP_CHANGE_EVENT, {

@@ -10,8 +10,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ApiProblem } from './api/client.js';
-import { fakeClient, FAKE_ISSUER, WRONG_SIGNATURE, type FakeScenario } from './api/fake.js';
-import { encodeAccountAddress, encodeMuxedAddress } from './destination.js';
+import {
+  fakeClient,
+  FAKE_EXCHANGE,
+  FAKE_ISSUER,
+  FAKE_REQUEST_ID,
+  WRONG_SIGNATURE,
+  type FakeScenario,
+} from './api/fake.js';
+import { encodeAccountAddress, encodeContractAddress, encodeMuxedAddress } from './destination.js';
 import { en } from './i18n/en.js';
 import { TAG_NAME } from './index.js';
 import {
@@ -64,6 +71,18 @@ function text(selector: string): string {
   return find(selector).textContent.trim();
 }
 
+/** The words of the alert, without the reference line under them. */
+function alertText(): string {
+  return text('.alert-text > span:first-child');
+}
+
+/** The reference line under the alert, or empty when there is none. */
+function referenceText(): string {
+  return root().querySelector('.alert .reference-id')?.textContent.trim() ?? '';
+}
+
+const REFERENCE = FAKE_REQUEST_ID;
+
 function field(selector: string): HTMLInputElement {
   const found = find(selector);
   if (!(found instanceof HTMLInputElement)) throw new Error(`${selector} is not an input`);
@@ -113,11 +132,10 @@ async function open(
 }
 
 /** Another wallet, a typed address, ending on the proof step. */
-async function typeAddress(address = WALLET, memo = ''): Promise<void> {
+async function typeAddress(address = WALLET): Promise<void> {
   await choose('other');
   await submit();
   await type('#answer', address);
-  if (memo !== '') await type('#memo', memo);
   await submit();
 }
 
@@ -158,7 +176,7 @@ describe('the first step', () => {
     await open();
     await submit();
     expect(widget.currentStep).toBe('wallet');
-    expect(text('.alert')).toBe(en['wallet.missing']);
+    expect(alertText()).toBe(en['wallet.missing']);
   });
 
   it('renders in light mode by default and says Payouts by UJIRA in the footer', async () => {
@@ -207,9 +225,7 @@ describe('with Freighter', () => {
     );
     expect(widget.currentStep).toBe('done');
     expect(text('.heading')).toBe(en['done.heading']);
-    expect(done).toEqual([
-      { wallet: 'freighter', destination: WALLET, memo: '', methodId: 'method-0001' },
-    ]);
+    expect(done).toEqual([{ wallet: 'freighter', destination: WALLET, methodId: 'method-0001' }]);
   });
 
   it('says so when Freighter is not installed, and saves nothing', async () => {
@@ -219,7 +235,7 @@ describe('with Freighter', () => {
     await submit();
     await submit();
     expect(widget.currentStep).toBe('address');
-    expect(text('.alert')).toBe(en['connect.missing']);
+    expect(alertText()).toBe(en['connect.missing']);
     expect(names(client)).not.toContain('addMethod');
   });
 
@@ -232,7 +248,7 @@ describe('with Freighter', () => {
     await choose('freighter');
     await submit();
     await submit();
-    expect(text('.alert')).toBe(en['connect.declined']);
+    expect(alertText()).toBe(en['connect.declined']);
   });
 
   it('refuses an address Freighter shares that a payout would burn', async () => {
@@ -241,7 +257,7 @@ describe('with Freighter', () => {
     await choose('freighter');
     await submit();
     await submit();
-    expect(text('.alert')).toBe(en['destination.wallet.unpayable']);
+    expect(alertText()).toBe(en['destination.wallet.unpayable']);
     expect(names(client)).not.toContain('addMethod');
   });
 
@@ -257,7 +273,7 @@ describe('with Freighter', () => {
     await submit();
     await submit();
     expect(widget.currentStep).toBe('prove');
-    expect(text('.alert')).toBe(en['prove.declined']);
+    expect(alertText()).toBe(en['prove.declined']);
   });
 });
 
@@ -293,9 +309,7 @@ describe('with Albedo', () => {
     const proof = client.calls.find((call) => call.name === 'submitWalletProof');
     expect(proof?.args[2]).toMatchObject({ signature: ALBEDO_BASE64 });
     expect(widget.currentStep).toBe('done');
-    expect(done).toEqual([
-      { wallet: 'albedo', destination: WALLET, memo: '', methodId: 'method-0001' },
-    ]);
+    expect(done).toEqual([{ wallet: 'albedo', destination: WALLET, methodId: 'method-0001' }]);
   });
 
   it('says so when its window is closed without an address, and saves nothing', async () => {
@@ -305,7 +319,7 @@ describe('with Albedo', () => {
     await submit();
     await submit();
     expect(widget.currentStep).toBe('address');
-    expect(text('.alert')).toBe(en['connect.albedo.declined']);
+    expect(alertText()).toBe(en['connect.albedo.declined']);
     expect(names(client)).not.toContain('addMethod');
   });
 
@@ -317,7 +331,7 @@ describe('with Albedo', () => {
     await submit();
     await submit();
     expect(widget.currentStep).toBe('prove');
-    expect(text('.alert')).toBe(en['prove.albedo.unusable']);
+    expect(alertText()).toBe(en['prove.albedo.unusable']);
     expect(names(client)).not.toContain('submitWalletProof');
   });
 
@@ -328,24 +342,24 @@ describe('with Albedo', () => {
     await submit();
     await submit();
     await submit();
-    expect(text('.alert')).toBe(en['prove.albedo.otherAccount']);
+    expect(alertText()).toBe(en['prove.albedo.otherAccount']);
     expect(names(client)).not.toContain('submitWalletProof');
   });
 });
 
 describe('with another wallet', () => {
-  it('saves the typed address and memo, then takes a pasted signature', async () => {
+  it('saves the typed address, then takes a pasted signature', async () => {
     const client = await open();
-    await typeAddress(WALLET, '42');
+    await typeAddress(' ' + WALLET + ' ');
     expect(widget.currentStep).toBe('prove');
     const added = client.calls.find((call) => call.name === 'addMethod');
     expect(added?.args[1]).toEqual({
       method: 'stellar_wallet',
-      destination: { network: 'stellar:testnet', address: WALLET, memo: '42' },
+      destination: { network: 'stellar:testnet', address: WALLET },
     });
     expect(text('.sign-text')).toContain('confirm your payout address');
     await submit();
-    expect(text('.alert')).toBe(en['prove.signature.missing']);
+    expect(alertText()).toBe(en['prove.signature.missing']);
     await type('#signature', 'c2lnbmVk');
     await submit();
     expect(widget.currentStep).toBe('done');
@@ -377,22 +391,44 @@ describe('with another wallet', () => {
     await choose('other');
     await submit();
     await submit();
-    expect(text('.alert')).toBe(en['destination.wallet.missing']);
+    expect(alertText()).toBe(en['destination.wallet.missing']);
     await type('#answer', `${WALLET.slice(0, 55)}A`);
     await submit();
-    expect(text('.alert')).toBe(en['destination.wallet.invalid']);
+    expect(alertText()).toBe(en['destination.wallet.invalid']);
     expect(field('#answer').getAttribute('aria-invalid')).toBe('true');
-    await type('#answer', WALLET);
-    await type('#memo', 'invoice 12');
-    await submit();
-    expect(text('.alert')).toBe(en['destination.memo.unsupported']);
-    expect(field('#memo').getAttribute('aria-invalid')).toBe('true');
-    await type('#memo', '');
     await type('#answer', encodeMuxedAddress(new Uint8Array(32).fill(7), 3n));
-    await type('#memo', '5');
     await submit();
-    expect(text('.alert')).toBe(en['destination.memo.notNeeded']);
+    expect(alertText()).toBe(en['destination.wallet.notAccount']);
+    await type('#answer', encodeContractAddress(new Uint8Array(32).fill(3)));
+    await submit();
+    expect(alertText()).toBe(en['destination.wallet.notAccount']);
+    await type('#answer', FAKE_ISSUER);
+    await submit();
+    expect(alertText()).toBe(en['destination.wallet.unpayable']);
+    // A problem found before anything is sent has no reference: UJIRA never saw it.
+    expect(referenceText()).toBe('');
     expect(names(client)).not.toContain('addMethod');
+  });
+
+  it('asks for no memo, since a payout never carries one', async () => {
+    await open();
+    await choose('other');
+    await submit();
+    expect(root().querySelector('#memo')).toBeNull();
+    expect(root().querySelectorAll('input')).toHaveLength(1);
+  });
+
+  it('says why UJIRA refused an address, with the reference to quote', async () => {
+    await open();
+    await typeAddress(FAKE_EXCHANGE);
+    expect(widget.currentStep).toBe('address');
+    expect(alertText()).toBe(en['destination.needsMemo']);
+    expect(text('.alert .reference')).toBe(`${en['widget.reference']} ${FAKE_REQUEST_ID}`);
+    expect(referenceText()).toBe(REFERENCE);
+    expect(field('#answer').getAttribute('aria-invalid')).toBe('true');
+    // Typing again clears both.
+    await type('#answer', WALLET);
+    expect(root().querySelector('.alert')).toBeNull();
   });
 
   it('asks for a new signature when it did not match, with a fresh message', async () => {
@@ -401,7 +437,7 @@ describe('with another wallet', () => {
     await type('#signature', WRONG_SIGNATURE);
     await submit();
     expect(widget.currentStep).toBe('prove');
-    expect(text('.alert')).toBe(en['prove.invalid']);
+    expect(alertText()).toBe(en['prove.invalid']);
     expect(names(client).filter((name) => name === 'createWalletChallenge')).toHaveLength(2);
     expect(field('#signature').value).toBe('');
   });
@@ -418,7 +454,8 @@ describe('with another wallet', () => {
       await type('#signature', 'c2lnbmVk');
       await submit();
       expect(widget.currentStep, receivability).toBe('prove');
-      expect(text('.alert'), receivability).toBe(en[key]);
+      expect(alertText(), receivability).toBe(en[key]);
+      expect(referenceText(), receivability).toBe(REFERENCE);
     }
   });
 
@@ -427,7 +464,7 @@ describe('with another wallet', () => {
     await typeAddress();
     await type('#signature', 'c2lnbmVk');
     await submit();
-    expect(text('.alert')).toBe(en['receive.signerNotAuthorized']);
+    expect(alertText()).toBe(en['receive.signerNotAuthorized']);
   });
 
   it('goes back to the wallet choice from the address, but not from the proof', async () => {
@@ -483,7 +520,7 @@ describe('events and focus', () => {
     client.createWalletChallenge = (recipientId, methodId) =>
       offline ? Promise.reject(new Error('offline')) : real(recipientId, methodId);
     await typeAddress();
-    expect(text('.alert')).toBe(en['widget.loadFailed']);
+    expect(alertText()).toBe(en['widget.loadFailed']);
     expect(root().activeElement).toBe(find('.heading'));
     offline = false;
     // The person presses Try again, which is gone once the message is there.
@@ -522,7 +559,7 @@ describe('events and focus', () => {
     widget.reset();
     await settle();
     expect(widget.currentStep).toBe('wallet');
-    expect(widget.currentAnswers).toEqual({ wallet: '', destination: '', memo: '' });
+    expect(widget.currentAnswers).toEqual({ wallet: '', destination: '' });
   });
 });
 
@@ -531,7 +568,7 @@ describe('when it cannot start', () => {
     widget = document.createElement(TAG_NAME);
     document.body.replaceChildren(widget);
     await settle();
-    expect(text('.alert')).toBe(en['widget.notReady']);
+    expect(alertText()).toBe(en['widget.notReady']);
     expect(root().querySelector('form')).toBeNull();
   });
 
@@ -540,7 +577,12 @@ describe('when it cannot start', () => {
     vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
       calls.push({ url, init });
       return Promise.resolve(
-        new Response(JSON.stringify({ error: { code: 'EMBED_TOKEN_INVALID' } }), { status: 401 }),
+        new Response(
+          JSON.stringify({
+            error: { code: 'TOKEN_INVALID', message: 'x', requestId: 'r-401' },
+          }),
+          { status: 401 },
+        ),
       );
     });
     widget = document.createElement(TAG_NAME);
@@ -551,7 +593,22 @@ describe('when it cannot start', () => {
     vi.unstubAllGlobals();
     expect(calls[0]?.url).toBe('https://api.example/v1/embed/onboarding');
     expect(new Headers(calls[0]?.init?.headers).get('authorization')).toBe('Bearer ujes_test_abc');
-    expect(text('.alert')).toBe(en['widget.expired']);
+    expect(alertText()).toBe(en['widget.expired']);
+    expect(referenceText()).toBe('r-401');
+  });
+
+  it('shows the reference when UJIRA answered the session with an error', async () => {
+    const client = fakeClient();
+    widget = document.createElement(TAG_NAME);
+    widget.client = {
+      ...client,
+      session: () =>
+        Promise.reject(new ApiProblem({ status: 503, code: 'DB_UNAVAILABLE', requestId: 'r-503' })),
+    };
+    document.body.replaceChildren(widget);
+    await settle();
+    expect(alertText()).toBe(en['widget.loadFailed']);
+    expect(referenceText()).toBe('r-503');
   });
 
   it('says so when UJIRA cannot be reached, and tries again when asked', async () => {
@@ -564,7 +621,8 @@ describe('when it cannot start', () => {
     };
     document.body.replaceChildren(widget);
     await settle();
-    expect(text('.alert')).toBe(en['widget.loadFailed']);
+    expect(alertText()).toBe(en['widget.loadFailed']);
+    expect(referenceText()).toBe('');
     fail = false;
     await submit();
     expect(widget.currentStep).toBe('wallet');
@@ -576,18 +634,32 @@ describe('when it cannot start', () => {
     widget = document.createElement(TAG_NAME);
     widget.client = {
       ...client,
-      addMethod: () => Promise.reject(new ApiProblem({ status: 401, code: 'EMBED_TOKEN_EXPIRED' })),
+      addMethod: () =>
+        Promise.reject(new ApiProblem({ status: 401, code: 'TOKEN_INVALID', requestId: 'r-1' })),
     };
     document.body.replaceChildren(widget);
     await settle();
     await typeAddress();
-    expect(text('.alert')).toBe(en['widget.expired']);
+    expect(alertText()).toBe(en['widget.expired']);
     expect(root().querySelector('.primary')).toBeNull();
+  });
+
+  it('keeps the address saved and offers a retry while the proof routes are not live', async () => {
+    const client = await open({ proofRoutes: false });
+    await typeAddress();
+    expect(names(client)).toContain('addMethod');
+    expect(widget.currentStep).toBe('prove');
+    expect(alertText()).toBe(en['prove.unavailable']);
+    expect(referenceText()).toBe(REFERENCE);
+    expect(text('.primary')).toBe(en['widget.retry']);
+    await submit();
+    expect(names(client).filter((name) => name === 'createWalletChallenge')).toHaveLength(2);
+    expect(alertText()).toBe(en['prove.unavailable']);
   });
 
   it('says wallet payouts are not open when the session does not offer them', async () => {
     await open({ methods: ['bank'] });
-    expect(text('.alert')).toBe(en['widget.closed']);
+    expect(alertText()).toBe(en['widget.closed']);
     expect(root().querySelector('form')).toBeNull();
   });
 });

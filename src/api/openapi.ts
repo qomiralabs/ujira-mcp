@@ -52,6 +52,10 @@ function jsonSchema(schema: z.ZodType, io: 'input' | 'output'): JsonObject {
 
 const ERROR_REF = { $ref: '#/components/schemas/ErrorEnvelope' };
 const REQUEST_ID_REF = { $ref: '#/components/headers/RequestId' };
+const RETRY_AFTER_DOC = {
+  description: 'Seconds to wait before trying again.',
+  schema: { type: 'string' },
+};
 
 /** Every route can answer these, whatever it declares. */
 const ALWAYS: readonly ApiErrorCode[] = ['INTERNAL'];
@@ -96,8 +100,11 @@ function parameters(schema: z.ZodObject | undefined, where: 'path' | 'query'): J
   });
 }
 
-function errorResponses(route: Route): Record<string, JsonObject> {
-  const codes = new Set<ApiErrorCode>([...ALWAYS, ...route.errors]);
+function errorResponses(
+  route: Route,
+  everyRoute: readonly ApiErrorCode[],
+): Record<string, JsonObject> {
+  const codes = new Set<ApiErrorCode>([...ALWAYS, ...everyRoute, ...route.errors]);
   if (route.body !== undefined || route.query !== undefined || route.params !== undefined) {
     for (const code of WITH_INPUT) codes.add(code);
   }
@@ -112,14 +119,17 @@ function errorResponses(route: Route): Record<string, JsonObject> {
   for (const [status, list] of [...byStatus].sort(([a], [b]) => a - b)) {
     out[String(status)] = {
       description: list.sort().join(', '),
-      headers: { [REQUEST_ID_HEADER]: REQUEST_ID_REF },
+      headers: {
+        [REQUEST_ID_HEADER]: REQUEST_ID_REF,
+        ...(status === 429 ? { 'Retry-After': RETRY_AFTER_DOC } : {}),
+      },
       content: { 'application/json': { schema: ERROR_REF } },
     };
   }
   return out;
 }
 
-function operation(route: Route): JsonObject {
+function operation(route: Route, everyRoute: readonly ApiErrorCode[]): JsonObject {
   const params = [
     ...parameters(route.params, 'path'),
     ...parameters(route.query, 'query'),
@@ -153,12 +163,22 @@ function operation(route: Route): JsonObject {
           },
         },
       },
-      ...errorResponses(route),
+      ...errorResponses(route, everyRoute),
     },
   };
 }
 
-export function buildOpenApi(routes: readonly Route[], info: OpenApiInfo): OpenApiDocument {
+export interface OpenApiOptions {
+  /** Codes any route can answer because of what runs before it, such as the rate limit. */
+  readonly everyRoute?: readonly ApiErrorCode[];
+}
+
+export function buildOpenApi(
+  routes: readonly Route[],
+  info: OpenApiInfo,
+  options: OpenApiOptions = {},
+): OpenApiDocument {
+  const everyRoute = options.everyRoute ?? [];
   const paths: Record<string, Record<string, JsonObject>> = {};
   const operationIds = new Set<string>();
   for (const route of routes) {
@@ -170,7 +190,7 @@ export function buildOpenApi(routes: readonly Route[], info: OpenApiInfo): OpenA
     if (item[route.method] !== undefined) {
       throw new Error(`two routes answer ${route.method.toUpperCase()} ${route.path}`);
     }
-    item[route.method] = operation(route);
+    item[route.method] = operation(route, everyRoute);
   }
   return {
     openapi: OPENAPI_VERSION,

@@ -54,6 +54,20 @@ export interface QueueFixture {
   readonly addRawJob: (task: string, payload: unknown, queue: string | null) => Promise<string>;
   /** Empties the queue, so one test's jobs never reach the next test's runner. */
   readonly clearJobs: () => Promise<void>;
+  /**
+   * Sets when a real payout last moved, as the superuser with triggers off,
+   * since the touch trigger sets it to now on any update.
+   */
+  readonly setPayoutMovedAt: (payoutId: string, at: string) => Promise<void>;
+  /** The database clock `seconds` ago, to the microsecond, in UTC. */
+  readonly ago: (seconds: number) => Promise<string>;
+  /** Calls ujira.reconcile_targets as the superuser, past the repository's checks; answers the row count. */
+  readonly reconcileTargetsRaw: (
+    quietSeconds: number | null,
+    afterAt: string | null,
+    afterId: string | null,
+    limit: number | null,
+  ) => Promise<number>;
   readonly close: () => Promise<void>;
 }
 
@@ -167,6 +181,37 @@ export async function queueFixture(database: TestDatabase): Promise<QueueFixture
         delete from graphile_worker._private_jobs;
         delete from graphile_worker._private_job_queues;
       `);
+    },
+    setPayoutMovedAt: async (payoutId, at) => {
+      await admin.query('begin');
+      try {
+        await admin.query('set local session_replication_role = replica');
+        await admin.query('update ujira.payouts set updated_at = $2::timestamptz where id = $1', [
+          payoutId,
+          at,
+        ]);
+        await admin.query('commit');
+      } catch (error) {
+        await admin.query('rollback');
+        throw error;
+      }
+    },
+    ago: async (seconds) => {
+      const { rows } = await admin.query<{ at: string }>(
+        `select to_char((now() - make_interval(secs => $1)) at time zone 'UTC',
+                        'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as at`,
+        [seconds],
+      );
+      const at = rows[0]?.at;
+      if (at === undefined) throw new Error('the clock query returned no row');
+      return at;
+    },
+    reconcileTargetsRaw: async (quietSeconds, afterAt, afterId, limit) => {
+      const { rows } = await admin.query(
+        'select * from ujira.reconcile_targets($1, $2::timestamptz, $3::uuid, $4)',
+        [quietSeconds, afterAt, afterId, limit],
+      );
+      return rows.length;
     },
     close: async () => {
       await admin.end();

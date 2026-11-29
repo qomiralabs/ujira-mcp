@@ -12,9 +12,14 @@
 // email, both under the key encryption key. A project without a key could
 // not drive a mandate, so the key is required: the web role refuses to start
 // without one rather than serving half of /v1.
+//
+// The rate limit is built here too, on the same database and the same key
+// authenticator as the routes, so the key it counts is the key the route
+// accepts.
 
 import { createAuthenticate } from '../api/authenticate.js';
 import { databaseIdempotencyStore } from '../api/idempotency-store.js';
+import type { V1RateLimit } from '../api/rate-limit.js';
 import type { Route } from '../api/route.js';
 import { apiKeyRoutes } from '../api/routes/api-keys.js';
 import { authRoutes } from '../api/routes/auth.js';
@@ -36,6 +41,8 @@ import { databaseApiKeyRecords, databaseTokenStore } from '../auth/api-key-store
 import { createEmbedAuthenticator } from '../auth/embed-auth.js';
 import { databaseEmbedTokenStore } from '../auth/embed-store.js';
 import { postgresSignInStore } from '../auth/postgres-store.js';
+import { createRateLimiter, type RateLimitSettings } from '../auth/rate-limit.js';
+import { databaseBucketStore } from '../auth/rate-limit-store.js';
 import { SignIn } from '../auth/sign-in.js';
 import { createTokenAuthenticator } from '../auth/token-auth.js';
 import { tokenEnvironmentFor } from '../auth/token.js';
@@ -96,6 +103,13 @@ export interface V1RoutesOptions {
   readonly sealer: Sealer;
   /** Makes and funds each project's agent key. */
   readonly agentAccounts: AgentAccounts;
+  /**
+   * Keys the digest of each client address bucket. The same on every
+   * instance, or each would count an address on its own.
+   */
+  readonly addressKey: Uint8Array;
+  /** The budgets per key and per address; the defaults when left out. */
+  readonly rateLimits?: RateLimitSettings;
 }
 
 export interface V1Routes {
@@ -103,6 +117,8 @@ export interface V1Routes {
   readonly agentKeys: AgentKeyService;
   /** The paths a page on another origin may call: the embed widget's. */
   readonly crossOrigin: readonly string[];
+  /** For createV1App, which puts it in front of every /v1 request. */
+  readonly rateLimit: V1RateLimit;
 }
 
 export function v1Routes(o: V1RoutesOptions): V1Routes {
@@ -252,5 +268,6 @@ export function v1Routes(o: V1RoutesOptions): V1Routes {
       ),
     }),
   );
-  return { routes, agentKeys, crossOrigin: EMBED_WIDGET_PATHS };
+  const limiter = createRateLimiter(databaseBucketStore(db), o.addressKey, o.rateLimits);
+  return { routes, agentKeys, crossOrigin: EMBED_WIDGET_PATHS, rateLimit: { limiter, tokens } };
 }

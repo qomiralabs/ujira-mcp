@@ -1,0 +1,89 @@
+<!doctype html>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright 2026 Qomira Labs
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Get set up to be paid</title>
+    <!--
+      Add UJIRA payouts to your own page. Copy this file and change three things.
+
+      1. Your server makes a token for one recipient, with your project's API key:
+
+           POST https://ujira.co/v1/embed/sessions
+           Authorization: Bearer ujk_test_...
+           { "recipientId": "<the recipient's id>" }
+
+         The answer's "token" (ujes_test_...) goes into the page you serve to
+         that recipient. Your API key never does: it stays on your server.
+         The token works for that one recipient, for 30 minutes unless you
+         asked for longer, and only on the pages your project allows
+         (PUT /v1/embed/origins).
+
+      2. Put the token on the <ujira-onboarding> element below.
+
+      3. Listen for ujira-onboarding-complete to know the wallet is saved and
+         proved. The detail names the wallet and the saved method's id.
+
+      The widget follows the reader's light or dark setting with mode="system";
+      set mode="light" or mode="dark" to fix it. Its colours, radius and fonts
+      are --ujira-embed-* custom properties you can set on the element.
+
+      To try it on ujira.co, open this page with a token from the console:
+        https://ujira.co/embed/v1/example.html#token=ujes_test_...
+    -->
+    <style>
+      :root {
+        color-scheme: light dark;
+      }
+
+      body {
+        margin: 0;
+        font-family: ui-sans-serif, system-ui, sans-serif;
+        color: #1a1a1a;
+        background: #f4f4f5;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        body {
+          color: #f4f4f5;
+          background: #18181b;
+        }
+      }
+
+      main {
+        max-width: 28rem;
+        margin: 0 auto;
+        padding: 24px 16px 48px;
+      }
+
+      h1 {
+        margin: 0 0 16px;
+        font-size: 20px;
+        line-height: 1.3;
+      }
+    </style>
+    <script type="module" src="https://ujira.co/embed/v1/ujira-embed.js"></script>
+  </head>
+  <body>
+    <main>
+      <h1>Get set up to be paid</h1>
+      <ujira-onboarding id="payouts" mode="system" token=""></ujira-onboarding>
+    </main>
+    <script>
+      var payouts = document.getElementById('payouts');
+      // Only for trying this page out: a token in the address fragment, which
+      // the browser never sends to any server. Your page sets the attribute.
+      var fromFragment = new URLSearchParams(location.hash.slice(1)).get('token');
+      if (fromFragment) payouts.setAttribute('token', fromFragment);
+      payouts.addEventListener('ujira-onboarding-complete', function (event) {
+        // { wallet, destination, methodId }: tell your own server it is done.
+        document.title = 'You are set up';
+        window.ujiraCompleted = event.detail;
+      });
+    </script>
+  </body>
+</html>

@@ -208,7 +208,7 @@ describe('enqueue_payout', () => {
       db.tenant(tenant).transaction(async (tx) => {
         await sql`select ujira_jobs.enqueue_payout(${task}, ${payout}::uuid)`.execute(tx);
       });
-    expect(await codeOf(call('payout.cancel', PAYOUT))).toBe('22023');
+    expect(await codeOf(call('payout.refund', PAYOUT))).toBe('22023');
     expect(await codeOf(call('payout.advance', null))).toBe('22004');
   });
 
@@ -217,7 +217,7 @@ describe('enqueue_payout', () => {
       db
         .tenant(tenant)
         .transaction(async (tx) =>
-          jobs.enqueuePayout(tx, 'payout.cancel' as 'payout.advance', PAYOUT),
+          jobs.enqueuePayout(tx, 'payout.refund' as 'payout.advance', PAYOUT),
         ),
     ).rejects.toThrow(RepositoryInputError);
     await expect(

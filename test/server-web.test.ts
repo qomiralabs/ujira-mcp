@@ -296,6 +296,9 @@ describe('startWeb', () => {
     expect(byKey.status).toBe(403);
     // So do the recipient routes, which need the key encryption key it was given.
     expect((await get(port, '/v1/recipients')).status).toBe(401);
+    // The rate limit sits in front of all of them; with no database it lets
+    // them answer and says so.
+    expect(lines.some((l) => l.startsWith('event=v1_rate_limit_failed'))).toBe(true);
     expect(lines.join('\n')).not.toContain('unused');
     await web.stop();
     expect(await tryConnect(port)).toBe('ECONNREFUSED');

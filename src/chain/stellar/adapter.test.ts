@@ -609,9 +609,14 @@ describe('payouts through the adapter', () => {
     expect(await adapter.payoutState(MANDATE, id, o())).toEqual({ kind: 'absent' });
     const requested = await adapter.requestPayout(intent('t2', 30n * UNIT), agent, o());
     expect(requested.txHash).toMatch(/^[0-9a-f]{64}$/);
-    expect(await adapter.payoutState(MANDATE, id, o())).toEqual({ kind: 'pending', approvals: 0 });
+    const expiresAt = rpc.now + rpc.limits.payoutTtlSeconds;
+    expect(await adapter.payoutState(MANDATE, id, o())).toEqual({
+      kind: 'pending',
+      approvals: 0,
+      expiresAt,
+    });
     await adapter.mandate(MANDATE).approve(approver, id);
-    expect(await adapter.payoutState(MANDATE, id, o())).toEqual({ kind: 'approved' });
+    expect(await adapter.payoutState(MANDATE, id, o())).toEqual({ kind: 'approved', expiresAt });
     const executed = await adapter.executePayout(MANDATE, id, executor, o());
     expect(await adapter.payoutState(MANDATE, id, o())).toEqual({ kind: 'executed' });
     expect(rpc.paid).toEqual([{ destination: alice, amount: 30n * UNIT }]);
@@ -672,6 +677,7 @@ describe('deadlines', () => {
       ['requestPayout', (c) => adapter.requestPayout(intent('t1', UNIT), agent, c)],
       ['executePayout', (c) => adapter.executePayout(MANDATE, id, executor, c)],
       ['payoutState', (c) => adapter.payoutState(MANDATE, id, c)],
+      ['cancelLapsedPayout', (c) => adapter.cancelLapsedPayout(MANDATE, id, executor, c)],
       ['transaction', (c) => adapter.transaction('ab'.repeat(32), c)],
       ['checkDestination', (c) => adapter.checkDestination(alice, USDC, c)],
     ];

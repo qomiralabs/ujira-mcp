@@ -24,6 +24,7 @@ export const en = {
   'widget.expired': 'This setup link has expired. Ask the people paying you for a new one.',
   'widget.notReady': 'This setup link is not complete. Ask the people paying you for a new one.',
   'widget.closed': 'Wallet payouts are not open for you yet. Ask the people paying you.',
+  'widget.reference': 'If you ask for help, quote this reference:',
 
   'step.wallet.short': 'your wallet',
   'step.address.short': 'your address',
@@ -63,17 +64,13 @@ export const en = {
   'destination.wallet.action': 'Save my address',
   'destination.wallet.missing': 'Paste the address from your wallet.',
   'destination.wallet.invalid': 'That address is not right. Copy it from your wallet again.',
+  'destination.wallet.notAccount':
+    'Use the address of your wallet itself, the one that starts with G. Payouts cannot go to an address that starts with M or C.',
   'destination.wallet.unpayable':
     'Payouts cannot be sent to this address. Use the address of your own wallet.',
-  'destination.refused':
-    'This address cannot receive payouts. Check the address and memo, or use another wallet.',
-  'destination.memo.label': 'Memo, only if you were given one',
-  'destination.memo.hint':
-    'Leave this empty for your own wallet. Some exchanges give a number to add to their address.',
-  'destination.memo.unsupported':
-    'Payouts cannot carry a memo with letters or symbols. Use your own wallet, or an address that needs no memo or only a number.',
-  'destination.memo.notNeeded': 'This address cannot take a separate memo. Leave the memo empty.',
-  'destination.memo.tooLong': 'That memo number is too long. Check it and type it again.',
+  'destination.refused': 'This address cannot receive payouts. Check it, or use another wallet.',
+  'destination.needsMemo':
+    'This address needs a memo, and payouts cannot carry one. Use the address of your own wallet instead.',
 
   'prove.heading': 'Confirm this wallet is yours',
   'prove.hint': 'Your wallet signs a short message. It moves no money and costs nothing.',
@@ -99,6 +96,8 @@ export const en = {
   'prove.invalid':
     'That signature does not match this address. Sign the message again with the wallet for this address.',
   'prove.expired': 'The message expired before it was signed. Sign this new one.',
+  'prove.unavailable':
+    'Your address is saved. We could not get the message for your wallet to sign. Try again in a moment.',
 
   'receive.accountNotFound':
     'This wallet is not active yet. Most wallet apps activate it with your first deposit. Activate it, then try again.',

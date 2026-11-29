@@ -225,7 +225,14 @@ export {
   type PayoutView,
   type PayoutViewFilter,
 } from './repositories/payout-views.js';
-export { receipts, type IssuedReceipt, type Receipt } from './repositories/receipts.js';
+export {
+  receipts,
+  type IssuedReceipt,
+  type Receipt,
+  type ReceiptDetail,
+  type ReceiptFilter,
+  type ReceiptLegDetail,
+} from './repositories/receipts.js';
 export {
   consoleMandates,
   consoleTenants,
@@ -247,6 +254,19 @@ export {
   type PayoutPeriodStats,
   type StatsPeriod,
 } from './repositories/payout-stats.js';
+export {
+  EMBED_SESSION_MAX_SECONDS,
+  EMBED_SESSION_MIN_SECONDS,
+  embedRetention,
+  embedSessions,
+  embedSettings,
+  embedTokens,
+  MAX_EMBED_ORIGINS,
+  type EmbedSession,
+  type EmbedSessionFilter,
+  type NewEmbedSession,
+  type ResolvedEmbedSession,
+} from './repositories/embed-sessions.js';
 export {
   SECURITY_EVENT_KINDS,
   securityEvents,

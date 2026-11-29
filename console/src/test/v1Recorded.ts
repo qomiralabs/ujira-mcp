@@ -109,7 +109,8 @@ export const payout = {
       method: 'stellar.wallet',
       destination: 'GBT7...I3DT',
       amount: usdc('25000000'),
-      status: 'paid',
+      // A leg has its own words: planned, submitted, settled, failed, cancelled.
+      status: 'settled',
       txHash: IDS.tx,
     },
   ],
@@ -121,8 +122,9 @@ export const payout = {
   settledAt: '2026-11-25T12:00:09.000Z',
 };
 
-// Far past what a JavaScript number holds exactly, so only bigint keeps it.
-const HUGE = '300000000000000000000000000000000000001';
+// The largest i128, the contract's amount type: far past what a JavaScript
+// number holds exactly, so only bigint keeps it.
+const HUGE = '170141183460469231731687303715884105727';
 
 export const pendingPayout = {
   ...payout,
@@ -130,9 +132,34 @@ export const pendingPayout = {
   taskId: 'task-43',
   amount: usdc(HUGE),
   status: 'pending_approval',
-  legs: [{ ...payout.legs[0], amount: usdc(HUGE), status: 'pending_approval', txHash: null }],
+  // Not sent until it is approved.
+  legs: [{ ...payout.legs[0], amount: usdc(HUGE), status: 'planned', txHash: null }],
   receiptId: null,
   settledAt: null,
+};
+
+// One payout's own page adds the steps it took.
+export const payoutWithTimeline = {
+  ...payout,
+  timeline: [
+    { event: 'created', at: '2026-11-25T12:00:00.000Z', legIndex: null, txHash: null },
+    // The server keeps no time for the request on chain, only its hash.
+    { event: 'requested', at: null, legIndex: null, txHash: IDS.tx },
+    { event: 'leg_settled', at: '2026-11-25T12:00:09.000Z', legIndex: 0, txHash: IDS.tx },
+    { event: 'paid', at: '2026-11-25T12:00:09.000Z', legIndex: null, txHash: null },
+  ],
+};
+
+// The approvals queue adds what the budget still allows, this payout set aside;
+// null when the chain did not answer in time.
+export const approval = { ...pendingPayout, budgetLeft: usdc('46800000000') };
+export const approvalUnread = {
+  ...pendingPayout,
+  id: '7c6b5a4f-3e2d-4c1b-8a0f-9e8d7c6b5a4f',
+  taskId: 'task-44',
+  amount: usdc('30000000'),
+  legs: [{ ...pendingPayout.legs[0], amount: usdc('30000000') }],
+  budgetLeft: null,
 };
 
 export const receipt = {
@@ -173,7 +200,8 @@ export const RECORDED = {
   'POST /v1/mandates/prepare': { signingRequest: { ...signingRequest, action: 'create' } },
   'POST /v1/mandates/import': { mandate },
   'POST /v1/mandates/{id}/actions': { signingRequest },
-  'POST /v1/signing/submit': { txHash: IDS.tx, mandateId: null },
+  // An action answers with the mandate it was for; a create with the new one.
+  'POST /v1/signing/submit': { txHash: IDS.tx, mandateId: IDS.mandate },
   'GET /v1/recipients': { items: [recipient], nextCursor: null },
   'GET /v1/recipients/{id}': { recipient: recipientDetail },
   'POST /v1/recipients': {
@@ -188,8 +216,8 @@ export const RECORDED = {
   },
   'POST /v1/payouts': { payout },
   'GET /v1/payouts': { items: [payout, pendingPayout], nextCursor: null },
-  'GET /v1/payouts/{id}': { payout },
-  'GET /v1/approvals': { items: [pendingPayout], nextCursor: null },
+  'GET /v1/payouts/{id}': { payout: payoutWithTimeline },
+  'GET /v1/approvals': { items: [approval, approvalUnread], nextCursor: null },
   'GET /v1/receipts': { items: [receipt], nextCursor: null },
   'GET /v1/receipts/{id}': { receipt },
   'GET /v1/receipts/{id}/verify': { matched: true, field: null, txHash: IDS.tx },
@@ -197,13 +225,36 @@ export const RECORDED = {
   'POST /v1/api-keys': { apiKey, secret: apiKeySecret },
   'DELETE /v1/api-keys/{id}': { apiKey: { ...apiKey, revokedAt: '2026-11-26T09:00:00.000Z' } },
   'GET /v1/stats/overview': {
-    period: { from: '2026-11-01T00:00:00.000Z', to: '2026-11-26T00:00:00.000Z' },
+    period: {
+      from: '2026-11-19T23:00:00.000Z',
+      to: '2026-11-26T23:00:00.000Z',
+      timeZone: 'Africa/Lagos',
+    },
     paid: [usdc('1225000000')],
     byStatus: { paid: 12, pending_approval: 1, blocked: 2 },
+    blockedByRule: { DAILY_CAP_EXCEEDED: 2 },
     approvalsWaiting: 1,
+    mandates: [
+      {
+        id: IDS.mandate,
+        contractId: IDS.contract,
+        name: 'Week 48 payouts',
+        state: {
+          balance: usdc('20000000000'),
+          committed: usdc('3000000000'),
+          free: usdc('17000000000'),
+        },
+      },
+    ],
+    moreMandates: false,
   },
 } as const;
 
+// As the server writes it: RFC 4180 line ends, the columns the screen shows,
+// then the exact minor units and references.
 export const RECEIPTS_CSV =
-  'receipt_id,payout_id,task_id,recipient,amount,asset,outcome,blocked_by,tx_hash,issued_at\n' +
-  `${IDS.receipt},${IDS.payout},task-42,Ada,2.5,USDC,paid,,${IDS.tx},2026-11-25T12:00:10.000Z\n`;
+  'receipt_id,payout_id,task_id,recipient,amount,asset,outcome,blocked_by,tx_hash,issued_at,' +
+  'amount_minor,fee_minor,scale,network,mandate_id,contract_id,recipient_id,ref,document_sha256\r\n' +
+  `${IDS.receipt},${IDS.payout},task-42,Ada,2.5,USDC,paid,,${IDS.tx},2026-11-25T12:00:10.000Z,` +
+  `25000000,0,7,${NET},${IDS.mandate},${IDS.contract},${IDS.recipient},ujira:tx:v1:${NET}:${IDS.tx}:0,` +
+  '062c6a8cc1d12d129138b0893ee9b7dfb51c3027f2b04f3e673e430644bdb36b\r\n';

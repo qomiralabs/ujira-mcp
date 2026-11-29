@@ -22,6 +22,10 @@ export const es: Draft = {
   'widget.loadFailed': 'No pudimos conectar. Revisa tu conexión a internet y vuelve a intentarlo.',
   'widget.retry': 'Intentar de nuevo',
   'widget.saveFailed': 'No pudimos guardarlo. Vuelve a intentarlo en un momento.',
+  // Too many requests just now. Try again in {seconds} seconds.
+  'widget.rateLimited': null,
+  // Too many requests just now. Try again in 1 second.
+  'widget.rateLimited.one': null,
   'widget.expired': 'Este enlace de configuración ha caducado. Pide uno nuevo a quienes te pagan.',
   // This setup link is not complete. Ask the people paying you for a new one.
   'widget.notReady': null,

@@ -9,7 +9,8 @@
 // The codes are the live API's: DESTINATION_INVALID, with the reason
 // MEMO_UNSUPPORTED when the address needs a memo; FORBIDDEN while payouts to
 // the recipient are on hold; and the busy answers (CHAIN_UNAVAILABLE,
-// DB_UNAVAILABLE, RATE_LIMITED), which are worth another try.
+// DB_UNAVAILABLE, RATE_LIMITED), which are worth another try. RATE_LIMITED
+// with a Retry-After says how many seconds to wait, wherever it comes.
 
 import { isExpiry, problemOf, referenceOf } from './api/client.js';
 import { MEMO_UNSUPPORTED } from './api/contract.js';
@@ -26,9 +27,14 @@ export interface Expired {
   reference: string;
 }
 
-export interface Shown {
-  kind: 'message';
+/** Words to show, with the values for their placeholders when they have any. */
+export interface Message {
   key: MessageKey;
+  values?: Readonly<Record<string, string>>;
+}
+
+export interface Shown extends Message {
+  kind: 'message';
   /** UJIRA's reference for the refusal, or empty when the request never got an answer. */
   reference: string;
 }
@@ -37,13 +43,30 @@ function expired(error: unknown): Expired {
   return { kind: 'expired', reference: referenceOf(error) };
 }
 
-function shown(key: MessageKey, error: unknown): Shown {
-  return { kind: 'message', key, reference: referenceOf(error) };
+function shown(message: MessageKey | Message, error: unknown): Shown {
+  const words = typeof message === 'string' ? { key: message } : message;
+  return { kind: 'message', ...words, reference: referenceOf(error) };
+}
+
+/** How long to wait, when UJIRA refused for too many requests and said. */
+function waitMessage(error: unknown): Message | undefined {
+  const problem = problemOf(error);
+  const seconds = problem?.retryAfterSeconds;
+  if (problem?.code !== 'RATE_LIMITED' || seconds === undefined) return undefined;
+  if (seconds === 1) return { key: 'widget.rateLimited.one' };
+  return { key: 'widget.rateLimited', values: { seconds: String(seconds) } };
+}
+
+/** The session could not be had, so the widget offers to try again. */
+export function afterLoadFailed(error: unknown): Message {
+  return waitMessage(error) ?? { key: 'widget.loadFailed' };
 }
 
 /** A refused save keeps the person on the address step, with the reason. */
 export function afterSaveFailed(error: unknown): Expired | Shown {
   if (isExpiry(error)) return expired(error);
+  const wait = waitMessage(error);
+  if (wait !== undefined) return shown(wait, error);
   const problem = problemOf(error);
   switch (problem?.code) {
     case 'DESTINATION_INVALID':
@@ -61,6 +84,8 @@ export function afterSaveFailed(error: unknown): Expired | Shown {
 /** The message to sign could not be had. The address is saved either way. */
 export function afterChallengeFailed(error: unknown): Expired | Shown {
   if (isExpiry(error)) return expired(error);
+  const wait = waitMessage(error);
+  if (wait !== undefined) return shown(wait, error);
   return shown(problemOf(error) === undefined ? 'widget.loadFailed' : 'prove.unavailable', error);
 }
 
@@ -78,6 +103,8 @@ export function receivabilityMessage(reason: ReceivabilityReason): MessageKey {
 /** Where a refused wallet proof leaves the person: on the same step, told why. */
 export function afterProofFailed(error: unknown): Expired | Shown {
   if (isExpiry(error)) return expired(error);
+  const wait = waitMessage(error);
+  if (wait !== undefined) return shown(wait, error);
   const problem = problemOf(error);
   switch (problem?.code) {
     case 'DESTINATION_NOT_RECEIVABLE': {

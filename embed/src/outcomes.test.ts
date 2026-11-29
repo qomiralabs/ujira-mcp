@@ -8,6 +8,7 @@ import { MEMO_UNSUPPORTED } from './api/contract.js';
 import { RECEIVABILITY_REASONS } from './api/wallet-proof.js';
 import {
   afterChallengeFailed,
+  afterLoadFailed,
   afterProofFailed,
   afterSaveFailed,
   receivabilityMessage,
@@ -70,6 +71,47 @@ describe('a refused save', () => {
       key: 'widget.saveFailed',
       reference: '',
     });
+  });
+
+  it('says how many seconds to wait when UJIRA is taking too many requests', () => {
+    const limited = (seconds: number) =>
+      new ApiProblem({
+        status: 429,
+        code: 'RATE_LIMITED',
+        requestId: REQUEST,
+        retryAfterSeconds: seconds,
+      });
+    expect(afterSaveFailed(limited(30))).toEqual({
+      kind: 'message',
+      key: 'widget.rateLimited',
+      values: { seconds: '30' },
+      reference: REQUEST,
+    });
+    expect(afterSaveFailed(limited(1))).toEqual({
+      kind: 'message',
+      key: 'widget.rateLimited.one',
+      reference: REQUEST,
+    });
+    expect(afterChallengeFailed(limited(12))).toMatchObject({
+      key: 'widget.rateLimited',
+      values: { seconds: '12' },
+    });
+    expect(afterProofFailed(limited(12))).toMatchObject({
+      key: 'widget.rateLimited',
+      values: { seconds: '12' },
+    });
+    expect(afterLoadFailed(limited(5))).toEqual({
+      key: 'widget.rateLimited',
+      values: { seconds: '5' },
+    });
+  });
+
+  it('only counts seconds for a rate limit, and only when UJIRA said how long', () => {
+    const busy = new ApiProblem({ status: 503, code: 'DB_UNAVAILABLE', retryAfterSeconds: 5 });
+    expect(afterSaveFailed(busy)).toMatchObject({ key: 'widget.saveFailed' });
+    expect(afterLoadFailed(busy)).toEqual({ key: 'widget.loadFailed' });
+    expect(afterLoadFailed(refused(429, 'RATE_LIMITED'))).toEqual({ key: 'widget.loadFailed' });
+    expect(afterLoadFailed(new ApiUnreachable('offline'))).toEqual({ key: 'widget.loadFailed' });
   });
 
   it('reads a problem by shape, from a client built from another copy of this code', () => {

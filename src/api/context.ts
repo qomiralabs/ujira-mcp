@@ -38,6 +38,11 @@ export interface V1Variables {
    * by the widget's routes, once its token allows that page.
    */
   corsOrigin?: string;
+  /**
+   * The route checked the embed token, so `corsOrigin` is its whole answer,
+   * set or not, and a refusal is not checked again to find the page.
+   */
+  corsChecked?: boolean;
   keyCheck: KeyCheck | undefined;
 }
 

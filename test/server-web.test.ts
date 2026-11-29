@@ -333,6 +333,54 @@ describe('startWeb', () => {
     await web.stop();
   });
 
+  it("with UJIRA_SIGN_IN on, keeps console payouts and lists to the mandate owner's session", async () => {
+    const db = `postgresql://ujira_app:unused@127.0.0.1:${String(await freePort())}/ujira`;
+    const vars: Record<string, string> = {
+      ...(await env()),
+      UJIRA_KEEPALIVE: 'off',
+      UJIRA_SIGN_IN: 'on',
+      UJIRA_PUBLIC_ORIGIN: 'http://127.0.0.1',
+      UJIRA_DB_TLS: 'off',
+      UJIRA_DB_APP_URL: db,
+      UJIRA_DB_WORKER_URL: db,
+      UJIRA_DB_MIGRATOR_URL: db,
+      UJIRA_DB_READER_URL: db,
+      UJIRA_KEY_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+    };
+    const owner = keypair('web-role-console-owner').publicKey();
+    writeFileSync(
+      join(String(vars['UJIRA_DATA_DIR']), 'console-registry.json'),
+      JSON.stringify({
+        version: 1,
+        mandates: [
+          {
+            id: MANDATE,
+            principal: owner,
+            createdAt: '2026-11-13T10:00:00.000Z',
+            createTx: 'a'.repeat(64),
+            recipients: [],
+          },
+        ],
+        faucet: [],
+      }),
+    );
+    const port = Number(vars['PORT']);
+    const web = await startWeb(vars, () => undefined, 1_000);
+    cleanup.push(() => web.stop());
+    const base = `http://127.0.0.1:${String(port)}`;
+    // Neither needs the database: without a session cookie nobody is asked.
+    const paid = await fetch(`${base}/api/mandates/${MANDATE}/agent/request`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ recipient: owner, amount: '1', rail: 'usdc', taskId: 't-1' }),
+    });
+    expect(paid.status).toBe(403);
+    expect(((await paid.json()) as { error: { code: string } }).error.code).toBe('not_owner');
+    const list = await get(port, `/api/mandates?principal=${owner}`);
+    expect(JSON.parse(list.body)).toEqual({ mandates: [] });
+    await web.stop();
+  });
+
   it('refuses sign in with a key encryption key that is not usable, without repeating it', async () => {
     const db = `postgresql://ujira_app:unused@127.0.0.1:${String(await freePort())}/ujira`;
     const vars: Record<string, string> = {

@@ -589,3 +589,14 @@ Section 7.6 planned one daily `maintenance.prune` over every table. The prunes s
 - Idempotency keys and rate limit buckets had no prune function. Migration 037 adds one for each, owned by `ujira_retention`, whose row policies already confine it to rows past their window. A bucket stores no capacity, so it is removed once no request has touched it for two days: the slowest refill the server allows (100000 tokens at 1 a second) takes under 28 hours, and a full bucket answers exactly as a missing one, which the next request recreates full. The bucket table gets no index on age, since every request moves `refilled_at`; the prune reads it in larger batches instead.
 - The security events prune existed but only `ujira_retention`, which cannot log in, could call it. The worker may now call it too, as it may every other prune.
 - Reversible: a task is removed from the schedule in code, and migration 037 rolls back cleanly; the functions stay callable by the worker alone.
+
+## 19. Amendment, 2026-11-29: the old console once sign in is on
+
+The console's `/api` and its per mandate MCP at `/m/<mandate>/mcp` were built with no login, so anyone who knew a contract id could request payouts signed by the shared agent key, and read every recipient's name and address. With `UJIRA_SIGN_IN=on`:
+
+- A payout request on a console mandate, through `POST /api/mandates/<id>/agent/request` or `request_payout` on its MCP URL, runs only for a session that may act for the mandate: the wallet that owns it on chain, signed in, or a member of the project the store filed it under whose role may write. Anyone else gets 403 `not_owner` from the API and a `forbidden` tool error over MCP, before the mandate's hourly payout limit is touched.
+- Recipient names, full addresses and the list of a wallet's mandates follow the same rule for reading. Others see masked addresses and no names, an empty list, and an engine that cannot resolve names.
+- The session is the `/v1` one, checked by the same sign in service. A write that names another site's Origin is never the owner's. The cookie keeps its `/v1` path, so a browser does not send it to `/api`; the signed in dashboard reads `/v1` (`VITE_V1_SCREENS=all` in the image), and the old routes answer in full only to a client that sends the cookie itself.
+- The public demo mandate is unchanged and open to everyone.
+
+Under decision 10, the SDP rail and its distribution account are for the public demo mandate only: a console mandate's allowlist never gets the distribution account, and its engine has no SDP rail, sign in on or off. Mandates that already allowlisted the account keep that entry on chain; nothing pays through it.

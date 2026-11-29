@@ -25,7 +25,7 @@ import type { WalletProofVerifier } from '../auth/wallet-message.js';
 import type { ChainAdapter } from '../chain/adapter.js';
 import type { AgentAccounts } from '../chain/agent-accounts.js';
 import { createEngine, demoFeatures, loadSettings } from '../config.js';
-import { consoleFromEnv } from '../console/index.js';
+import { consoleFromEnv, sessionOwners } from '../console/index.js';
 import type { RegistryStore } from '../console/registry.js';
 import {
   createDatabase,
@@ -53,6 +53,7 @@ interface SignInWiring {
   readonly refusalOrigin: V1Routes['refusalOrigin'];
   readonly agentKeys: AgentKeyService;
   readonly rateLimit: V1RateLimit;
+  readonly signIn: V1Routes['signIn'];
 }
 
 /** The database settings, read before anything opens. */
@@ -245,15 +246,8 @@ export async function startWeb(
     log,
     ...(heartbeats === undefined ? {} : { heartbeats }),
   });
-  const { routes, keepAlive } = consoleFromEnv({
-    base: settings,
-    wiring,
-    http,
-    log,
-    env,
-    ...(registry === undefined ? {} : { registry }),
-    ...(demo === undefined ? {} : { extend: (parts) => demo.console(parts) }),
-  });
+  // Before the console, which checks a mandate owner's session with the same
+  // sign in service /v1 uses.
   const signIn =
     db === undefined || keys === undefined || !signInSettings.enabled
       ? undefined
@@ -268,6 +262,28 @@ export async function startWeb(
           log,
           wiring.agentAccounts,
         );
+  const owners =
+    signIn === undefined || !signInSettings.enabled
+      ? undefined
+      : sessionOwners({
+          signIn: signIn.signIn,
+          origin: signInSettings.origin,
+          ...(stores === undefined
+            ? {}
+            : { tenantOf: (contract: string) => stores.mandateTenant(contract) }),
+        });
+  const { routes, keepAlive } = consoleFromEnv({
+    base: settings,
+    wiring,
+    http,
+    log,
+    env,
+    ...(registry === undefined ? {} : { registry }),
+    ...(demo === undefined
+      ? {}
+      : { extend: (parts) => demo.console(parts), publicDemo: settings.mandateId }),
+    ...(owners === undefined ? {} : { owners }),
+  });
   const server = createHttpServer({
     settings: http,
     log,

@@ -12,9 +12,10 @@ WORKDIR /console
 COPY console/package.json console/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY console/ ./
-# The console screens that read /v1 instead of /api, such as "payouts,receipts"
-# or "all". Unset, every screen stays on /api.
-ARG VITE_V1_SCREENS=
+# The console screens that read /v1 instead of /api once someone is signed in,
+# such as "payouts,receipts" or "all". All of them by default: with sign in
+# on, the old /api serves a console mandate in full only to its owner.
+ARG VITE_V1_SCREENS=all
 RUN npm run build
 
 # The embed widget, the same way: only embed/dist is copied over, the main

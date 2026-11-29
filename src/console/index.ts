@@ -16,11 +16,13 @@ import { MandateKeepAlive, loadKeepAliveSettings } from '../worker/keep-alive.js
 import { createConsole } from './app.js';
 import { StellarConsoleChain, type ConsoleChain } from './chain.js';
 import type { ConsoleExtension } from './extension.js';
+import type { ConsoleOwners } from './owners.js';
 import { ConsoleRegistry, type RegistryStore } from './registry.js';
 import { loadConsoleSettings, registryPath, type ConsoleSettings } from './settings.js';
 
 export { createConsole } from './app.js';
 export type { ConsoleExtension } from './extension.js';
+export { sessionOwners, type ConsoleOwners } from './owners.js';
 export { loadConsoleSettings } from './settings.js';
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -43,6 +45,10 @@ export interface ConsoleFromEnv {
   readonly registry?: RegistryStore;
   /** Builds the extension once the console's chain and registry exist. */
   readonly extend?: (parts: ConsoleParts) => ConsoleExtension;
+  /** Recognises a mandate owner's session, once sign in is on. */
+  readonly owners?: ConsoleOwners;
+  /** The public demo mandate, open to everyone, when the demo runs. */
+  readonly publicDemo?: string;
 }
 
 /**
@@ -124,6 +130,8 @@ export function consoleFromEnv(o: ConsoleFromEnv): {
     chain,
     ...(extension === undefined ? {} : { extension }),
     ...(keepAlive === undefined ? {} : { warnings: (id: string) => keepAlive.warningsFor(id) }),
+    ...(o.owners === undefined ? {} : { owners: o.owners }),
+    ...(o.publicDemo === undefined ? {} : { publicDemo: o.publicDemo }),
     log: o.log,
   });
   return { routes, settings, ...(keepAlive === undefined ? {} : { keepAlive }) };

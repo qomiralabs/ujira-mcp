@@ -128,6 +128,38 @@ describe('createHttpApi', () => {
     });
   });
 
+  it('reads a mandate shown to someone other than its owner, masked address for a name', async () => {
+    const minor = '0';
+    const api = createHttpApi(() =>
+      Promise.resolve(
+        respond(200, {
+          id: MANDATE,
+          principal: ADDRESS,
+          rules: {
+            budget: minor,
+            perPaymentCap: minor,
+            dailyCap: minor,
+            approvalThreshold: minor,
+            expiresAt: 1_900_000_000,
+          },
+          state: {
+            balance: minor,
+            spent: minor,
+            remaining: minor,
+            paused: false,
+            revoked: false,
+            expired: false,
+          },
+          recipients: [{ address: 'GAAA...AWHF' }],
+          mcpUrl: `https://ujira.co/m/${MANDATE}/mcp`,
+        }),
+      ),
+    );
+    expect((await api.mandate(MANDATE)).recipients).toEqual([
+      { label: 'GAAA...AWHF', address: 'GAAA...AWHF' },
+    ]);
+  });
+
   it('reads the faucet target and cooldown from the config', async () => {
     const api = createHttpApi(() =>
       Promise.resolve(

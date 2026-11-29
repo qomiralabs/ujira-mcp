@@ -8,9 +8,12 @@
 // and receipts as the demo. The faucet, test recipients and the SDP rail are
 // the demo's, added through a ConsoleExtension when the demo runs.
 //
-// It is public and has no login, so every write is either signed by the
+// It was built without a login, so every write is either signed by the
 // caller's own wallet or bounded by a rate limit, and every body is checked
-// against a strict schema before anything else looks at it.
+// against a strict schema before anything else looks at it. With sign in on,
+// a mandate's payout requests, recipient names and full addresses are only
+// for a session that may act for it (owners.ts); the public demo mandate
+// stays open to everyone.
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
@@ -45,11 +48,13 @@ import { WindowLimiter, type HttpSettings } from '../mcp/public.js';
 import { TOOLS, type GuardAnswer, type ToolGuard, type ToolName } from '../mcp/server.js';
 import { WALLET_RAIL, legacyRailName, railName } from '../rails/rail.js';
 import type { ReceiptStore } from '../receipts/log.js';
+import { maskDestination } from '../receipts/views.js';
 import type { MandateWarning } from '../worker/keep-alive.js';
 import type { ConsoleChain } from './chain.js';
 import { ApiError, toApiError } from './errors.js';
 import type { ApiRoute, ConsoleExtension } from './extension.js';
 import { engineFor, mandateView, payoutsOf, type MandateServices } from './mandates.js';
+import type { ConsoleOwners, OwnerAction, OwnerSession } from './owners.js';
 import { defaultLabel, type MandateEntry, type RegistryStore } from './registry.js';
 import { jsonBody, parse, take } from './request.js';
 import type { ConsoleSettings } from './settings.js';
@@ -103,7 +108,19 @@ export interface ConsoleOptions {
   readonly log?: (line: string) => void;
   /** What the keep alive runs found wrong with a mandate's ledger entries. */
   readonly warnings?: (contract: string) => readonly MandateWarning[];
+  /**
+   * Recognises a mandate owner's session once sign in is on. Left out with
+   * sign in on, nobody is an owner, so nothing is paid or shown in full.
+   */
+  readonly owners?: ConsoleOwners;
+  /** The public demo mandate, open to everyone whether sign in is on or not. */
+  readonly publicDemo?: string;
 }
+
+/** Whether a request may act for a mandate as its owner, asked one mandate at a time. */
+type MayAct = (entry: MandateEntry, action: OwnerAction) => Promise<boolean>;
+
+const NOT_OWNER_PAYOUT = 'Only the owner of this mandate, signed in, can request payouts on it';
 
 const submitBody = z.object({ xdr: z.string().min(1).max(60_000) }).strict();
 const recipientField = z.string().min(1).max(256);
@@ -146,21 +163,48 @@ export function createConsole(o: ConsoleOptions): ExtraRoutes {
   const now = o.now ?? Date.now;
   const log = o.log ?? (() => undefined);
   const lim = settings.limits;
-  const shared = extension?.sharedDestinations ?? [];
   const limiters = {
     api: new WindowLimiter(lim.apiCallsPerMinute, 60_000, now),
     payouts: new WindowLimiter(lim.mandatePayoutsPerHour, HOUR, now),
     toolCalls: new WindowLimiter(o.http.limits.toolCallsPerMinute, 60_000, now),
   };
+  const isPublicDemo = (id: string) => o.publicDemo !== undefined && id === o.publicDemo;
   const services: MandateServices = {
     adapter: o.adapter,
     receipts: o.receipts,
     agent: o.agent,
     executor: o.executor,
-    ...(extension === undefined ? {} : { extension }),
     now: () => new Date(now()),
     log,
   };
+  // The demo's rails and shared destinations pay through accounts UJIRA
+  // holds, which is fine for the shared demo mandate's test money and never
+  // for a principal's own mandate: there they would move its funds through
+  // UJIRA's hands.
+  const demoServices: MandateServices =
+    extension === undefined ? services : { ...services, extension };
+  const servicesFor = (entry: MandateEntry) => (isPublicDemo(entry.id) ? demoServices : services);
+  const sharedFor = (entry: MandateEntry): readonly string[] =>
+    isPublicDemo(entry.id) ? (extension?.sharedDestinations ?? []) : [];
+
+  /**
+   * What the request may do as a mandate's owner. With sign in off there is
+   * no session to tell anyone apart by, so everyone acts as the owner, as the
+   * console always worked. The session is looked up once, on first need.
+   */
+  function ownerOf(req: IncomingMessage): MayAct {
+    if (settings.signIn !== true) return () => Promise.resolve(true);
+    let session: Promise<OwnerSession | undefined> | undefined;
+    return async (entry, action) => {
+      if (isPublicDemo(entry.id)) return true;
+      session ??= o.owners?.sessionOf(req) ?? Promise.resolve(undefined);
+      const found = await session;
+      return found === undefined ? false : await found.mayAct(entry, action);
+    };
+  }
+
+  /** The entry as someone who is not its owner may use it: no names to resolve. */
+  const unnamed = (entry: MandateEntry): MandateEntry => ({ ...entry, recipients: [] });
   const pages = createWeb({
     siteDir: settings.siteDir,
     appDir: settings.consoleDir,
@@ -292,6 +336,7 @@ export function createConsole(o: ConsoleOptions): ExtraRoutes {
         );
       }
     }
+    const shared = sharedFor(entry);
     const destinations = (addr: string) => [addr, ...shared];
     const wanted = list.flatMap((r) =>
       destinations(r.address).map((destination) => ({
@@ -500,52 +545,94 @@ export function createConsole(o: ConsoleOptions): ExtraRoutes {
     };
   }
 
-  function mandates(url: URL) {
+  async function mandates(url: URL, req: IncomingMessage) {
     const principal = parse(accountAddress, url.searchParams.get('principal') ?? '');
+    const list = registry.mandatesOf(principal);
+    const may = ownerOf(req);
+    // Contract ids are public on chain, but which ones a wallet owns here is
+    // for that wallet, so with sign in on the list is the caller's own.
+    const mine = await Promise.all(list.map((m) => may(m, 'read')));
     return {
-      mandates: registry
-        .mandatesOf(principal)
+      mandates: list
+        .filter((_, i) => mine[i] === true)
         .map((m) => ({ id: m.id, createdAt: m.createdAt, createTx: m.createTx })),
     };
   }
 
   async function mandate(id: string, req: IncomingMessage) {
     const entry = mandateOr404(id);
+    const owner = await ownerOf(req)(entry, 'read');
     const view = await mandateView(entry, o.adapter);
     return {
       ...view,
+      // The names are the owner's own words; the addresses are on chain, but
+      // a list of them is who this principal pays.
+      ...(owner
+        ? {}
+        : { recipients: entry.recipients.map((r) => ({ address: maskDestination(r.address) })) }),
       mcpUrl: `${origin(req)}/m/${id}/mcp`,
-      sdpAvailable: config().sdpAvailable,
+      sdpAvailable: isPublicDemo(id) && config().sdpAvailable,
       explorerContractUrl: `${EXPLORER_CONTRACT}${id}`,
       warnings: o.warnings?.(id) ?? [],
     };
   }
 
-  async function tool(name: ToolName, entry: MandateEntry, args: Record<string, unknown>) {
-    const t = TOOLS.find((x) => x.name === name);
-    if (t === undefined) throw new ApiError(500, 'internal_error', 'Missing tool');
-    return withLegacyRails(await t.run(engineFor(entry, services), args));
+  async function payouts(id: string, req: IncomingMessage) {
+    const entry = mandateOr404(id);
+    const owner = await ownerOf(req)(entry, 'read');
+    const list = await payoutsOf(entry, services);
+    return {
+      payouts: owner
+        ? list
+        : list.map((p) => ({
+            ...p,
+            recipient: maskDestination(p.recipient),
+            recipientLabel: null,
+          })),
+    };
   }
 
-  async function agent(id: string, which: 'quote' | 'request', raw: unknown) {
+  async function tool(
+    name: ToolName,
+    entry: MandateEntry,
+    args: Record<string, unknown>,
+    named: boolean,
+  ) {
+    const t = TOOLS.find((x) => x.name === name);
+    if (t === undefined) throw new ApiError(500, 'internal_error', 'Missing tool');
+    const engine = engineFor(named ? entry : unnamed(entry), servicesFor(entry));
+    return withLegacyRails(await t.run(engine, args));
+  }
+
+  async function agent(id: string, which: 'quote' | 'request', raw: unknown, req: IncomingMessage) {
     const entry = mandateOr404(id);
+    const may = ownerOf(req);
     if (which === 'quote') {
       const b = parse(quoteBody, raw);
-      return tool('quote_payout', entry, {
-        recipient: b.recipient,
-        amount: b.amount,
-        rail: b.rail,
-        ...(b.taskId === undefined ? {} : { task_id: b.taskId }),
-      });
+      return tool(
+        'quote_payout',
+        entry,
+        {
+          recipient: b.recipient,
+          amount: b.amount,
+          rail: b.rail,
+          ...(b.taskId === undefined ? {} : { task_id: b.taskId }),
+        },
+        await may(entry, 'read'),
+      );
     }
+    // Before the body is checked and the rate limit counted, so someone who
+    // may not pay learns nothing from the answer and cannot use up the
+    // owner's hourly payouts.
+    if (!(await may(entry, 'write'))) throw new ApiError(403, 'not_owner', NOT_OWNER_PAYOUT);
     const b = parse(requestBody, raw);
     take(limiters.payouts, id, 'payout requests on this mandate');
-    return tool('request_payout', entry, {
-      recipient: b.recipient,
-      amount: b.amount,
-      rail: b.rail,
-      task_id: b.taskId,
-    });
+    return tool(
+      'request_payout',
+      entry,
+      { recipient: b.recipient, amount: b.amount, rail: b.rail, task_id: b.taskId },
+      true,
+    );
   }
 
   type Handler = Exclude<ApiRoute, 'wrong_method' | undefined>;
@@ -557,7 +644,7 @@ export function createConsole(o: ConsoleOptions): ExtraRoutes {
       '/api/config': () => one('GET', () => Promise.resolve(config())),
       '/api/tx/build': () => one('POST', async (req) => build(await body(req))),
       '/api/tx/submit': () => one('POST', async (req) => submit(await body(req))),
-      '/api/mandates': () => one('GET', (_req, _client, url) => Promise.resolve(mandates(url))),
+      '/api/mandates': () => one('GET', (req, _client, url) => mandates(url, req)),
     };
     const exact = fixed[path];
     if (exact !== undefined) return exact();
@@ -570,13 +657,14 @@ export function createConsole(o: ConsoleOptions): ExtraRoutes {
       case undefined:
         return one('GET', (req) => mandate(id, req));
       case '/payouts':
-        return one('GET', async () => ({ payouts: await payoutsOf(mandateOr404(id), services) }));
+        return one('GET', (req) => payouts(id, req));
       case '/receipts':
-        return one('GET', async () => tool('list_receipts', mandateOr404(id), {}));
+        // Receipts are public by design, and every MCP client is told so.
+        return one('GET', async () => tool('list_receipts', mandateOr404(id), {}, false));
       case '/agent/quote':
-        return one('POST', async (req) => agent(id, 'quote', await body(req)));
+        return one('POST', async (req) => agent(id, 'quote', await body(req), req));
       case '/agent/request':
-        return one('POST', async (req) => agent(id, 'request', await body(req)));
+        return one('POST', async (req) => agent(id, 'request', await body(req), req));
       default:
         return undefined;
     }
@@ -614,11 +702,17 @@ export function createConsole(o: ConsoleOptions): ExtraRoutes {
 
   const refuse = (message: string): GuardAnswer => ({ answer: message, isError: true });
 
-  function guardFor(id: string): ToolGuard {
+  function guardFor(id: string, mayPay: boolean): ToolGuard {
     return (name) => {
       if (!limiters.toolCalls.take('all').ok) {
         return refuse(
           'rate_limited: this server is answering too many calls right now; try again in a minute',
+        );
+      }
+      // Before the mandate's payout limit, so a caller who may not pay cannot use it up.
+      if (name === 'request_payout' && !mayPay) {
+        return refuse(
+          'forbidden: only the owner of this mandate, signed in to UJIRA, can request payouts on it. Nothing was sent.',
         );
       }
       if (name === 'request_payout' && !limiters.payouts.take(id).ok) {
@@ -630,31 +724,42 @@ export function createConsole(o: ConsoleOptions): ExtraRoutes {
     };
   }
 
-  function notesFor(entry: MandateEntry) {
-    const names =
-      entry.recipients.length === 0
-        ? 'This mandate has no named recipients yet.'
-        : `Recipients on this mandate, by name: ${entry.recipients
-            .map((r) => `${r.label} (${r.address})`)
-            .join(', ')}. Pass the name or the address as recipient.`;
+  function namesFor(entry: MandateEntry, named: boolean): string {
+    const count = entry.recipients.length;
+    if (count === 0) return 'This mandate has no named recipients yet.';
+    if (!named) {
+      return `This mandate has ${count === 1 ? '1 recipient' : `${String(count)} recipients`}; only its owner sees their names and addresses.`;
+    }
+    return `Recipients on this mandate, by name: ${entry.recipients
+      .map((r) => `${r.label} (${r.address})`)
+      .join(', ')}. Pass the name or the address as recipient.`;
+  }
+
+  function notesFor(entry: MandateEntry, named: boolean, mayPay: boolean) {
+    const names = namesFor(entry, named);
+    const pays = mayPay ? '' : ' Only its owner, signed in to UJIRA, can request payouts here.';
     const shared = `This is mandate ${entry.id} on Stellar testnet; its owner set the rules on chain and approves larger payouts in their own wallet. Test money only.`;
     return {
       notes: {
         quote_payout: names,
-        request_payout: `${shared} ${names}`,
+        request_payout: `${shared}${pays} ${names}`,
       } as Partial<Record<ToolName, string>>,
-      instructions: `UJIRA mandate. ${shared} ${names} Task IDs and receipts on this mandate are visible to anyone with its URL, so never put personal data in them.`,
+      instructions: `UJIRA mandate. ${shared}${pays} ${names} Task IDs and receipts on this mandate are visible to anyone with its URL, so never put personal data in them.`,
     };
   }
 
   return {
-    mandateMcp(id: string): McpBinding | undefined {
+    async mandateMcp(id: string, _client: string, req: IncomingMessage) {
       const entry = registry.mandate(id);
       if (entry === undefined) return undefined;
-      return {
-        engine: engineFor(entry, services),
-        options: { guard: guardFor(id), ...notesFor(entry) },
+      const may = ownerOf(req);
+      const named = await may(entry, 'read');
+      const mayPay = await may(entry, 'write');
+      const binding: McpBinding = {
+        engine: engineFor(named ? entry : unnamed(entry), servicesFor(entry)),
+        options: { guard: guardFor(id, mayPay), ...notesFor(entry, named, mayPay) },
       };
+      return binding;
     },
     async handle(req, res, path, client) {
       if (path === '/api' || path.startsWith('/api/')) {

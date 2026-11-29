@@ -281,7 +281,7 @@ describe('console API: building and relaying transactions', () => {
     expect(errorCode(addressLabel.json)).toBe('invalid_request');
   });
 
-  it('allows the SDP distribution account next to each person when SDP is on', async () => {
+  it('keeps the SDP distribution account off a registry mandate even when SDP is on', async () => {
     const distribution = keypair('sdp-distribution').publicKey();
     const { base, chain } = await start({
       sdp: {
@@ -303,8 +303,10 @@ describe('console API: building and relaying transactions', () => {
     const entries = scValToNative(firstArg(op.func.invokeContract.args)) as {
       destination: string;
     }[];
-    expect(entries.map((e) => e.destination)).toEqual([carol, distribution]);
+    // An account UJIRA controls never goes on a principal's allowlist.
+    expect(entries.map((e) => e.destination)).toEqual([carol]);
     expect((await api(base, '/api/config')).json['sdpAvailable']).toBe(true);
+    expect((await api(base, `/api/mandates/${MANDATE}`)).json['sdpAvailable']).toBe(false);
   });
 
   it('builds each owner action as one call from the owner', async () => {

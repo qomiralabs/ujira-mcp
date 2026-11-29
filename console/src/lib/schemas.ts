@@ -100,8 +100,17 @@ export const mandateSchema = z.looseObject({
     revoked: z.boolean(),
     expired: z.boolean(),
   }),
+  // Someone who is not the owner gets each address masked and no name, so the
+  // masked address stands in for the name and every screen still has one.
   recipients: z.array(
-    z.looseObject({ label: z.string(), address: z.string(), recipientRef: optionalString }),
+    z.pipe(
+      z.looseObject({
+        label: z.optional(z.string()),
+        address: z.string(),
+        recipientRef: optionalString,
+      }),
+      z.transform((r) => ({ ...r, label: r.label ?? r.address })),
+    ),
   ),
   mcpUrl: z.string(),
   sdpAvailable: z.optional(z.boolean()),

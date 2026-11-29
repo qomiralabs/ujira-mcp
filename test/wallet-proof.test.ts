@@ -574,6 +574,25 @@ describe('the allowlist request', () => {
     expect(w.logs).toContain('event=wallet_allowlist_skipped correlationId=req-1 reason=network');
   });
 
+  it('logs what refused it by code alone, never by its message', async () => {
+    const refusal = Object.assign(new Error(`no row for ${CONTRACT}`), { code: '23505' });
+    const odd = Object.assign(new Error('x'), { code: 'not a code: GABC' });
+    for (const [thrown, code] of [
+      [new ChainError('UNAVAILABLE', 'down'), 'UNAVAILABLE'],
+      [refusal, '23505'],
+      [odd, 'none'],
+      [new TypeError('x'), 'none'],
+    ] as const) {
+      const w = world({ prepare: () => Promise.reject(thrown) });
+      await w.prove(await w.signed());
+      const failed = w.logs.filter((line) => line.includes('wallet_allowlist'));
+      expect(failed).toEqual([
+        `event=wallet_allowlist_prepare_failed correlationId=req-1 error=${thrown.name} code=${code}`,
+      ]);
+      expect(failed.join('')).not.toContain(CONTRACT);
+    }
+  });
+
   it('is logged when it cannot be prepared, and the proof stands', async () => {
     for (const thrown of [new ChainError('UNAVAILABLE', 'down'), new TypeError('x')]) {
       const w = world({ prepare: () => Promise.reject(thrown) });

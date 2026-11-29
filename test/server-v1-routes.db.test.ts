@@ -529,7 +529,10 @@ describe('recipients as the web role serves them', () => {
           (e.metadata as { target_id?: string }).target_id === methodId,
       ),
     ).toHaveLength(1);
-    expect(lines.some((line) => line.startsWith('event=wallet_allowlist_prepared'))).toBe(true);
+    // Compared as lines, so a failure shows the line that was written instead.
+    expect(lines.filter((line) => line.includes('wallet_allowlist'))).toEqual([
+      expect.stringMatching(/^event=wallet_allowlist_prepared /),
+    ]);
     for (const line of lines) {
       expect(line).not.toContain(proof.signature);
       expect(line).not.toContain(proof.nonce);

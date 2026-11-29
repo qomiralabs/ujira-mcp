@@ -220,6 +220,13 @@ function proofSha256(signature: string): string | null {
   }
 }
 
+// A chain error's code or a database's SQLSTATE, which say what went wrong
+// without a message that could carry an address. Anything else reads as none.
+function errorCode(error: unknown): string {
+  const raw = (error as { code?: unknown } | null)?.code;
+  return typeof raw === 'string' && /^[A-Z0-9_]{1,40}$/.test(raw) ? raw : 'none';
+}
+
 const SIGNATURE_REASONS: Readonly<Partial<Record<WalletMessageError['code'], WalletProofReason>>> =
   {
     ADDRESS_INVALID: 'ADDRESS_MISMATCH',
@@ -361,9 +368,8 @@ export function createWalletProofService(o: WalletProofOptions): WalletProofServ
       );
     } catch (error) {
       const name = error instanceof Error ? error.name : 'unknown';
-      const code = error instanceof ChainError ? error.code : 'none';
       log(
-        `event=wallet_allowlist_prepare_failed correlationId=${correlationId} error=${name} code=${code}`,
+        `event=wallet_allowlist_prepare_failed correlationId=${correlationId} error=${name} code=${errorCode(error)}`,
       );
     }
   }

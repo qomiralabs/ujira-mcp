@@ -316,4 +316,77 @@ describe('the wallet challenge prune', () => {
       await codeOf(db.unscoped(async (tx) => walletChallengeRetention.deleteExpired(tx, 1))),
     ).toBe('42501');
   });
+
+  // The role cannot log in, so the test becomes it for one transaction, as
+  // the function it owns does, and rolls the work back.
+  async function asRole<T>(role: string, work: () => Promise<T>): Promise<T> {
+    await admin.query('begin');
+    try {
+      await admin.query(`set local role ${role}`);
+      return await work();
+    } finally {
+      await admin.query('rollback');
+    }
+  }
+
+  const idsSeenBy = async (role: string): Promise<string[]> =>
+    asRole(role, async () =>
+      (await admin.query<{ id: string }>('select id from ujira.wallet_challenges')).rows.map(
+        (row) => row.id,
+      ),
+    );
+
+  it('runs as a role of its own, which reaches only lapsed challenges that proved nothing', async () => {
+    const owner = await admin.query<{ owner: string }>(
+      `select pg_get_userbyid(proowner) as owner from pg_proc
+        where oid = 'ujira.wallet_challenges_delete_expired(integer)'::regprocedure`,
+    );
+    expect(owner.rows).toEqual([{ owner: 'ujira_fn_wallet_prune' }]);
+
+    const own = await rows(a.first.context);
+    const lapsed = await challengeFor(a.first.context, own.methodId);
+    const accepted = await challengeFor(a.first.context, own.methodId);
+    const live = await challengeFor(a.first.context, own.methodId);
+    await asA(async (tx) => walletChallenges.consume(tx, accepted, own.methodId));
+    await asA(async (tx) => walletChallenges.recordProof(tx, accepted, proof()));
+    await asA(async (tx) => walletChallenges.accept(tx, accepted));
+    await admin.query(
+      `update ujira.wallet_challenges
+          set created_at = now() - interval '3 days' - interval '5 minutes',
+              expires_at = now() - interval '3 days'
+        where id = any($1::uuid[])`,
+      [[lapsed, accepted]],
+    );
+
+    // Its policies, not only the function's condition, keep it to rows past
+    // their window: a proof and a live challenge are not there to delete.
+    const seen = await idsSeenBy('ujira_fn_wallet_prune');
+    expect(seen).toContain(lapsed);
+    expect(seen).not.toContain(accepted);
+    expect(seen).not.toContain(live);
+    const kept = await asRole('ujira_fn_wallet_prune', async () =>
+      admin.query('delete from ujira.wallet_challenges where id = any($1::uuid[])', [
+        [accepted, live],
+      ]),
+    );
+    expect(kept.rowCount).toBe(0);
+
+    // What a challenge says, any other change, and every other table stay out of reach.
+    for (const statement of [
+      'select message from ujira.wallet_challenges',
+      'select proof_sha256 from ujira.wallet_challenges',
+      'update ujira.wallet_challenges set consumed_at = now()',
+      'select id from ujira.api_tokens',
+      'select id from ujira.embed_sessions',
+      'select id from ujira.payout_methods',
+    ]) {
+      expect(
+        await codeOf(asRole('ujira_fn_wallet_prune', async () => admin.query(statement))),
+        statement,
+      ).toBe('42501');
+    }
+
+    // The token role, which ran the prune before, keeps nothing on the table.
+    expect(await codeOf(idsSeenBy('ujira_fn_tokens'))).toBe('42501');
+  });
 });

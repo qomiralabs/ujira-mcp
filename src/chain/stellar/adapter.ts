@@ -94,7 +94,9 @@ export interface StellarAdapterOptions {
   readonly asset: { readonly code: string; readonly issuer: string; readonly contract: string };
   /**
    * Pays the fee of every envelope principals sign, so a principal never needs
-   * XLM. Without it a principal pays its own fee and sponsorFee is unavailable.
+   * XLM. Without it a principal pays its own fee. The sponsor signs only
+   * inside submitSigned, once the envelope matched its signing request and
+   * the fee was reserved against the budget.
    */
   readonly feeSponsor?: TxSigner;
   /** Milliseconds since the epoch; the server clock unless a test sets one. */
@@ -567,29 +569,6 @@ export class StellarChainAdapter implements ChainAdapter {
     );
     sponsor.sign(bump);
     return bump;
-  }
-
-  async sponsorFee(signedXdr: string, principal: string, o: CallOptions): Promise<string> {
-    const sponsor = this.o.feeSponsor;
-    if (sponsor === undefined) {
-      throw new ChainError('UNAVAILABLE', 'No fee sponsor is set up on this server');
-    }
-    const owner = this.parseAccount(principal);
-    const inner = envelope(signedXdr, this.passphrase);
-    if (inner.source !== owner) throw mismatch('only a principal own transaction is sponsored');
-    if (inner.signatures.length === 0) {
-      throw new ChainError('SIGNATURE_INVALID', 'The transaction has no signature');
-    }
-    return withDeadline(
-      o,
-      'sponsor the fee',
-      // An executor's throw becomes the promise's rejection, so it maps like any other.
-      () =>
-        new Promise<string>((resolve) => {
-          resolve(this.bump(inner, sponsor).toXdr());
-        }),
-      (e) => toChainError(e, 'sponsor the fee'),
-    );
   }
 
   private requestOf(intent: PayoutIntent): PayoutRequest {

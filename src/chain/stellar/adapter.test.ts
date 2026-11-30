@@ -12,7 +12,7 @@ import {
   xdr,
   type Transaction,
 } from '@stellar/stellar-sdk';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import {
   FakeMandateRpc,
@@ -554,34 +554,15 @@ describe('signing requests', () => {
     );
   });
 
-  it('wraps a principal signed envelope in a fee bump the sponsor pays', async () => {
+  it('fee bumps only inside submitSigned, after its checks and against the budget', () => {
+    // A bump handed back to the caller would be one the sponsor signed for an
+    // envelope no signing request names, with a fee the caller chose and no
+    // budget charged. The type and the object both lack any such path.
+    expectTypeOf<ChainAdapter>().not.toHaveProperty('sponsorFee');
     const { adapter } = world();
-    const req = await adapter.prepareMandateAction(MANDATE, { kind: 'pause' }, o());
-    const envelope = signed(req);
-    const bumped = TransactionBuilder.fromXdr(
-      await adapter.sponsorFee(envelope, principal.publicKey, o()),
-      TESTNET_PASSPHRASE,
-    );
-    if (!(bumped instanceof FeeBumpTransaction)) throw new Error('expected a fee bump');
-    expect(bumped.feeSource).toBe(sponsor.publicKey);
-    expect(bumped.innerTransaction.toXdr()).toBe(envelope);
-    expect(bumped.signatures).toHaveLength(1);
-
-    expect((await chainError(() => adapter.sponsorFee(envelope, alice, o()))).code).toBe(
-      'SIGNING_REQUEST_MISMATCH',
-    );
-    expect(
-      (await chainError(() => adapter.sponsorFee(req.xdr, principal.publicKey, o()))).code,
-    ).toBe('SIGNATURE_INVALID');
-    const bare = new StellarChainAdapter({
-      gateway: new FakeMandateRpc(),
-      chain: new FakeNetwork(),
-      factory: FACTORY,
-      asset: { code: 'USDC', issuer: ISSUER, contract: USDC_CONTRACT },
-    });
-    expect((await chainError(() => bare.sponsorFee(envelope, principal.publicKey, o()))).code).toBe(
-      'UNAVAILABLE',
-    );
+    expect('sponsorFee' in adapter).toBe(false);
+    const methods = Object.getOwnPropertyNames(StellarChainAdapter.prototype);
+    expect(methods.filter((name) => /sponsor|bump/i.test(name))).toEqual(['bump']);
   });
 });
 
@@ -695,9 +676,6 @@ describe('deadlines', () => {
     const gone = new AbortController();
     gone.abort();
     const past: CallOptions = { signal: gone.signal, correlationId: 'late' };
-    expect(
-      (await chainError(() => adapter.sponsorFee(signed(req), principal.publicKey, past))).code,
-    ).toBe('TIMEOUT');
     const { budget } = world();
     expect(
       (await chainError(() => adapter.submitSigned(signed(req), req, past, budget))).code,

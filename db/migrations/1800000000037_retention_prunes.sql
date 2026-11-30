@@ -117,7 +117,10 @@ grant usage on schema ops to ujira_worker;
 
 reset role;
 
--- The function's owner grants on it.
+-- The function's owner grants on it. The session becomes it through
+-- ujira_owner, which holds it with SET from the security events migration. On
+-- Postgres 16 and later a bootstrap login that created the role holds it with
+-- ADMIN alone, which could not become it directly.
 set local role ujira_ops;
 
 grant execute on function ops.delete_expired_security_events(integer) to ujira_worker;

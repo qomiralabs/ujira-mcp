@@ -32,10 +32,17 @@ set local statement_timeout = '60s';
 
 -- The session must be able to act as the worker to hand it the schemas. A
 -- superuser already can; a managed server's bootstrap role cannot until it is
--- a member.
+-- granted membership. From Postgres 16 the role that creates a role is made a
+-- member with ADMIN alone, which counts as membership but cannot SET ROLE, so
+-- there the test is SET, and the grant names it, as the roles migration does
+-- for the owner. Every migration that acts as the worker repeats this block.
 do $member$
 begin
-  if not pg_catalog.pg_has_role(current_user, 'ujira_worker', 'member') then
+  if pg_catalog.current_setting('server_version_num')::int >= 160000 then
+    if not pg_catalog.pg_has_role(current_user, 'ujira_worker', 'SET') then
+      execute format('grant ujira_worker to %I with set true', current_user);
+    end if;
+  elsif not pg_catalog.pg_has_role(current_user, 'ujira_worker', 'member') then
     execute format('grant ujira_worker to %I', current_user);
   end if;
 end
@@ -158,6 +165,18 @@ begin
   end if;
 end
 $installed$;
+
+do $member$
+begin
+  if pg_catalog.current_setting('server_version_num')::int >= 160000 then
+    if not pg_catalog.pg_has_role(current_user, 'ujira_worker', 'SET') then
+      execute format('grant ujira_worker to %I with set true', current_user);
+    end if;
+  elsif not pg_catalog.pg_has_role(current_user, 'ujira_worker', 'member') then
+    execute format('grant ujira_worker to %I', current_user);
+  end if;
+end
+$member$;
 
 set local role ujira_worker;
 

@@ -50,6 +50,8 @@ fi
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
+# Globs sort by the collation, so the files are taken in the runner's order.
+export LC_ALL=C
 
 fail() {
   echo "migrate-like-render: $*" >&2
@@ -70,6 +72,7 @@ readonly LOGINS='ujira_migrator ujira_app ujira_worker ujira_reader'
 # url_for ROLE DATABASE prints the admin URL with the role's login and the
 # database in place of the admin's.
 url_for() {
+  # shellcheck disable=SC2016 # JavaScript, with template literals of its own.
   node -e '
     const url = new URL(process.argv[1]);
     url.username = process.argv[2];
@@ -82,6 +85,7 @@ url_for() {
 # sql URL STATEMENT runs one statement and prints the first column of each row.
 # On an error it prints the message only, never the connection settings.
 sql() {
+  # shellcheck disable=SC2016 # JavaScript, with template literals of its own.
   node --input-type=module -e '
     import pg from "pg";
     const client = new pg.Client({ connectionString: process.argv[1] });
@@ -143,12 +147,14 @@ echo "migrate-like-render: $BOOTSTRAP (login createrole createdb, not superuser,
 
 # The leading files that need the bootstrap login: the roles migration is
 # among them, so the migrator exists, without a password, once they ran.
+files=(db/migrations/*.sql)
+[ -e "${files[0]}" ] || fail "no migrations in db/migrations"
 leading=0
-for file in $(LC_ALL=C ls db/migrations/*.sql); do
+for file in "${files[@]}"; do
   [ "$(sed -n 2p "$file")" = '-- bootstrap' ] || break
   leading=$((leading + 1))
 done
-total=$(LC_ALL=C ls db/migrations/*.sql | wc -l)
+total=${#files[@]}
 [ "$leading" -gt 0 ] || fail "the first migration does not need the bootstrap login; the roles moved?"
 
 echo "migrate-like-render: step 1, up the $leading leading bootstrap file(s)"
@@ -187,7 +193,7 @@ queue_tables=$(sql "$bootstrap" "select count(*) from pg_class c join pg_namespa
 [ "$queue_tables" -gt 1 ] || fail "the job queue's tables were not installed"
 foreign=$(sql "$bootstrap" "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'graphile_worker' and c.relowner <> 'ujira_worker'::regrole")
 [ "$foreign" = 0 ] || fail "$foreign object(s) in graphile_worker are not the worker's"
-rights=$(sql "$admin" "select concat_ws(' ', rolsuper, rolbypassrls, rolcreaterole, rolcreatedb) from pg_roles where rolname = '$BOOTSTRAP'")
+rights=$(sql "$admin" "select concat_ws(' ', rolsuper::text, rolbypassrls::text, rolcreaterole::text, rolcreatedb::text) from pg_roles where rolname = '$BOOTSTRAP'")
 [ "$rights" = 'false false true true' ] ||
   fail "$BOOTSTRAP ended with superuser, bypassrls, createrole, createdb = $rights"
 

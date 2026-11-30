@@ -303,6 +303,50 @@ describe('grants on ujira', () => {
     ]);
   });
 
+  // The prune once ran as the token role, which can also read every tenant's
+  // token hashes and embed sessions, so a flaw in it reached all of them.
+  it('gives the wallet challenge prune a role holding only what the prune touches', async () => {
+    const all = await grants();
+    expect(
+      all
+        .filter((grant) => grant.grantee === 'ujira_fn_wallet_prune')
+        .map((grant) => `${grant.object} ${grant.privilege}`)
+        .sort(),
+    ).toEqual([
+      'function ujira.wallet_challenges_delete_expired(integer) EXECUTE',
+      'relation wallet_challenges DELETE',
+      'schema ujira USAGE',
+    ]);
+    const columns = await client.query<{ grant: string }>(
+      `select format('%s %s %s', grantee, privilege_type, column_name) as grant
+         from information_schema.column_privileges
+        where table_schema = 'ujira' and table_name = 'wallet_challenges'
+          and grantee in ('ujira_fn_wallet_prune', 'ujira_fn_tokens')`,
+    );
+    expect(columns.rows.map((row) => row.grant).sort()).toEqual([
+      'ujira_fn_wallet_prune SELECT accepted_at',
+      'ujira_fn_wallet_prune SELECT expires_at',
+      'ujira_fn_wallet_prune SELECT id',
+    ]);
+    expect(
+      all.filter(
+        (grant) =>
+          grant.grantee === 'ujira_fn_tokens' && grant.object === 'relation wallet_challenges',
+      ),
+    ).toEqual([]);
+    // Each policy holds the role to rows past their window, never every row.
+    const policies = await client.query<{ policy: string }>(
+      `select format('%s %s %s', array_to_string(roles, ','), cmd, qual) as policy
+         from pg_policies
+        where schemaname = 'ujira' and tablename = 'wallet_challenges'
+          and roles && array['ujira_fn_wallet_prune', 'ujira_fn_tokens']::name[]`,
+    );
+    expect(policies.rows.map((row) => row.policy).sort()).toEqual([
+      "ujira_fn_wallet_prune DELETE ((accepted_at IS NULL) AND (expires_at < (now() - '2 days'::interval)))",
+      "ujira_fn_wallet_prune SELECT ((accepted_at IS NULL) AND (expires_at < (now() - '2 days'::interval)))",
+    ]);
+  });
+
   it('lets the roles write only what a payout, a leg and a receipt are meant to take', async () => {
     const columns = await client.query<{ grant: string }>(
       `select format('%s %s %s.%s', grantee, privilege_type, table_name, column_name) as grant
@@ -482,6 +526,7 @@ describe('roles', () => {
       'ujira_fn_reconcile',
       'ujira_fn_sessions',
       'ujira_fn_tokens',
+      'ujira_fn_wallet_prune',
       'ujira_migrator',
       'ujira_ops',
       'ujira_owner',
@@ -594,7 +639,7 @@ describe('roles', () => {
       'ujira.session_touch(bytea,integer)': 'ujira_fn_sessions',
       'ujira.sessions_delete_expired(integer)': 'ujira_fn_sessions',
       'ujira.take_rate_limit_tokens(text[],integer[],integer[])': 'ujira_fn_rate_limits',
-      'ujira.wallet_challenges_delete_expired(integer)': 'ujira_fn_tokens',
+      'ujira.wallet_challenges_delete_expired(integer)': 'ujira_fn_wallet_prune',
     });
     // A definer that searched the caller's path could be handed a look alike
     // function or table by anyone able to create one.

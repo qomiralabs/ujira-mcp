@@ -4,10 +4,15 @@
 # The UJIRA server, Stellar testnet only. One image runs the roles named in
 # UJIRA_ROLES: web, worker, or both when unset. Keys and the mandate come
 # from the environment at run time; nothing secret is baked in.
+#
+# Every stage starts from the same Node image, pinned by digest so a moved
+# tag cannot change what is built or shipped. The digest is the multi
+# platform index for the tag beside it. To move to a newer Node, change all
+# four FROM lines together; test/dockerfile.test.ts fails while they differ.
 
 # The console web app, built on its own so its dependencies never reach the
 # server image; only the static files in console/dist are copied over.
-FROM node:22-slim AS console
+FROM node:22.23.5-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS console
 WORKDIR /console
 COPY console/package.json console/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
@@ -21,14 +26,14 @@ RUN npm run build
 # The embed widget, the same way: only embed/dist is copied over, the main
 # ujira-embed.js and the Albedo chunk it loads on demand. Its build fails
 # when the files are over their size budget.
-FROM node:22-slim AS embed
+FROM node:22.23.5-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS embed
 WORKDIR /embed
 COPY embed/package.json embed/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY embed/ ./
 RUN npm run build
 
-FROM node:22-slim AS build
+FROM node:22.23.5-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
@@ -36,7 +41,7 @@ COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
 RUN npm run build
 
-FROM node:22-slim
+FROM node:22.23.5-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
 # This image is the testnet server behind ujira.co, which runs the demo (the
 # faucet, the public /mcp and the SDP rail). A host that wants the product
 # alone sets UJIRA_DEMO_FEATURES=off; a mainnet image must not set it at all.

@@ -34,6 +34,7 @@ import {
   type Database,
 } from '../db/index.js';
 import { createDemo } from '../demo/index.js';
+import { postgresTestWallets } from '../demo/sealed-wallets.js';
 import { EngineError } from '../errors.js';
 import type { AgentKeyService } from '../keys/agent-keys.js';
 import { requireSealer, requireSubkey, sealerFromEnv } from '../keys/settings.js';
@@ -228,7 +229,24 @@ export async function startWeb(
   const keys = signInSettings.enabled ? signInKeys(env) : undefined;
   const db = dbConfig === undefined ? undefined : createDatabase(dbConfig);
   const stores = postgresStore && db !== undefined ? postgresStores({ db, settings }) : undefined;
-  const demo = withDemo ? createDemo({ base: settings, env, log }) : undefined;
+  // With the Postgres store the demo's test wallets are sealed rows, and
+  // test-wallets.json is neither read nor written.
+  const demo = withDemo
+    ? createDemo({
+        base: settings,
+        env,
+        log,
+        ...(stores === undefined || db === undefined
+          ? {}
+          : {
+              testWallets: () =>
+                postgresTestWallets({
+                  db,
+                  sealer: requireSealer(env, 'UJIRA_STORE=postgres with UJIRA_TREASURY_SECRET'),
+                }),
+            }),
+      })
+    : undefined;
   const wiring = createEngine(settings, {
     log,
     ...(demo === undefined ? {} : { extraRails: (mandate) => demo.rails(mandate) }),

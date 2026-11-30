@@ -10,6 +10,7 @@ import { sql, type Kysely } from 'kysely';
 
 import type { Schema } from '../schema.js';
 import type { UpsertResult } from './console-store.js';
+import { RepositoryInputError } from './values.js';
 
 type Tx = Kysely<Schema>;
 
@@ -17,6 +18,11 @@ export interface SealedTestWallet {
   readonly address: string;
   readonly ciphertext: Buffer;
   readonly nonce: Buffer;
+  readonly createdAt: Date;
+}
+
+export interface TestWalletAddress {
+  readonly address: string;
   readonly createdAt: Date;
 }
 
@@ -52,6 +58,51 @@ export const testWallets = {
       nonce: row.secret_nonce,
       createdAt: row.created_at,
     }));
+  },
+
+  // What the recycler walks: no ciphertext is read until a wallet signs.
+  addresses: async (db: Tx): Promise<TestWalletAddress[]> => {
+    const rows = await db
+      .selectFrom('demo.test_wallets')
+      .select(['address', 'created_at'])
+      .orderBy('created_at')
+      .orderBy('address')
+      .execute();
+    return rows.map((row) => ({ address: row.address, createdAt: row.created_at }));
+  },
+
+  find: async (db: Tx, address: string): Promise<SealedTestWallet | undefined> => {
+    const row = await db
+      .selectFrom('demo.test_wallets')
+      .select(['address', 'secret_ciphertext', 'secret_nonce', 'created_at'])
+      .where('address', '=', address)
+      .executeTakeFirst();
+    return row === undefined
+      ? undefined
+      : {
+          address: row.address,
+          ciphertext: row.secret_ciphertext,
+          nonce: row.secret_nonce,
+          createdAt: row.created_at,
+        };
+  },
+
+  // Past its cap the demo forgets its oldest wallets, as the file did, so the
+  // recycler's walk stays bounded. Answers how many went.
+  forgetOldest: async (db: Tx, keep: number): Promise<bigint> => {
+    if (!Number.isSafeInteger(keep) || keep < 1) throw new RepositoryInputError('keep');
+    const result = await db
+      .deleteFrom('demo.test_wallets')
+      .where('address', 'in', (eb) =>
+        eb
+          .selectFrom('demo.test_wallets')
+          .select('address')
+          .orderBy('created_at', 'desc')
+          .orderBy('address', 'desc')
+          .offset(keep),
+      )
+      .executeTakeFirst();
+    return result.numDeletedRows;
   },
 
   count: async (db: Tx): Promise<number> => {

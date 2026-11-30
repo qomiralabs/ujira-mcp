@@ -1,6 +1,6 @@
 # Runbook: the key encryption key
 
-`UJIRA_KEY_ENCRYPTION_KEY` seals every project's agent secret (`ujira.agent_keys`) and every recipient email (`ujira.recipient_pii`) with AES-256-GCM. Each sealed value is bound to its tenant and its row through the associated data, so a value moved to another row does not open. The key lives only in the host's environment. It is never in the repository, the database, a log line or an error message.
+`UJIRA_KEY_ENCRYPTION_KEY` seals every project's agent secret (`ujira.agent_keys`) and every recipient email (`ujira.recipient_pii`) with AES-256-GCM, and on testnet with `UJIRA_STORE=postgres`, the demo's test wallet keys (`demo.test_wallets`), each bound to its address. Each sealed value is bound to its tenant and its row through the associated data, so a value moved to another row does not open. The key lives only in the host's environment. It is never in the repository, the database, a log line or an error message.
 
 Rotation is documented here and not built yet. The steps marked **to build** are the work to do before the first rotation, which is due before mainnet or at once if the key may have leaked.
 
@@ -13,7 +13,7 @@ Rotation is documented here and not built yet. The steps marked **to build** are
 
 ## When it is required
 
-The web role refuses to start with `UJIRA_SIGN_IN=on` and no key, because signed in people make projects and every project gets an agent key. A malformed key refuses to start whatever else is set, so a bad value fails the deploy instead of the first project.
+The web role refuses to start with `UJIRA_SIGN_IN=on` and no key, because signed in people make projects and every project gets an agent key. It refuses too with `UJIRA_STORE=postgres`, the demo on and a treasury set, because the faucet seals every test wallet it makes. The re-seal job in rotation has to cover `demo.test_wallets` as well, or the recycler stops opening those wallets after the switch; on testnet it may instead forget them, losing only test USDC. A malformed key refuses to start whatever else is set, so a bad value fails the deploy instead of the first project.
 
 ## Planned rotation
 

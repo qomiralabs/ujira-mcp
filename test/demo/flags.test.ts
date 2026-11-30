@@ -4,6 +4,7 @@
 // UJIRA_DEMO_FEATURES in every combination: off by default, on only with
 // testnet, and what a server serves and runs either way.
 
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { Keypair } from '@stellar/stellar-sdk';
@@ -29,6 +30,7 @@ import {
   type World,
 } from '../console-helpers.js';
 import { MANDATE, UNIT } from '../fake-rpc.js';
+import { sealedWallets } from './sealed-rows.js';
 
 const open: World[] = [];
 
@@ -181,6 +183,36 @@ describe('a server with the demo on', () => {
     demo.stop();
     await vi.advanceTimersByTimeAsync(900_000);
     expect(looked).toBe(1);
+  });
+
+  it('keeps test wallets in the store it is given, asked for at once and only with a treasury', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const { wallets } = sealedWallets();
+    let asked = 0;
+    const testWallets = () => {
+      asked++;
+      return wallets;
+    };
+    createDemo({ base, env: {}, log: () => undefined, testWallets }).console(parts());
+    expect(asked).toBe(0);
+
+    const demo = createDemo({ base, env, log: () => undefined, testWallets });
+    expect(asked).toBe(1);
+    const p = parts();
+    const kept = keypair('kept-in-rows');
+    await wallets.add(kept, '2026-11-14T10:00:00.000Z');
+    const looked: string[] = [];
+    p.chain.account = (address: string) => {
+      looked.push(address);
+      return Promise.resolve({ exists: true, xlm: '1', usdc: 0n });
+    };
+    demo.console(p);
+    demo.start();
+    await vi.advanceTimersByTimeAsync(300_000);
+    demo.stop();
+    expect(looked).toEqual([kept.publicKey()]);
+    expect(existsSync(testWalletsPath(p.settings))).toBe(false);
+    expect(asked).toBe(1);
   });
 
   it('keeps no recycler and no wallet file without a treasury', () => {

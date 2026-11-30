@@ -5,9 +5,10 @@
 // a demo pays them can go back to the faucet afterwards. These are throwaway
 // testnet accounts the server created itself; no person ever holds them.
 //
-// The keys live in their own file, apart from the registry, written with mode
-// 600 through a temporary file and a rename. A key never leaves this module:
-// callers get addresses, and ask this module to sign.
+// With UJIRA_STORE=file the keys live in their own file, apart from the
+// registry, written with mode 600 through a temporary file and a rename. A key
+// never leaves this module: callers get addresses, and ask this module to
+// sign. With UJIRA_STORE=postgres, sealed-wallets.ts keeps them instead.
 
 import { chmodSync, mkdirSync, readFileSync } from 'node:fs';
 import { mkdir, rename, writeFile } from 'node:fs/promises';
@@ -58,6 +59,20 @@ export interface TestWallet {
   readonly createdAt: string;
 }
 
+/**
+ * Where the faucet keeps the test wallets it makes and the recycler finds
+ * them: this file, or with UJIRA_STORE=postgres, sealed rows in the database.
+ * Either way no key leaves the store; callers get addresses and ask it to sign.
+ */
+export interface TestWallets {
+  /** Addresses, oldest first. */
+  list(): Promise<TestWallet[]>;
+  /** Remembers a wallet this server made; the oldest drop out past the cap. */
+  add(keypair: Keypair, createdAt: string): Promise<void>;
+  /** Signs with a wallet this server made; false when it does not know the address. */
+  sign(address: string, tx: Transaction): Promise<boolean>;
+}
+
 function load(path: string): WalletFile {
   let text: string;
   try {
@@ -89,7 +104,7 @@ function load(path: string): WalletFile {
   return parsed.data;
 }
 
-export class TestWalletStore {
+export class TestWalletStore implements TestWallets {
   readonly path: string;
   private data: WalletFile;
   private readonly max: number;
@@ -116,9 +131,10 @@ export class TestWalletStore {
     return new TestWalletStore(path, data, max);
   }
 
-  /** Addresses, oldest first. */
-  list(): TestWallet[] {
-    return this.data.wallets.map((w) => ({ address: w.address, createdAt: w.createdAt }));
+  list(): Promise<TestWallet[]> {
+    return Promise.resolve(
+      this.data.wallets.map((w) => ({ address: w.address, createdAt: w.createdAt })),
+    );
   }
 
   has(address: string): boolean {
@@ -129,7 +145,6 @@ export class TestWalletStore {
     return this.data.wallets.length;
   }
 
-  /** Remembers a wallet this server made; the oldest drop out past the cap. */
   add(keypair: Keypair, createdAt: string): Promise<void> {
     return this.change((draft) => {
       const address = keypair.publicKey();
@@ -139,12 +154,11 @@ export class TestWalletStore {
     });
   }
 
-  /** Signs with a wallet this server made; false when it does not know the address. */
-  sign(address: string, tx: Transaction): boolean {
+  sign(address: string, tx: Transaction): Promise<boolean> {
     const w = this.data.wallets.find((x) => x.address === address);
-    if (w === undefined) return false;
+    if (w === undefined) return Promise.resolve(false);
     signerFrom(keypairFromSecret(w.secret)).sign(tx);
-    return true;
+    return Promise.resolve(true);
   }
 
   private change(apply: (draft: WalletFile) => void): Promise<void> {

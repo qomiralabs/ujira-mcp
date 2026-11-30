@@ -25,7 +25,7 @@ import {
   type DemoSettings,
   type SdpSettings,
 } from './settings.js';
-import { TestWalletStore } from './wallets.js';
+import { TestWalletStore, type TestWallets } from './wallets.js';
 
 export interface Demo {
   readonly settings: DemoSettings;
@@ -54,11 +54,19 @@ export function createDemo(o: {
   readonly base: Settings;
   readonly env?: Env;
   readonly log: (line: string) => void;
+  /**
+   * Where test wallets are kept when not in test-wallets.json: the database,
+   * with UJIRA_STORE=postgres. Asked for only when there is a treasury, the
+   * one thing that makes them worth keeping, and at once, so a store that
+   * cannot be built stops the start.
+   */
+  readonly testWallets?: () => TestWallets;
 }): Demo {
   const { base, log } = o;
   const settings = loadDemoSettings(o.env ?? process.env, base);
   const sdp = settings.sdp;
   const client = sdp === undefined ? undefined : sdpClient(sdp);
+  const kept = settings.treasury === undefined ? undefined : o.testWallets?.();
   let recycler: Recycler | undefined;
 
   return {
@@ -86,7 +94,7 @@ export function createDemo(o: {
       const wallets =
         settings.treasury === undefined
           ? undefined
-          : TestWalletStore.open(testWalletsPath(parts.settings));
+          : (kept ?? TestWalletStore.open(testWalletsPath(parts.settings)));
       const consoleSdp: DemoSdp | undefined =
         sdp === undefined || client === undefined
           ? undefined

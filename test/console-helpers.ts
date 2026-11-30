@@ -39,7 +39,7 @@ import {
 import { demoConsole, type DemoSdp } from '../src/demo/console.js';
 import { publicMcp } from '../src/demo/public-mcp.js';
 import type { DemoLimits, DemoSettings } from '../src/demo/settings.js';
-import { TestWalletStore } from '../src/demo/wallets.js';
+import { TestWalletStore, type TestWallets } from '../src/demo/wallets.js';
 import { createHttpServer } from '../src/mcp/http.js';
 import { DEFAULT_MAX_AMOUNT, type HttpSettings } from '../src/mcp/public.js';
 import { FakeMandateRpc, MANDATE, UNIT, agent, executor } from './fake-rpc.js';
@@ -209,6 +209,8 @@ export async function startConsole(
     keypairs?: Keypair[];
     /** false runs without a test wallet store, as a server without a treasury does. */
     wallets?: boolean;
+    /** Keeps test wallets here instead of test-wallets.json, as UJIRA_STORE=postgres does. */
+    testWallets?: TestWallets;
     warnings?: ConsoleOptions['warnings'];
     /** Who the console recognises as a mandate's owner once sign in is on. */
     owners?: ConsoleOptions['owners'];
@@ -221,9 +223,10 @@ export async function startConsole(
   const demo = options.demo === false ? undefined : (options.demo ?? demoSettings());
   const registry = ConsoleRegistry.open(join(settings.dataDir, 'console-registry.json'));
   const wallets =
-    options.wallets === false || demo === undefined
+    options.wallets === false || demo === undefined || options.testWallets !== undefined
       ? undefined
       : TestWalletStore.open(join(settings.dataDir, 'test-wallets.json'));
+  const kept = options.testWallets ?? wallets;
   if (options.register !== false) {
     await registry.addMandate({
       id: MANDATE,
@@ -251,7 +254,7 @@ export async function startConsole(
           ledger: registry,
           executor,
           ...(options.sdp === undefined ? {} : { sdp: options.sdp }),
-          ...(wallets === undefined ? {} : { wallets }),
+          ...(kept === undefined ? {} : { wallets: kept }),
           now,
           log,
           newKeypair: () => keys.shift() ?? Keypair.random(),

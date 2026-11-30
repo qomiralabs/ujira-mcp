@@ -23,6 +23,7 @@ import {
 } from '../console-helpers.js';
 import { MANDATE, UNIT } from '../fake-rpc.js';
 import { alice, bob } from '../helpers.js';
+import { sealedWallets } from './sealed-rows.js';
 
 const open: World[] = [];
 
@@ -286,6 +287,29 @@ describe('demo: onboarding and the faucet', () => {
     expect((await api(base, '/api/recipients/test', { extra: 1 }, ip(30))).status).toBe(400);
     expect((await api(base, '/api/recipients/test', {}, ip(30))).status).toBe(200);
     expect((await api(base, '/api/recipients/test', {}, ip(30))).status).toBe(429);
+  });
+
+  it('with UJIRA_STORE=postgres, keeps the key only sealed in its row, and writes no wallet file', async () => {
+    const fresh = keypair('sealed-recipient');
+    const { wallets: sealed, rows } = sealedWallets();
+    const { base, settings, lines } = await start({ keypairs: [fresh], testWallets: sealed });
+    const res = await api(base, '/api/recipients/test', {}, ip(32));
+    expect(res.status).toBe(200);
+    expect(res.json['address']).toBe(fresh.publicKey());
+    expect(rows.rows.map((r) => r.address)).toEqual([fresh.publicKey()]);
+    expect(rows.rows[0]?.ciphertext.includes(Buffer.from(fresh.secret()))).toBe(false);
+    expect((await sealed.list()).map((w) => w.address)).toEqual([fresh.publicKey()]);
+
+    const { readFileSync, readdirSync } = await import('node:fs');
+    expect(readdirSync(settings.dataDir)).not.toContain('test-wallets.json');
+    for (const f of readdirSync(settings.dataDir)) {
+      if (f.endsWith('.json')) {
+        expect(readFileSync(join(settings.dataDir, f), 'utf8')).not.toContain(fresh.secret());
+      }
+    }
+    const seen = [JSON.stringify(res.json), JSON.stringify((await api(base, '/api/config')).json)];
+    for (const text of [...seen, ...lines]) expect(text).not.toMatch(/S[A-Z2-7]{55}/);
+    expect(lines.some((l) => l.includes(fresh.publicKey()))).toBe(true);
   });
 
   it('keeps no test recipient key when there is nowhere to recycle to', async () => {

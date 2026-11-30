@@ -70,7 +70,7 @@ export const OUTSIDE_TENANCY: Readonly<Record<string, string>> = {
   'console-store#faucetClaims':
     'demo.faucet_claims, outside schema ujira: test USDC any wallet may ask for, with no tenant',
   'test-wallets#testWallets':
-    'demo.test_wallets, outside schema ujira: the testnet demo test recipient wallets, which belong to no tenant',
+    'demo.test_wallets, outside schema ujira: the testnet demo test recipient wallets, which belong to no tenant; the import writes them and, with UJIRA_STORE=postgres, the faucet adds and forgets them and the recycler reads them, in db.unscoped()',
   'idempotency#idempotencyRetention':
     'the worker prune of lapsed idempotency keys, one definer function owned by the retention role, whose policies show it only lapsed rows, across every tenant by design',
   'rate-limits#rateLimits': 'the sealed table ujira.rate_limit_buckets, keyed by digests',

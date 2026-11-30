@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { issueToken } from '../src/auth/token.js';
+import { DatabaseUnavailableError } from '../src/db/index.js';
 import { Recycler } from '../src/demo/recycler.js';
 import { closeServer, ListenError, startWeb } from '../src/server/web.js';
 import { MandateKeepAlive } from '../src/worker/keep-alive.js';
@@ -224,6 +225,38 @@ describe('startWeb', () => {
     await web.stop();
     expect(await tryConnect(port)).toBe('ECONNREFUSED');
     expect(recycleStop).toHaveBeenCalledTimes(1);
+  });
+
+  it('with UJIRA_STORE=postgres and the demo faucet, will not start without a key to seal test wallets', async () => {
+    // Nothing listens on this port, so the registry's first read fails.
+    const db = `postgresql://ujira_app:unused@127.0.0.1:${String(await freePort())}/ujira`;
+    const vars: Record<string, string> = {
+      ...(await env()),
+      UJIRA_KEEPALIVE: 'off',
+      UJIRA_NETWORK: 'testnet',
+      UJIRA_DEMO_FEATURES: 'on',
+      UJIRA_TREASURY_SECRET: keypair('web-role-treasury').secret(),
+      UJIRA_STORE: 'postgres',
+      UJIRA_DB_TLS: 'off',
+      UJIRA_DB_APP_URL: db,
+      UJIRA_DB_WORKER_URL: db,
+      UJIRA_DB_MIGRATOR_URL: db,
+      UJIRA_DB_READER_URL: db,
+    };
+    await expect(startWeb(vars, () => undefined)).rejects.toThrow(
+      'UJIRA_STORE=postgres with UJIRA_TREASURY_SECRET needs UJIRA_KEY_ENCRYPTION_KEY',
+    );
+    // With the key, or with no treasury and so no test wallets to keep, it
+    // goes on to the database.
+    const withKey = { ...vars, UJIRA_KEY_ENCRYPTION_KEY: randomBytes(32).toString('base64') };
+    const noTreasury = Object.fromEntries(
+      Object.entries(vars).filter(([name]) => name !== 'UJIRA_TREASURY_SECRET'),
+    );
+    for (const other of [withKey, noTreasury]) {
+      await expect(startWeb(other, () => undefined)).rejects.toBeInstanceOf(
+        DatabaseUnavailableError,
+      );
+    }
   });
 
   it('rejects with the system code when the port is taken, and stops its timers', async () => {

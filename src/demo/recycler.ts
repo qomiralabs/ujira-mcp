@@ -3,7 +3,7 @@
 
 // Sends what test recipients received back to the faucet treasury, so a
 // public demo keeps paying for itself. It only ever touches wallets in the
-// TestWalletStore, which holds only wallets this server made; any other
+// test wallet store, which holds only wallets this server made; any other
 // address has no key here and cannot be swept.
 //
 // Each wallet pays its own fee from the test XLM friendbot gave it. A wallet
@@ -15,14 +15,17 @@ import { formatUnits } from '../money.js';
 import type { ConsoleChain } from '../console/chain.js';
 import { ApiError } from '../console/errors.js';
 import { mapLimit } from '../console/mandates.js';
-import type { TestWalletStore } from './wallets.js';
+import { DatabaseUnavailableError } from '../db/index.js';
+import { EngineError } from '../errors.js';
+import { SealError } from '../keys/sealer.js';
+import type { TestWallets } from './wallets.js';
 
 /** Wallets looked at per round, so thousands of them never flood Horizon. */
 export const RECYCLE_BATCH = 200;
 const CONCURRENCY = 4;
 
 export interface RecyclerOptions {
-  readonly wallets: TestWalletStore;
+  readonly wallets: TestWallets;
   readonly chain: ConsoleChain;
   readonly usdc: { readonly code: string; readonly issuer: string };
   /** Where the USDC goes: the faucet treasury's address. */
@@ -43,8 +46,12 @@ export interface RoundResult {
   readonly failed: number;
 }
 
+// A code only: an error's message could carry a path, a host or worse.
 function codeOf(error: unknown): string {
   if (error instanceof ApiError) return error.code;
+  if (error instanceof EngineError) return error.code;
+  if (error instanceof DatabaseUnavailableError) return 'db_unavailable';
+  if (error instanceof SealError) return 'key_not_opened';
   return 'internal_error';
 }
 
@@ -61,8 +68,8 @@ export class Recycler {
   }
 
   /** The next slice of wallets, round robin, so every wallet gets its turn. */
-  private nextBatch(): string[] {
-    const all = this.o.wallets.list().map((w) => w.address);
+  private async nextBatch(): Promise<string[]> {
+    const all = (await this.o.wallets.list()).map((w) => w.address);
     if (all.length <= this.batch) {
       this.cursor = 0;
       return all;
@@ -86,7 +93,7 @@ export class Recycler {
       amount: view.usdc,
       timeoutSeconds: 60,
     });
-    if (!this.o.wallets.sign(address, tx)) return undefined;
+    if (!(await this.o.wallets.sign(address, tx))) return undefined;
     const sent = await this.o.chain.submit(tx);
     if (sent.status !== 'SUCCESS') {
       throw new ApiError(502, 'recycle_failed', `the recycle payment failed (${sent.hash})`);
@@ -98,7 +105,7 @@ export class Recycler {
   runOnce(): Promise<RoundResult> {
     if (this.running !== undefined) return this.running;
     const round = (async () => {
-      const batch = this.nextBatch();
+      const batch = await this.nextBatch();
       let failed = 0;
       const results = await mapLimit(batch, CONCURRENCY, async (address) => {
         try {

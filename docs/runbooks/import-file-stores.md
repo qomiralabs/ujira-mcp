@@ -1,6 +1,6 @@
 # Runbook: moving the console's JSON files into Postgres
 
-The live console keeps its state in three files on the service's volume: `console-registry.json` (the mandates the console created, their recipient names, the last faucet claim per wallet), `receipts.json` (one receipt per task) and `test-wallets.json` (the demo's test recipients, secret keys included). `UJIRA_STORE=postgres` serves the registry and the receipt log from the database instead. This runbook moves them over. It follows section 9 of `docs/adr/0001-product-base.md`.
+The live console keeps its state in three files on the service's volume: `console-registry.json` (the mandates the console created, their recipient names, the last faucet claim per wallet), `receipts.json` (one receipt per task) and `test-wallets.json` (the demo's test recipients, secret keys included). `UJIRA_STORE=postgres` serves the registry and the receipt log from the database instead, and the demo's faucet and recycler keep their test wallets in `demo.test_wallets`, sealed, opening a key only to sign with it. This runbook moves them over. It follows section 9 of `docs/adr/0001-product-base.md`.
 
 The cutover is a production change: run it only once the go ahead is given, and never change `UJIRA_STORE` or any other setting on the live service as part of a rehearsal.
 
@@ -69,7 +69,7 @@ Without `--allow-skips`, any skip makes the dry run and the import exit 1, and t
 
 ## The cutover
 
-1. **Deploy with Postgres reachable and the files still the store.** The release that carries this command, the migrations up to `1800000000036_demo_test_wallets`, `UJIRA_STORE=file` (or unset), the `UJIRA_DB_*` URLs pointing at the Render database and `UJIRA_KEY_ENCRYPTION_KEY` set. The server runs the migrations on start.
+1. **Deploy with Postgres reachable and the files still the store.** The release that carries this command, the migrations up to `1800000000040_demo_test_wallets_forget`, `UJIRA_STORE=file` (or unset), the `UJIRA_DB_*` URLs pointing at the Render database and `UJIRA_KEY_ENCRYPTION_KEY` set. The server runs the migrations on start.
 2. **Dry run where the files are**, in a shell on the running service, so it sees the volume and the service's environment:
    ```sh
    node dist/server/import-file-stores.js --data-dir "${UJIRA_DATA_DIR:-$(dirname "$UJIRA_RECEIPTS_FILE")}" --receipts "$UJIRA_RECEIPTS_FILE" --allow-remote-database --dry-run
@@ -77,9 +77,9 @@ Without `--allow-skips`, any skip makes the dry run and the import exit 1, and t
    Every file must be `found`, no problem printed and no mandate skipped. Note the counts. If a mandate is skipped, stop and work through "Mandates the chain does not vouch for" before going on.
 3. **Import** at a quiet hour: the same command without `--dry-run`. It must end with `verified`. Keep the printed table for the record: counts only.
 4. **Import again** straight away. Every row must read `unchanged`, unless a request wrote to the files in between, which the second run brings over.
-5. **Switch:** set `UJIRA_STORE=postgres` and redeploy. The deploy log says `store: postgres`.
-6. **Check:** the console lists the same mandates for a known wallet, a known task's receipt is there, and `GET /healthz` is green. Then check with `stat` that none of the three files changed after step 4 started. If one did, a request reached the old deployment in the window between the last import and the switch: see "Writes in the window".
-7. **Keep the files** read only on the volume for 30 days, then delete `console-registry.json` and `receipts.json`. Keep `test-wallets.json` until the demo's recycler reads its wallets from `demo.test_wallets`: it still reads the file today, whatever `UJIRA_STORE` says.
+5. **Switch:** set `UJIRA_STORE=postgres` and redeploy. The deploy log says `store: postgres`. With the demo's treasury set, the server now needs `UJIRA_KEY_ENCRYPTION_KEY` to start, the same key the import sealed the test wallets with: under another key no test wallet opens, and the recycler logs each one as `failed (key_not_opened)`.
+6. **Check:** the console lists the same mandates for a known wallet, a known task's receipt is there, `GET /healthz` is green, and after one recycle interval (`UJIRA_RECYCLE_INTERVAL_SECONDS`) the log has no `recycle of test wallet ... failed (key_not_opened)` line. Then check with `stat` that none of the three files changed after step 4 started. If one did, a request reached the old deployment in the window between the last import and the switch: see "Writes in the window".
+7. **Keep the files** read only on the volume for 30 days, then delete all three. From the switch on, the server neither reads nor writes `test-wallets.json`: new test wallets go to `demo.test_wallets` and the recycler reads them from there. Delete `test-wallets.json` with the others, since it holds secret keys in the clear, and sooner if the check in step 6 is clean and no rollback is wanted: a rollback to the files after it is gone loses only the test USDC the old wallets still hold.
 
 ## Writes in the window
 
@@ -89,7 +89,7 @@ So keep the window short and quiet. If `stat` shows a file changed in it, the re
 
 ## Rolling back
 
-Before the switch, nothing has changed for the running service: the files are still the store. After it, set `UJIRA_STORE=file` and redeploy to go back to the files, which the server stopped writing at the switch: whatever happened in Postgres since then is not in them. The imported rows can stay; a later import is an upsert over them.
+Before the switch, nothing has changed for the running service: the files are still the store. After it, set `UJIRA_STORE=file` and redeploy to go back to the files, which the server stopped writing at the switch: whatever happened in Postgres since then is not in them, test wallets made since included, so the recycler on the files does not see them. The imported rows can stay; a later import is an upsert over them.
 
 ## Rehearsing
 

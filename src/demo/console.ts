@@ -27,7 +27,7 @@ import { formatUnits } from '../money.js';
 import type { PayoutRail } from '../rails/rail.js';
 import { SdpRail, type SdpClient } from './sdp.js';
 import type { DemoSettings } from './settings.js';
-import type { TestWalletStore } from './wallets.js';
+import type { TestWallets } from './wallets.js';
 
 const HOUR = 3_600_000;
 
@@ -54,7 +54,7 @@ export interface DemoConsoleOptions {
   readonly executor: TxSigner;
   readonly sdp?: DemoSdp;
   /** Where test recipients' keys are kept for recycling; without it they are discarded. */
-  readonly wallets?: TestWalletStore;
+  readonly wallets?: TestWallets;
   readonly now?: () => number;
   readonly log?: (line: string) => void;
   /** For tests: the keypair a test recipient gets. */

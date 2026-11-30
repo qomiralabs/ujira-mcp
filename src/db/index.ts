@@ -277,7 +277,11 @@ export {
   type ReceiptOutcome,
   type UpsertResult,
 } from './repositories/console-store.js';
-export { testWallets, type SealedTestWallet } from './repositories/test-wallets.js';
+export {
+  testWallets,
+  type SealedTestWallet,
+  type TestWalletAddress,
+} from './repositories/test-wallets.js';
 export {
   payoutStats,
   type NetworkAmount,

@@ -144,6 +144,9 @@ const TEXT_RULES: readonly (readonly [RegExp, string | ((match: string) => strin
   [/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?/g, REDACTED],
   // UJIRA API keys.
   [/\bujk_[A-Za-z0-9_]+/g, REDACTED],
+  // Embed tokens are all lower case, so the mixed case rule for long runs
+  // below would let one in an invite link through.
+  [/\bujes_[A-Za-z0-9_]+/g, REDACTED],
   // Stellar secret seeds.
   [/\bS[A-Z2-7]{55}\b/g, REDACTED],
   [/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g, REDACTED],

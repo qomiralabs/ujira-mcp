@@ -23,7 +23,11 @@ set local statement_timeout = '60s';
 -- worker to create a function the worker owns.
 do $member$
 begin
-  if not pg_catalog.pg_has_role(current_user, 'ujira_worker', 'member') then
+  if pg_catalog.current_setting('server_version_num')::int >= 160000 then
+    if not pg_catalog.pg_has_role(current_user, 'ujira_worker', 'SET') then
+      execute format('grant ujira_worker to %I with set true', current_user);
+    end if;
+  elsif not pg_catalog.pg_has_role(current_user, 'ujira_worker', 'member') then
     execute format('grant ujira_worker to %I', current_user);
   end if;
 end
@@ -100,7 +104,11 @@ set local statement_timeout = '60s';
 
 do $member$
 begin
-  if not pg_catalog.pg_has_role(current_user, 'ujira_worker', 'member') then
+  if pg_catalog.current_setting('server_version_num')::int >= 160000 then
+    if not pg_catalog.pg_has_role(current_user, 'ujira_worker', 'SET') then
+      execute format('grant ujira_worker to %I with set true', current_user);
+    end if;
+  elsif not pg_catalog.pg_has_role(current_user, 'ujira_worker', 'member') then
     execute format('grant ujira_worker to %I', current_user);
   end if;
 end

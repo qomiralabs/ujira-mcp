@@ -55,6 +55,8 @@ export const v1ErrorSchema = z.looseObject({
     code: z.string(),
     message: z.string(),
     requestId: z.optional(z.string()),
+    // Checked below rather than here, so an odd reason never hides the code.
+    reason: z.optional(z.unknown()),
   }),
 });
 
@@ -63,6 +65,28 @@ const REQUEST_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
 function cleanRequestId(raw: string | null | undefined): string | undefined {
   return raw !== null && raw !== undefined && REQUEST_ID.test(raw) ? raw : undefined;
+}
+
+// A reason is a constant name, such as FEE_SPONSOR_PRINCIPAL_CAP, in the server's format.
+const REASON = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+function cleanReason(raw: unknown): string | undefined {
+  return typeof raw === 'string' && REASON.test(raw) ? raw : undefined;
+}
+
+// A 429 from a daily fee sponsor cap, by the cap that ran out. Each says the
+// free fees are used up and when they come back: the caps reset at the UTC
+// day's turn, which is what Retry-After counts down to.
+const FEE_SPONSOR_CAPS: Readonly<Record<string, string>> = {
+  FEE_SPONSOR_PRINCIPAL_CAP:
+    "Your organisation's free network fees are used up until midnight UTC.",
+  FEE_SPONSOR_MEMBER_CAP: "Your wallet's free network fees are used up until midnight UTC.",
+  FEE_SPONSOR_GLOBAL_CAP: 'Free network fees are used up for everyone until midnight UTC.',
+};
+
+/** True when a refusal came from one of the daily caps on the network fees UJIRA covers. */
+export function isFeeSponsorCap(reason: string | null | undefined): boolean {
+  return reason !== null && reason !== undefined && Object.hasOwn(FEE_SPONSOR_CAPS, reason);
 }
 
 // Sentences for the /v1 codes a person can meet. Codes without one keep the
@@ -104,12 +128,18 @@ const V1_ERRORS: Record<string, string> = {
   INTERNAL: 'The UJIRA server had a problem. Try again in a moment.',
 };
 
-/** The sentence for a /v1 error code; the server's own words when we have none. */
+/** The sentence for a /v1 error code and its reason; the server's own words when we have none. */
 export function v1ErrorText(
   code: string,
   serverMessage: string,
   retryAfterSeconds?: number,
+  reason?: string,
 ): string {
+  const cap =
+    code === 'RATE_LIMITED' && reason !== undefined && isFeeSponsorCap(reason)
+      ? FEE_SPONSOR_CAPS[reason]
+      : undefined;
+  if (cap !== undefined) return cap;
   if (code === 'RATE_LIMITED' && retryAfterSeconds !== undefined) {
     return `Too many tries. Try again in ${waitWords(retryAfterSeconds)}.`;
   }
@@ -146,12 +176,14 @@ async function readV1Error(res: Response): Promise<ApiError> {
   const parsed = v1ErrorSchema.safeParse(body);
   if (parsed.success) {
     const { code, message, requestId } = parsed.data.error;
+    const reason = cleanReason(parsed.data.error.reason);
     return new ApiError(
       code,
-      v1ErrorText(code, message, retry),
+      v1ErrorText(code, message, retry, reason),
       res.status,
       retry,
       cleanRequestId(requestId) ?? headerId,
+      reason,
     );
   }
   const byStatus = (code: string) =>

@@ -3,7 +3,16 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { IDS, RECEIPTS_CSV, RECORDED, apiKey, mandate, payout } from '../test/v1Recorded';
+import {
+  FEE_CAP_ERRORS,
+  FEE_CAP_RETRY_AFTER,
+  IDS,
+  RECEIPTS_CSV,
+  RECORDED,
+  apiKey,
+  mandate,
+  payout,
+} from '../test/v1Recorded';
 import { ApiError, NETWORK_ERROR, errorRequestId } from './api';
 import { createHttpAuthApi } from './auth';
 import { formatToken } from './money';
@@ -557,7 +566,7 @@ describe('the /v1 error envelope', () => {
     }
   });
 
-  it('says the fee cap resets in hours, from a Retry-After date at midnight', async () => {
+  it('says a plain 429 clears in hours, from a Retry-After date', async () => {
     const midnight = new Date(Date.now() + 5 * 3600 * 1000 + 60_000).toUTCString();
     const { api } = recorder(() =>
       json(
@@ -570,8 +579,79 @@ describe('the /v1 error envelope', () => {
     expect(error).toMatchObject({
       code: 'RATE_LIMITED',
       status: 429,
+      reason: undefined,
       message: 'Too many tries. Try again in about 6 hours.',
     });
+  });
+
+  it('words each fee sponsor cap by its reason, in 12 words at most', async () => {
+    const sentences: Record<keyof typeof FEE_CAP_ERRORS, string> = {
+      FEE_SPONSOR_PRINCIPAL_CAP:
+        "Your organisation's free network fees are used up until midnight UTC.",
+      FEE_SPONSOR_MEMBER_CAP: "Your wallet's free network fees are used up until midnight UTC.",
+      FEE_SPONSOR_GLOBAL_CAP: 'Free network fees are used up for everyone until midnight UTC.',
+    };
+    for (const reason of Object.keys(sentences) as (keyof typeof sentences)[]) {
+      const body = FEE_CAP_ERRORS[reason];
+      const { api } = recorder(() => json(429, body, { 'Retry-After': FEE_CAP_RETRY_AFTER }));
+      const error = await api.submitSigned(IDS.signing, 'AAAAsigned').catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ApiError);
+      expect(error).toMatchObject({
+        code: 'RATE_LIMITED',
+        status: 429,
+        reason,
+        retryAfterSeconds: Number(FEE_CAP_RETRY_AFTER),
+        requestId: body.error.requestId,
+        message: sentences[reason],
+      });
+      // Read the same way without the header, which a proxy may drop.
+      expect(v1ErrorText('RATE_LIMITED', body.error.message, undefined, reason)).toBe(
+        sentences[reason],
+      );
+      expect(sentences[reason].split(' ').length).toBeLessThanOrEqual(12);
+    }
+  });
+
+  it('keeps the plain 429 sentence for a reason it has no words for', async () => {
+    const { api } = recorder(() =>
+      json(
+        429,
+        {
+          error: {
+            code: 'RATE_LIMITED',
+            message: 'Something new',
+            requestId: 'req-new',
+            reason: 'SOMETHING_NEW',
+          },
+        },
+        { 'Retry-After': '120' },
+      ),
+    );
+    await expect(api.payouts()).rejects.toMatchObject({
+      code: 'RATE_LIMITED',
+      reason: 'SOMETHING_NEW',
+      message: 'Too many tries. Try again in about 2 minutes.',
+    });
+  });
+
+  it('keeps only a reason in the server format, and only words it on a 429', async () => {
+    const { api } = recorder(() =>
+      json(429, {
+        error: {
+          code: 'RATE_LIMITED',
+          message: 'Too many requests',
+          requestId: 'req-odd',
+          reason: 'fee cap <b>',
+        },
+      }),
+    );
+    await expect(api.payouts()).rejects.toMatchObject({
+      reason: undefined,
+      message: 'Too many tries. Wait a minute and try again.',
+    });
+    expect(v1ErrorText('FORBIDDEN', '', undefined, 'FEE_SPONSOR_PRINCIPAL_CAP')).toBe(
+      'Your role cannot do that here.',
+    );
   });
 
   it('falls back to the header request id when the envelope has none', async () => {

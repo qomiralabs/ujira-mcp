@@ -41,6 +41,8 @@ export class ApiError extends Error {
   readonly retryAfterSeconds: number | undefined;
   /** The server's id for the request, for a person to quote when they ask for help. */
   readonly requestId: string | undefined;
+  /** Which limit refused it, when the code covers several, such as one fee sponsor cap. */
+  readonly reason: string | undefined;
 
   constructor(
     code: string,
@@ -48,6 +50,7 @@ export class ApiError extends Error {
     status: number,
     retryAfterSeconds?: number,
     requestId?: string,
+    reason?: string,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -55,6 +58,7 @@ export class ApiError extends Error {
     this.status = status;
     this.retryAfterSeconds = retryAfterSeconds;
     this.requestId = requestId;
+    this.reason = reason;
   }
 }
 

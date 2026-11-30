@@ -23,15 +23,15 @@ const v1Screens = v1ScreensFor(import.meta.env.VITE_V1_SCREENS, mock);
 async function clients(): Promise<{ api: ConsoleApi; auth: AuthApi; v1: V1Api }> {
   if (mock) {
     // The mock API and the fakes are only downloaded when someone asks for them.
-    const [{ createMockApi }, { createFakeAuthApi }, { createFakeV1Api }] = await Promise.all([
-      import('./lib/mock'),
-      import('./lib/fakeAuth'),
-      import('./lib/fakeV1'),
-    ]);
+    const [{ createMockApi }, { createFakeAuthApi }, { createFakeV1Api, feeCapNamed }] =
+      await Promise.all([import('./lib/mock'), import('./lib/fakeAuth'), import('./lib/fakeV1')]);
     const auth = createFakeAuthApi();
+    const params = new URLSearchParams(location.search);
     // `demo=off` starts each project empty, as a new principal finds it.
-    const demo = new URLSearchParams(location.search).get('demo') !== 'off';
-    return { api: createMockApi(), auth, v1: createFakeV1Api(auth, { demo }) };
+    const demo = params.get('demo') !== 'off';
+    // `feecap=principal`, `member` or `global` starts with that daily fee cap used up.
+    const feeCap = feeCapNamed(params.get('feecap'));
+    return { api: createMockApi(), auth, v1: createFakeV1Api(auth, { demo, feeCap }) };
   }
   // Sign in and the data routes share one transport, so they name the same project.
   const transport = createV1Transport();

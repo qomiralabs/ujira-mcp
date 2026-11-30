@@ -56,7 +56,11 @@ the open project in the `Ujira-Project` header; and one error envelope,
 `src/lib/v1Schemas.ts`. An answer in the wrong shape shows the error state with the request id,
 never the data. Amounts arrive as strings of minor units and become `bigint` at the edge, and
 `formatToken` in `src/lib/money.ts` is the one formatter for them. A 401 from any route sends the
-person to sign in; a 429 says how long to wait, from `Retry-After`.
+person to sign in; a 429 says how long to wait, from `Retry-After`. A 429 whose `reason` names a
+daily fee sponsor cap (`FEE_SPONSOR_PRINCIPAL_CAP`, `FEE_SPONSOR_MEMBER_CAP` or
+`FEE_SPONSOR_GLOBAL_CAP`) says instead that the free network fees are used up until midnight UTC,
+and the funding panel points to the deposit address. In mock mode `feecap=principal`, `member` or
+`global` starts with that cap used up.
 
 Screens move from `/api` to `/v1` one at a time, behind a build flag. `VITE_V1_SCREENS` names the
 ones that have moved, as a comma list (`payouts,receipts`) or `all`; a screen calls

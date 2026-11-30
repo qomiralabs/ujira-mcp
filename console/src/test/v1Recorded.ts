@@ -250,6 +250,39 @@ export const RECORDED = {
   },
 } as const;
 
+// A daily fee sponsorship cap, as any route that relays a signed transaction
+// answers it: 429 RATE_LIMITED, a reason naming the cap, and Retry-After in
+// seconds to the next UTC midnight. The messages are the server's own.
+export const FEE_CAP_RETRY_AFTER = '21600';
+export const FEE_CAP_ERRORS = {
+  FEE_SPONSOR_PRINCIPAL_CAP: {
+    error: {
+      code: 'RATE_LIMITED',
+      message:
+        'The daily network fee allowance for this principal is used up; try again tomorrow (UTC)',
+      requestId: 'req-cap-principal',
+      reason: 'FEE_SPONSOR_PRINCIPAL_CAP',
+    },
+  },
+  FEE_SPONSOR_MEMBER_CAP: {
+    error: {
+      code: 'RATE_LIMITED',
+      message:
+        'The daily network fee allowance for your wallet, across all your organisations, is used up; try again tomorrow (UTC)',
+      requestId: 'req-cap-member',
+      reason: 'FEE_SPONSOR_MEMBER_CAP',
+    },
+  },
+  FEE_SPONSOR_GLOBAL_CAP: {
+    error: {
+      code: 'RATE_LIMITED',
+      message: 'UJIRA has paid all the network fees it covers today; try again tomorrow (UTC)',
+      requestId: 'req-cap-global',
+      reason: 'FEE_SPONSOR_GLOBAL_CAP',
+    },
+  },
+} as const;
+
 // As the server writes it: RFC 4180 line ends, the columns the screen shows,
 // then the exact minor units and references.
 export const RECEIPTS_CSV =

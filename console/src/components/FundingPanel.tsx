@@ -14,7 +14,7 @@ import { amountInput, networkName, showsFunded, showsTakenBack } from '../lib/fu
 import { statusOf } from '../lib/mandateV1';
 import { formatToken } from '../lib/money';
 import { shortAddress } from '../lib/strkey';
-import type { MandateActionInput, V1Api } from '../lib/v1';
+import { isFeeSponsorCap, type MandateActionInput, type V1Api } from '../lib/v1';
 import type { V1Mandate } from '../lib/v1Schemas';
 import { QrCode } from './QrCode';
 import { TopUpPanel } from './TopUp';
@@ -80,10 +80,12 @@ export function FundingPanel({
     moving === kind ? (
       <>
         <SignPanel signing={signing} done={done} />
-        {signing.phase.kind === 'error' && signing.phase.code === 'RATE_LIMITED' ? (
+        {signing.phase.kind === 'error' &&
+        signing.phase.code === 'RATE_LIMITED' &&
+        isFeeSponsorCap(signing.phase.reason) ? (
           <p className="small">
-            Network fees UJIRA covers are capped per day. You can still send {asset} to the address
-            below from any wallet.
+            You can still send {asset} to the address below from any wallet, which pays its own
+            network fee.
           </p>
         ) : null}
       </>

@@ -253,12 +253,46 @@ describe('the funding panel on /v1', () => {
     );
   });
 
-  it('points to the deposit address when the daily fee cap is reached', async () => {
+  it.each([
+    [
+      'FEE_SPONSOR_PRINCIPAL_CAP',
+      "Your organisation's free network fees are used up until midnight UTC.",
+    ],
+    ['FEE_SPONSOR_MEMBER_CAP', "Your wallet's free network fees are used up until midnight UTC."],
+    ['FEE_SPONSOR_GLOBAL_CAP', 'Free network fees are used up for everyone until midnight UTC.'],
+  ] as const)('words the %s fee cap and points to the deposit address', async (reason, words) => {
+    const w = await world();
+    w.v1.capFees(reason);
+    const user = userEvent.setup();
+    render(tree(<MandatePage id={w.id} />, { v1: w.v1, session: w.session }));
+    const section = await panel();
+    await user.type(within(section).getByLabelText('Amount to add'), '5');
+    await user.click(within(section).getByRole('button', { name: 'Add funds' }));
+    await user.click(await within(section).findByRole('button', { name: 'Sign in Demo wallet' }));
+    const alert = await within(section).findByRole('alert');
+    expect(alert.textContent).toContain(words);
+    expect(alert.textContent).toMatch(/Reference fake-\d+/);
+    expect(
+      within(section).getByText(
+        'You can still send USDC to the address below from any wallet, which pays its own network fee.',
+      ),
+    ).toBeTruthy();
+  });
+
+  it('keeps a plain rate limit to its own sentence, without the deposit hint', async () => {
     const w = await world();
     const api: V1Api = {
       ...w.v1,
       submitSigned: () =>
-        Promise.reject(new ApiError('RATE_LIMITED', 'Too many tries.', 429, 3_600, 'req-fee')),
+        Promise.reject(
+          new ApiError(
+            'RATE_LIMITED',
+            'Too many tries. Try again in about 2 minutes.',
+            429,
+            120,
+            'req-busy',
+          ),
+        ),
     };
     const user = userEvent.setup();
     render(tree(<MandatePage id={w.id} />, { v1: api, session: w.session }));
@@ -267,10 +301,8 @@ describe('the funding panel on /v1', () => {
     await user.click(within(section).getByRole('button', { name: 'Add funds' }));
     await user.click(await within(section).findByRole('button', { name: 'Sign in Demo wallet' }));
     const alert = await within(section).findByRole('alert');
-    expect(alert.textContent).toContain('Reference req-fee');
-    expect(
-      within(section).getByText(/Network fees UJIRA covers are capped per day/).textContent,
-    ).toContain('send USDC to the address below');
+    expect(alert.textContent).toContain('Too many tries. Try again in about 2 minutes.');
+    expect(within(section).queryByText(/You can still send USDC/)).toBeNull();
   });
 
   it('lets anyone see the address, but only the owner wallet add or take back', async () => {

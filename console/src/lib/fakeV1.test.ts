@@ -5,7 +5,14 @@ import { describe, expect, it } from 'vitest';
 
 import { ApiError } from './api';
 import { createFakeAuthApi, type FakeAuthApi } from './fakeAuth';
-import { FAKE_ASSET, FAKE_NETWORK, FAKE_SCALE, createFakeV1Api, type FakeV1Api } from './fakeV1';
+import {
+  FAKE_ASSET,
+  FAKE_NETWORK,
+  FAKE_SCALE,
+  createFakeV1Api,
+  feeCapNamed,
+  type FakeV1Api,
+} from './fakeV1';
 import type { PrepareMandateInput } from './v1';
 import type { TokenAmount } from './v1Schemas';
 
@@ -335,6 +342,51 @@ describe('the fake /v1 API', () => {
     await expect(v1.submitSigned(pause.id, pause.xdr)).rejects.toMatchObject({
       code: 'SIGNING_REQUEST_USED',
       status: 409,
+    });
+  });
+
+  it('refuses a submit past a fee cap as the server does, until the cap is freed', async () => {
+    const clock = Date.parse('2026-11-27T18:00:00.000Z');
+    const { auth } = await signedIn(ALICE);
+    const v1 = createFakeV1Api(auth, { delayMs: 0, demo: false, now: () => clock });
+    const { mandateId } = await ready(v1);
+    const pause = await v1.mandateAction(mandateId, { kind: 'pause' });
+
+    v1.capFees('FEE_SPONSOR_MEMBER_CAP');
+    await expect(v1.submitSigned(pause.id, pause.xdr)).rejects.toMatchObject({
+      code: 'RATE_LIMITED',
+      status: 429,
+      reason: 'FEE_SPONSOR_MEMBER_CAP',
+      // Six hours to midnight UTC.
+      retryAfterSeconds: 21_600,
+      message: "Your wallet's free network fees are used up until midnight UTC.",
+    });
+    expect((await v1.mandate(mandateId)).state.paused).toBe(false);
+
+    // A 429 is never kept, so the same signature goes through once the cap is free.
+    v1.capFees(null);
+    await v1.submitSigned(pause.id, pause.xdr);
+    expect((await v1.mandate(mandateId)).state.paused).toBe(true);
+  });
+
+  it('reads the fee cap a mock mode address names, and starts with it used up', async () => {
+    expect(feeCapNamed('principal')).toBe('FEE_SPONSOR_PRINCIPAL_CAP');
+    expect(feeCapNamed('member')).toBe('FEE_SPONSOR_MEMBER_CAP');
+    expect(feeCapNamed('global')).toBe('FEE_SPONSOR_GLOBAL_CAP');
+    for (const name of [null, '', 'PRINCIPAL', 'constructor', '__proto__']) {
+      expect(feeCapNamed(name)).toBeNull();
+    }
+    const { auth } = await signedIn(ALICE);
+    const v1 = createFakeV1Api(auth, {
+      delayMs: 0,
+      demo: false,
+      feeCap: 'FEE_SPONSOR_GLOBAL_CAP',
+    });
+    // Even the first signed submit, the one that creates the mandate, is refused.
+    await expect(ready(v1)).rejects.toMatchObject({
+      code: 'RATE_LIMITED',
+      reason: 'FEE_SPONSOR_GLOBAL_CAP',
+      message: 'Free network fees are used up for everyone until midnight UTC.',
     });
   });
 

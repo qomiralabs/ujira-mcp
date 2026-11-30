@@ -31,6 +31,8 @@ export type SignPhase =
       readonly requestId: string | null;
       /** The server's error code, so a screen can say what else to try. */
       readonly code: string | null;
+      /** Which limit refused it, when the server named one. */
+      readonly reason: string | null;
     };
 
 export interface SignJob {
@@ -97,6 +99,7 @@ export function useV1Signing(v1: V1Api): Signing {
         error: errorMessage(e),
         requestId: errorRequestId(e),
         code: e instanceof ApiError ? e.code : null,
+        reason: e instanceof ApiError ? (e.reason ?? null) : null,
       });
     },
     [set],

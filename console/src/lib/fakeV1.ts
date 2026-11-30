@@ -81,6 +81,8 @@ export interface FakeV1Options {
   readonly destinations?: Readonly<Record<string, FakeDestination>>;
   /** Contracts this wallet owns that name another agent key, so import refuses them. */
   readonly otherAgent?: readonly string[];
+  /** Starts with this daily fee cap used up, as `capFees` would set it. */
+  readonly feeCap?: FeeSponsorCapReason | null;
 }
 
 /** A wallet as the chain sees it: `down` stands for the network not answering. */
@@ -102,6 +104,37 @@ export interface FakeV1Api extends V1Api {
   readonly loseNextAnswer: () => void;
   /** Makes the fake chain miss, or answer again, the overview's read of one mandate. */
   readonly setUnread: (mandateId: string, unanswered: boolean) => void;
+  /**
+   * Uses up a daily fee sponsorship cap, or frees them all with null: every
+   * signed submit is then refused as the server refuses it, 429 RATE_LIMITED
+   * with the cap's reason and the seconds to the next UTC midnight.
+   */
+  readonly capFees: (reason: FeeSponsorCapReason | null) => void;
+}
+
+/** The caps on the network fees UJIRA covers, as the server names them. */
+export type FeeSponsorCapReason =
+  'FEE_SPONSOR_PRINCIPAL_CAP' | 'FEE_SPONSOR_MEMBER_CAP' | 'FEE_SPONSOR_GLOBAL_CAP';
+
+// The server's own messages for each cap, which the console words for itself.
+const FEE_CAP_MESSAGES: Readonly<Record<FeeSponsorCapReason, string>> = {
+  FEE_SPONSOR_PRINCIPAL_CAP:
+    'The daily network fee allowance for this principal is used up; try again tomorrow (UTC)',
+  FEE_SPONSOR_MEMBER_CAP:
+    'The daily network fee allowance for your wallet, across all your organisations, is used up; try again tomorrow (UTC)',
+  FEE_SPONSOR_GLOBAL_CAP:
+    'UJIRA has paid all the network fees it covers today; try again tomorrow (UTC)',
+};
+
+const FEE_CAP_NAMES: Readonly<Record<string, FeeSponsorCapReason>> = {
+  principal: 'FEE_SPONSOR_PRINCIPAL_CAP',
+  member: 'FEE_SPONSOR_MEMBER_CAP',
+  global: 'FEE_SPONSOR_GLOBAL_CAP',
+};
+
+/** The cap a mock mode address names, such as `feecap=principal`; null for none or an unknown name. */
+export function feeCapNamed(name: string | null): FeeSponsorCapReason | null {
+  return name !== null && Object.hasOwn(FEE_CAP_NAMES, name) ? (FEE_CAP_NAMES[name] ?? null) : null;
 }
 
 interface MandateRow {
@@ -262,21 +295,35 @@ export function createFakeV1Api(auth: FakeAuthApi, options: FakeV1Options = {}):
   const submits = new Map<string, SubmitOutcome>();
   let apiKey = false;
   let loseAnswer = false;
+  let feeCap: FeeSponsorCapReason | null = options.feeCap ?? null;
   let requests = 0;
   // Mandates whose chain read the overview misses, for tests.
   const unread = new Set<string>();
 
   const iso = (ms = now()) => new Date(ms).toISOString();
 
-  function fail(code: string, status: number, message = ''): ApiError {
+  function fail(
+    code: string,
+    status: number,
+    message = '',
+    limit?: { readonly retryAfterSeconds: number; readonly reason: string },
+  ): ApiError {
     requests += 1;
     return new ApiError(
       code,
-      v1ErrorText(code, message),
+      v1ErrorText(code, message, limit?.retryAfterSeconds, limit?.reason),
       status,
-      undefined,
+      limit?.retryAfterSeconds,
       `fake-${String(requests)}`,
+      limit?.reason,
     );
+  }
+
+  /** Seconds until the UTC day turns and the fee caps start again, as the server counts them. */
+  function toNextUtcDay(): number {
+    const at = now();
+    const next = (Math.floor(at / DAY_MS) + 1) * DAY_MS;
+    return Math.max(1, Math.ceil((next - at) / 1000));
   }
 
   // Everything a mandate write does is signed by a wallet, which a key does not have.
@@ -738,6 +785,13 @@ export function createFakeV1Api(auth: FakeAuthApi, options: FakeV1Options = {}):
     if (request.expiresAt <= now()) throw fail('SIGNING_REQUEST_EXPIRED', 410);
     if (xdr !== request.xdr) throw fail('SIGNING_REQUEST_MISMATCH', 422);
     if (request.signer !== t.address) throw fail('SIGNATURE_INVALID', 422);
+    // The fee is sponsored at the last step, so a used up cap stops it before the chain.
+    if (feeCap !== null) {
+      throw fail('RATE_LIMITED', 429, FEE_CAP_MESSAGES[feeCap], {
+        retryAfterSeconds: toNextUtcDay(),
+        reason: feeCap,
+      });
+    }
     const answer = apply(d, request.pending);
     request.submitted = true;
     if (loseAnswer) {
@@ -1314,6 +1368,9 @@ export function createFakeV1Api(auth: FakeAuthApi, options: FakeV1Options = {}):
     },
     loseNextAnswer: () => {
       loseAnswer = true;
+    },
+    capFees: (reason) => {
+      feeCap = reason;
     },
   };
 }

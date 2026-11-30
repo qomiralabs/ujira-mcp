@@ -64,6 +64,11 @@ ones that have moved, as a comma list (`payouts,receipts`) or `all`; a screen ca
 otherwise `null`, which means stay on `/api`. With the flag unset every screen reads `/api`. The
 server image builds with `all`, since with sign in on `/api` shows a console mandate's recipients
 in full, and takes its payout requests, only from a client that sends the owner's session itself.
+Once a live server's config turns sign in on, every screen reads `/v1` whatever the flag says: the
+session cookie never goes to `/api`, so `/api` answers a signed in browser with an empty list.
+Signed in with every screen on `/v1`, the dashboard reads nothing from `/api` but its boot config,
+and the sidebar's waiting count comes from `GET /v1/approvals`, the same read the approvals screen
+lists.
 
 ```sh
 VITE_V1_SCREENS=payouts,receipts npx vite build

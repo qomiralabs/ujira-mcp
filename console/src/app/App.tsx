@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Qomira Labs
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import { Shell } from '../components/Shell';
 import { ErrorNotice, Skeleton } from '../components/ui';
@@ -16,12 +16,13 @@ import { MandatePage } from '../screens/MandatePage';
 import { Overview } from '../screens/Overview';
 import { ApprovalsPage, MandatesPage, PayoutsPage, ReceiptsPage } from '../screens/Pages';
 import { RecipientsPage } from '../screens/Recipients';
-import { AppContext, type AppState } from './context';
+import { ApprovalsQueueContext, useApprovalsQueue } from './approvalsQueue';
+import { AppContext, useApp, type AppState } from './context';
 import { useResource, useRoute } from './hooks';
 import { PORTFOLIO_POLL_MS, PortfolioContext, loadPortfolio } from './portfolio';
 import type { Route } from './routes';
-import { SessionGate } from './session';
-import type { V1Screen } from './switch';
+import { SessionGate, useSession } from './session';
+import { screensWithSignIn, useAnyScreenOnApi, useV1, type V1Screen } from './switch';
 
 const NO_SCREENS: ReadonlySet<V1Screen> = new Set();
 
@@ -76,6 +77,33 @@ function Page({ route }: { route: Route }) {
   }
 }
 
+/**
+ * What every page shares, loaded once. The wallet's /api portfolio loads only
+ * while some screen still reads /api; signed in with every screen on /v1,
+ * nothing here touches /api. The approvals queue is the /v1 one once the
+ * approvals screen has moved, so the sidebar counts what that screen lists.
+ */
+function DashboardData({ api, children }: { api: ConsoleApi; children: ReactNode }) {
+  const { wallet } = useApp();
+  const session = useSession();
+  const onApi = useAnyScreenOnApi();
+  const approvalsV1 = useV1('approvals');
+  const address = onApi ? (wallet?.address ?? null) : null;
+  const portfolio = useResource(
+    address === null ? null : `portfolio:${address}`,
+    () => loadPortfolio(api, address ?? ''),
+    PORTFOLIO_POLL_MS,
+  );
+  const queue = useApprovalsQueue(approvalsV1, session?.project.id ?? null);
+  return (
+    <PortfolioContext.Provider value={address === null ? null : portfolio}>
+      <ApprovalsQueueContext.Provider value={approvalsV1 === null ? null : queue}>
+        {children}
+      </ApprovalsQueueContext.Provider>
+    </PortfolioContext.Provider>
+  );
+}
+
 function Toast({ message }: { message: string | null }) {
   return (
     <div className={`toast${message === null ? '' : ' toast-on'}`} role="status" aria-live="polite">
@@ -97,7 +125,7 @@ export function App({
 }: {
   api: ConsoleApi;
   auth?: AuthApi;
-  /** The /v1 client the screens named in `v1Screens` use once signed in. */
+  /** The /v1 client the screens named in `v1Screens` use once signed in; every screen on a live server with sign in on. */
   v1?: V1Api | null;
   v1Screens?: ReadonlySet<V1Screen>;
   mock: boolean;
@@ -107,12 +135,10 @@ export function App({
   const [toast, setToast] = useState<{ message: string; n: number } | null>(null);
   const route = useRoute();
   const passphrase = config.data?.networkPassphrase;
-  const address = wallet?.address ?? null;
-  // Shared by every page, so moving between them shows data at once.
-  const portfolio = useResource(
-    address === null ? null : `portfolio:${address}`,
-    () => loadPortfolio(api, address ?? ''),
-    PORTFOLIO_POLL_MS,
+  const signIn = config.data?.signIn === true;
+  const screens = useMemo(
+    () => screensWithSignIn(v1Screens, mock, signIn),
+    [v1Screens, mock, signIn],
   );
 
   useEffect(() => {
@@ -154,8 +180,8 @@ export function App({
     () =>
       config.data === undefined
         ? null
-        : { api, v1, v1Screens, config: config.data, mock, wallet, setWallet, notify },
-    [api, v1, v1Screens, config.data, mock, wallet, notify],
+        : { api, v1, v1Screens: screens, config: config.data, mock, wallet, setWallet, notify },
+    [api, v1, screens, config.data, mock, wallet, notify],
   );
 
   if (state === null) {
@@ -174,12 +200,13 @@ export function App({
     );
   }
 
+  // Shared by every page, so moving between them shows data at once.
   const dashboard = (
-    <PortfolioContext.Provider value={address === null ? null : portfolio}>
+    <DashboardData api={api}>
       <Shell page={route.name} title={titleOf(route)}>
         <Page route={route} />
       </Shell>
-    </PortfolioContext.Provider>
+    </DashboardData>
   );
   const gated = auth !== undefined && (mock || state.config.signIn === true);
 

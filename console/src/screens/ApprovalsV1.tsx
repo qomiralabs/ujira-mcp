@@ -9,6 +9,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
+import { useApprovalsQueue, useSharedApprovals } from '../app/approvalsQueue';
 import { useApp } from '../app/context';
 import { replaceSearch, useAllPages, useSearch } from '../app/hooks';
 import { useSession } from '../app/session';
@@ -343,11 +344,10 @@ export function ApprovalsV1({
   const search = useSearch();
   const open = openOf(search);
 
-  const list = useAllPages(
-    `v1:approvals:${projectId}`,
-    (cursor) => v1.approvals({ cursor, limit: PAGE_LIMIT }),
-    { cap: CAP, pollMs: POLL_MS },
-  );
+  // Inside the dashboard the sidebar already reads this queue; on its own the screen reads it.
+  const shared = useSharedApprovals();
+  const own = useApprovalsQueue(shared === null ? v1 : null, projectId);
+  const list = shared ?? own;
   const mandates = useAllPages(
     `v1:approval-mandates:${projectId}`,
     (cursor) => v1.mandates({ cursor, limit: PAGE_LIMIT }),

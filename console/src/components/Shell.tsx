@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 
+import { useSharedApprovals } from '../app/approvalsQueue';
 import { explorerAccount, useApp } from '../app/context';
 import { usePortfolio, waitingPayouts } from '../app/portfolio';
 import type { PageName } from '../app/routes';
@@ -119,8 +120,11 @@ function NavGlyph({ icon }: { icon: NavIcon }) {
   return 'brand' in icon ? <BrandIcon name={icon.brand} /> : <Icon name={icon.line} />;
 }
 
+/** What the approvals page shows as waiting: its /v1 queue once it has moved, else the wallet's. */
 function useWaiting(): number {
+  const queue = useSharedApprovals();
   const portfolio = usePortfolio();
+  if (queue !== null) return queue.items?.length ?? 0;
   return portfolio?.data === undefined ? 0 : waitingPayouts(portfolio.data).length;
 }
 

@@ -615,3 +615,7 @@ A security review found that one free wallet could sign in, make principals and 
 - Making a principal or a project no longer makes its agent key. The key is made and funded the first time a mandate needs it, at `POST /v1/mandates/prepare` or import, which already provisioned a missing key. Creating a project now does no work outside the database.
 
 Trade off: the service wide total is one row per day that every reservation locks for the length of a short transaction. That is fine at testnet volume and is the first thing to shard, by spreading the day over a fixed number of rows, if reservations ever queue on it.
+
+## 21. Amendment, 2026-11-30: no fee bump outside `submitSigned`
+
+Section 7.1 listed `sponsorFee`, which fee bumped any signed envelope whose source was the principal: no signing request it had to match, no budget charged, and a bump fee that followed whatever inner fee the caller chose. Nothing called it, so it is removed from the interface and the Stellar adapter rather than gated. The fee sponsor now signs in one place only, `submitSigned`, after the envelope matched its signing request and the fee was reserved against the sponsor budget. A future need for sponsorship goes through that path, so it inherits both checks.

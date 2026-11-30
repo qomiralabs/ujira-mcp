@@ -172,7 +172,6 @@ export interface ChainAdapter {
     o: CallOptions,
     budget?: FeeBudget,
   ): Promise<SubmitResult>;
-  sponsorFee(signedXdr: string, principal: string, o: CallOptions): Promise<string>; // fee bump envelope
   checkPayout(intent: PayoutIntent, agent: string, o: CallOptions): Promise<CheckResult>; // simulation only
   /** `state` is what the contract answered, when the adapter can tell; read payoutState otherwise. */
   requestPayout(

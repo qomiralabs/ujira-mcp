@@ -61,11 +61,12 @@ interface Proved {
 }
 
 /** Buckets that never refill, so a test spends a budget and sees the next request refused. */
-function drainingBuckets(): BucketStore {
+function drainingBuckets(counted: { takes: number }): BucketStore {
   const left = new Map<string, number>();
   return {
-    take: (buckets) =>
-      Promise.resolve(
+    take: (buckets) => {
+      counted.takes += 1;
+      return Promise.resolve(
         buckets.map((b) => {
           const tokens = left.get(b.key) ?? b.capacity;
           const allowed = tokens >= 1;
@@ -73,7 +74,8 @@ function drainingBuckets(): BucketStore {
           left.set(b.key, after);
           return { key: b.key, allowed, tokens: after };
         }),
-      ),
+      );
+    },
   };
 }
 
@@ -146,6 +148,7 @@ function harness(
     ...proofsOver,
   };
   const store = { finds: 0, down: false };
+  const buckets = { takes: 0 };
   const clock = { now: Date.now() };
   const authenticator = createEmbedAuthenticator({
     store: {
@@ -194,7 +197,7 @@ function harness(
       ? {}
       : {
           rateLimit: {
-            limiter: createRateLimiter(drainingBuckets(), new Uint8Array(32), {
+            limiter: createRateLimiter(drainingBuckets(buckets), new Uint8Array(32), {
               apiKey: { capacity: 100, refillPerSecond: 1 },
               clientAddress: { capacity: options.addressBudget, refillPerSecond: 1 },
             }),
@@ -223,7 +226,7 @@ function harness(
       body: text === '' ? undefined : (JSON.parse(text) as unknown),
     };
   };
-  return { token: issued.token, lookup, live, store, clock, added, proved, lines, send };
+  return { token: issued.token, lookup, live, store, buckets, clock, added, proved, lines, send };
 }
 
 function codeOf(body: unknown): string {
@@ -686,6 +689,66 @@ describe('a refusal made before the route ran', () => {
     const answer = await send('OPTIONS', '/v1/embed/onboarding', { origin: SHOP });
     expect(answer.status).toBe(204);
     expect(answer.headers.get('access-control-allow-origin')).toBe('*');
+  });
+});
+
+describe('a preflight and the rate limit', () => {
+  const preflight = {
+    origin: SHOP,
+    'access-control-request-method': 'POST',
+    'access-control-request-headers': 'authorization, content-type',
+  };
+
+  // A browser drops the request behind any preflight that is not a 2xx, so
+  // no readable refusal could reach the widget; the request itself is still limited.
+  it('answers the preflight of an address out of budget as usual, and still refuses the request after it', async () => {
+    const { token, lookup, store, buckets, lines, send } = harness({}, {}, { addressBudget: 1 });
+    const path = `/v1/embed/recipients/${lookup.recipientId}/methods`;
+    const headers = { authorization: `Bearer ${token}`, origin: SHOP };
+    expect((await send('GET', '/v1/embed/onboarding', headers)).status).toBe(200);
+    expect((await send('POST', path, headers, wallet)).status).toBe(429);
+    const takes = buckets.takes;
+    const finds = store.finds;
+
+    for (const at of ['/v1/embed/onboarding', path, `${path}/${randomUUID()}/wallet-proofs`]) {
+      const answer = await send('OPTIONS', at, preflight);
+      expect(answer.status).toBe(204);
+      expect(answer.body).toBeUndefined();
+      expect(answer.headers.get('access-control-allow-origin')).toBe('*');
+      expect(answer.headers.get('access-control-allow-methods')).toBe('GET, POST');
+      expect(answer.headers.get('access-control-allow-headers')).toBe(
+        'authorization, content-type, accept',
+      );
+      expect(answer.headers.get('access-control-max-age')).toBe('600');
+      expect(answer.headers.get('ujira-request-id')).not.toBeNull();
+      expect(answer.headers.get('retry-after')).toBeNull();
+    }
+    // No bucket, no token lookup: a flood of preflights costs the database nothing.
+    expect(buckets.takes).toBe(takes);
+    expect(store.finds).toBe(finds);
+    expect(lines.filter((l) => l.startsWith('event=v1_rate_limited'))).toHaveLength(1);
+
+    const after = await send('POST', path, headers, wallet);
+    expect([after.status, codeOf(after.body)]).toEqual([429, 'RATE_LIMITED']);
+    expect(after.headers.get('retry-after')).toBe('1');
+    expect(buckets.takes).toBe(takes + 1);
+  });
+
+  it('still limits OPTIONS on a route that is not the widget', async () => {
+    const { buckets, send } = harness({}, {}, { addressBudget: 0 });
+    const answer = await send('OPTIONS', '/v1/embed/sessions', preflight);
+    expect([answer.status, codeOf(answer.body)]).toEqual([429, 'RATE_LIMITED']);
+    expect(buckets.takes).toBe(1);
+  });
+
+  it('limits every other method on a widget route as before', async () => {
+    const { token, buckets, send } = harness({}, {}, { addressBudget: 0 });
+    const headers = { authorization: `Bearer ${token}`, origin: SHOP };
+    for (const method of ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'PATCH']) {
+      const answer = await send(method, '/v1/embed/onboarding', headers);
+      expect(answer.status).toBe(429);
+    }
+    expect(buckets.takes).toBe(6);
   });
 });
 

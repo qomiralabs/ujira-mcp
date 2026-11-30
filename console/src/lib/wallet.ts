@@ -6,6 +6,7 @@
 // the server built and the person approves; the console never holds a key.
 // Each wallet library is loaded on first use so the first screen stays light.
 
+import { AlbedoWindowError, watchAlbedo, type AlbedoWindowProblem } from './albedoWindow';
 import { encodeAddress } from './strkey';
 
 export type WalletKind = 'freighter' | 'albedo' | 'mock';
@@ -13,6 +14,12 @@ export type WalletKind = 'freighter' | 'albedo' | 'mock';
 export interface Wallet {
   readonly kind: WalletKind;
   readonly address: string;
+  /**
+   * True when every signature opens a new browser window, as Albedo's do. A
+   * browser allows that only straight from a click, so `sign` and
+   * `signMessage` must then be called inside a click handler, before any await.
+   */
+  readonly opensWindow: boolean;
   /** Returns the signed envelope; throws WalletError when the person declines. */
   sign: (
     xdr: string,
@@ -86,6 +93,7 @@ function freighterWallet(api: FreighterApi, address: string): Wallet {
   return {
     kind: 'freighter',
     address,
+    opensWindow: false,
     async sign(xdr, { networkPassphrase }) {
       const res = await api.signTransaction(xdr, { networkPassphrase, address });
       const message = freighterMessage(res.error);
@@ -135,7 +143,28 @@ export async function connectFreighter(expectedPassphrase: string): Promise<Wall
   return freighterWallet(api, access.address);
 }
 
-function albedoFailure(error: unknown): WalletError {
+/**
+ * What to do when Albedo's window was blocked or closed. At sign in the
+ * person can still pick Freighter; once signed in, the mandate's own wallet
+ * has to sign, so Freighter is not offered there.
+ */
+export function albedoWindowText(
+  problem: AlbedoWindowProblem,
+  { site = location.host, freighter = false }: { site?: string; freighter?: boolean } = {},
+): string {
+  if (problem === 'blocked') {
+    return `Your browser blocked the Albedo window. Allow pop-ups for ${site}, then try again${
+      freighter ? ', or continue with Freighter' : ''
+    }.`;
+  }
+  return `The Albedo window closed before it finished. ${
+    freighter ? 'Try again, or continue with Freighter.' : 'Nothing was sent. Try again.'
+  } If it keeps closing, allow pop-ups for ${site}.`;
+}
+
+function albedoFailure(error: unknown): Error {
+  // Its own words already say what to do; "closed" is not a decline.
+  if (error instanceof AlbedoWindowError) return error;
   const message =
     typeof error === 'object' &&
     error !== null &&
@@ -147,19 +176,29 @@ function albedoFailure(error: unknown): WalletError {
   return new WalletError(`Albedo: ${message}`);
 }
 
+/** Albedo's window, watched, with the words the console shows when it is blocked or closed. */
+function inAlbedoWindow<T>(call: () => Promise<T>): Promise<T> {
+  return watchAlbedo(call, { words: (problem) => albedoWindowText(problem) });
+}
+
+// Every call below reaches Albedo before its first await, so a click handler
+// that calls sign or signMessage opens Albedo's window inside that click.
 function albedoWallet(albedo: AlbedoApi, address: string): Wallet {
   return {
     kind: 'albedo',
     address,
+    opensWindow: true,
     async sign(xdr, { description }) {
       try {
-        const res = await albedo.tx({
-          xdr,
-          pubkey: address,
-          network: 'testnet',
-          submit: false,
-          ...(description === undefined ? {} : { description }),
-        });
+        const res = await inAlbedoWindow(() =>
+          albedo.tx({
+            xdr,
+            pubkey: address,
+            network: 'testnet',
+            submit: false,
+            ...(description === undefined ? {} : { description }),
+          }),
+        );
         return res.signed_envelope_xdr;
       } catch (error) {
         throw albedoFailure(error);
@@ -168,7 +207,7 @@ function albedoWallet(albedo: AlbedoApi, address: string): Wallet {
     async signMessage(message) {
       let res: Awaited<ReturnType<AlbedoApi['signMessage']>>;
       try {
-        res = await albedo.signMessage({ message, pubkey: address });
+        res = await inAlbedoWindow(() => albedo.signMessage({ message, pubkey: address }));
       } catch (error) {
         throw albedoFailure(error);
       }
@@ -186,11 +225,23 @@ function albedoWallet(albedo: AlbedoApi, address: string): Wallet {
   };
 }
 
+let albedoLoaded: AlbedoApi | null = null;
+
+async function loadAlbedo(): Promise<AlbedoApi> {
+  if (albedoLoaded === null) albedoLoaded = (await import('@albedo-link/intent')).default;
+  return albedoLoaded;
+}
+
+/**
+ * Asks Albedo which account to use. Once its library has loaded, the window
+ * opens before anything is awaited, so a second try from a click is never
+ * blocked even when the first one was.
+ */
 export async function connectAlbedo(): Promise<Wallet> {
-  const { default: albedo } = await import('@albedo-link/intent');
+  const albedo = albedoLoaded ?? (await loadAlbedo());
   let pubkey: string;
   try {
-    pubkey = (await albedo.publicKey({})).pubkey;
+    pubkey = (await inAlbedoWindow(() => albedo.publicKey({}))).pubkey;
   } catch (error) {
     throw albedoFailure(error);
   }
@@ -210,6 +261,7 @@ export function mockWallet(address: string): Wallet {
   return {
     kind: 'mock',
     address,
+    opensWindow: false,
     sign: (xdr) => Promise.resolve(xdr),
     // Not a real signature: the fake sign in API only checks one is there.
     signMessage: (message) =>
@@ -263,10 +315,7 @@ export async function restoreWallet(
   expectedPassphrase: string,
 ): Promise<Wallet | null> {
   if (saved.kind === 'mock') return mockWallet(saved.address);
-  if (saved.kind === 'albedo') {
-    const { default: albedo } = await import('@albedo-link/intent');
-    return albedoWallet(albedo, saved.address);
-  }
+  if (saved.kind === 'albedo') return albedoWallet(await loadAlbedo(), saved.address);
   const api = await import('@stellar/freighter-api');
   const allowed = await api.isAllowed();
   if (!allowed.isAllowed) return null;

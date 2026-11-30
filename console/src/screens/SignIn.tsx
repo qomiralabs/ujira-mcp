@@ -11,8 +11,15 @@ import { useAction } from '../app/hooks';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { ErrorNotice, Field, Icon, Logo, Notice, Spinner } from '../components/ui';
 import { errorMessage } from '../lib/api';
-import { checkName, type AuthApi, type SessionInfo } from '../lib/auth';
-import { WALLET_NAMES, connectWallet, type Wallet, type WalletKind } from '../lib/wallet';
+import { AlbedoWindowError } from '../lib/albedoWindow';
+import { checkName, type AuthApi, type Challenge, type SessionInfo } from '../lib/auth';
+import {
+  WALLET_NAMES,
+  albedoWindowText,
+  connectWallet,
+  type Wallet,
+  type WalletKind,
+} from '../lib/wallet';
 
 /**
  * The page around every signed out screen: the logo, the network and the
@@ -101,11 +108,12 @@ function nowText(step: Step, wallet: string): string {
   }
 }
 
-type StepMark = 'done' | 'now' | 'failed' | 'later';
+type StepMark = 'done' | 'now' | 'yours' | 'failed' | 'later';
 
 const MARK_WORDS: Record<StepMark, string> = {
   done: 'done',
   now: 'in progress',
+  yours: 'your turn',
   failed: 'stopped',
   later: 'to do',
 };
@@ -114,10 +122,13 @@ const MARK_WORDS: Record<StepMark, string> = {
 function SignInSteps({
   current,
   failedAt,
+  waitingForClick,
   wallet,
 }: {
   current: Step | null;
   failedAt: Step | null;
+  /** The step is ready and waits for the person, so nothing spins. */
+  waitingForClick: boolean;
   wallet: string;
 }) {
   const at = current ?? failedAt;
@@ -133,7 +144,9 @@ function SignInSteps({
             : reached >= first
               ? failedAt !== null
                 ? 'failed'
-                : 'now'
+                : waitingForClick
+                  ? 'yours'
+                  : 'now'
               : 'later';
         return (
           <li key={s.label} className={`signin-step step-${mark}`}>
@@ -159,6 +172,12 @@ function SignInSteps({
   );
 }
 
+/** A connected wallet and the message it is about to sign. */
+interface ReadyToSign {
+  readonly wallet: Wallet;
+  readonly challenge: Challenge;
+}
+
 const CHOICES: readonly { kind: WalletKind; text: string }[] = [
   { kind: 'freighter', text: 'Extension, set to Testnet' },
   { kind: 'albedo', text: 'Nothing to install' },
@@ -182,25 +201,47 @@ export function SignInScreen({
   const [step, setStep] = useState<Step | null>(null);
   const [failedAt, setFailedAt] = useState<Step | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const busy = step !== null;
+  // A wallet that signs in its own window waits here for the click that
+  // opens it, and keeps waiting after a blocked or closed window, so Try
+  // again opens it straight from that click. Kept in a ref too, so the click
+  // handler reads it without waiting for a render.
+  const [held, setHeld] = useState<ReadyToSign | null>(null);
+  const heldRef = useRef<ReadyToSign | null>(null);
+  const [opened, setOpened] = useState(false);
+  const signButton = useRef<HTMLButtonElement>(null);
+  // While a signature waits for its click, the wallet buttons stay free, so
+  // the person can still pick another wallet, and the sign button is the one
+  // primary action on screen.
+  const waitingForClick = held !== null && step === 'sign' && !opened;
+  const busy = step !== null && !waitingForClick;
 
-  const run = async (chosen: WalletKind) => {
-    if (busy) return;
-    setKind(chosen);
-    setError(null);
-    setFailedAt(null);
-    let at: Step = 'connect';
-    setStep(at);
+  const keep = (next: ReadyToSign | null) => {
+    heldRef.current = next;
+    setHeld(next);
+    setOpened(false);
+  };
+
+  const fail = (at: Step, e: unknown) => {
+    setOpened(false);
+    setFailedAt(at);
+    // At sign in Freighter is still open to them, so the words offer it.
+    setError(
+      e instanceof AlbedoWindowError
+        ? albedoWindowText(e.problem, { freighter: true })
+        : errorMessage(e),
+    );
+    setStep(null);
+  };
+
+  /** Waits for the signature, then trades it for a session. */
+  const finish = async (wallet: Wallet, challenge: Challenge, signing: Promise<string>) => {
+    let at: Step = 'sign';
     try {
-      const wallet = await connectWallet(chosen, config.networkPassphrase);
-      at = 'challenge';
-      setStep(at);
-      const challenge = await auth.challenge(wallet.address);
-      at = 'sign';
-      setStep(at);
-      const signature = await wallet.signMessage(challenge.message);
+      const signature = await signing;
       at = 'session';
       setStep(at);
+      // The message is used up now, whatever the server says.
+      keep(null);
       const info = await auth.startSession({
         challengeId: challenge.challengeId,
         address: wallet.address,
@@ -209,11 +250,78 @@ export function SignInScreen({
       setStep(null);
       onSignedIn(info, wallet);
     } catch (e) {
-      setFailedAt(at);
-      setError(errorMessage(e));
-      setStep(null);
+      fail(at, e);
     }
   };
+
+  /** Fetches the message to sign, then signs it, or waits for a click when the wallet needs one. */
+  const prepare = async (wallet: Wallet) => {
+    let at: Step = 'challenge';
+    setStep(at);
+    try {
+      const challenge = await auth.challenge(wallet.address);
+      at = 'sign';
+      setStep(at);
+      if (wallet.opensWindow) {
+        keep({ wallet, challenge });
+        return;
+      }
+      await finish(wallet, challenge, wallet.signMessage(challenge.message));
+    } catch (e) {
+      fail(at, e);
+    }
+  };
+
+  const run = async (chosen: WalletKind) => {
+    if (busy) return;
+    keep(null);
+    setKind(chosen);
+    setError(null);
+    setFailedAt(null);
+    setStep('connect');
+    let wallet: Wallet;
+    try {
+      wallet = await connectWallet(chosen, config.networkPassphrase);
+    } catch (e) {
+      fail('connect', e);
+      return;
+    }
+    await prepare(wallet);
+  };
+
+  /**
+   * The click that opens the wallet's window. The wallet is asked before
+   * anything is awaited, or the browser would block the window.
+   */
+  const signNow = () => {
+    const r = heldRef.current;
+    if (r === null) return;
+    setError(null);
+    setFailedAt(null);
+    setStep('sign');
+    if (Date.parse(r.challenge.expiresAt) <= Date.now()) {
+      // An old message would only be refused; fetch a new one and ask again.
+      keep(null);
+      void prepare(r.wallet);
+      return;
+    }
+    const signing = r.wallet.signMessage(r.challenge.message);
+    setOpened(true);
+    void finish(r.wallet, r.challenge, signing);
+  };
+
+  // The button that was pressed is disabled while the message is prepared,
+  // so focus moves to the one that signs once it appears.
+  useEffect(() => {
+    if (waitingForClick) signButton.current?.focus();
+  }, [waitingForClick]);
+
+  const retry =
+    kind === null
+      ? undefined
+      : failedAt === 'sign' && held !== null
+        ? signNow
+        : () => void run(kind);
 
   const choices = mock
     ? [{ kind: 'mock' as const, text: 'Mock mode, nothing is sent' }, ...CHOICES]
@@ -231,7 +339,7 @@ export function SignInScreen({
           <button
             key={c.kind}
             type="button"
-            className={`wallet-option${i === 0 ? ' wallet-option-primary' : ''}`}
+            className={`wallet-option${i === 0 && !waitingForClick ? ' wallet-option-primary' : ''}`}
             onClick={() => void run(c.kind)}
             disabled={busy}
           >
@@ -248,11 +356,24 @@ export function SignInScreen({
         ))}
       </div>
       {kind === null ? null : (
-        <SignInSteps current={step} failedAt={failedAt} wallet={WALLET_NAMES[kind]} />
+        <SignInSteps
+          current={step}
+          failedAt={failedAt}
+          waitingForClick={waitingForClick}
+          wallet={WALLET_NAMES[kind]}
+        />
       )}
-      {error === null || kind === null ? null : (
-        <ErrorNotice error={error} onRetry={() => void run(kind)} />
-      )}
+      {waitingForClick && kind !== null ? (
+        <div className="sign-ready">
+          <p className="muted small" role="status">
+            {WALLET_NAMES[kind]} opens in a new window. Check the message there and sign it.
+          </p>
+          <button ref={signButton} type="button" className="btn btn-primary" onClick={signNow}>
+            Sign with {WALLET_NAMES[kind]}
+          </button>
+        </div>
+      ) : null}
+      {error === null || retry === undefined ? null : <ErrorNotice error={error} onRetry={retry} />}
       <p className="assure">
         <Icon name="lock" size={16} />
         Your keys stay in your wallet.

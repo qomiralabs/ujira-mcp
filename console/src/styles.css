@@ -3004,12 +3004,14 @@ input.mono {
   color: var(--paid-fg);
 }
 
-.step-now {
+.step-now,
+.step-yours {
   color: var(--text);
   font-weight: 500;
 }
 
-.step-now .signin-mark {
+.step-now .signin-mark,
+.step-yours .signin-mark {
   background: var(--btn);
   color: var(--btn-text);
 }
@@ -3023,7 +3025,8 @@ input.mono {
   color: var(--block-fg);
 }
 
-.step-later {
+/* Only the mark fades: the words keep their full contrast. */
+.step-later .signin-mark {
   opacity: 0.7;
 }
 

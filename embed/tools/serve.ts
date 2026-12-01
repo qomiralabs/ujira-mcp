@@ -18,7 +18,7 @@
 //
 //   npm run build && node tools/serve.ts [port]
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 
@@ -29,6 +29,7 @@ import type * as Fake from '../src/api/fake.ts';
 
 export const DEFAULT_PORT = 4178;
 export const BUNDLE_PATH = '/embed/v1/ujira-embed.js';
+const CHUNK = /^\/embed\/v1\/(ujira-embed-[\w-]+\.js)$/;
 
 const PAGES: Readonly<Record<string, string>> = {
   '/': 'e2e/host.html',
@@ -158,6 +159,17 @@ export async function startServer(root: string, port = DEFAULT_PORT): Promise<Ru
         'cache-control': 'no-store',
       });
       response.end(bundle);
+      return;
+    }
+    // The files the bundle loads on demand, such as Albedo's library, sit
+    // beside it, as they do on the live server.
+    const chunk = CHUNK.exec(path)?.[1];
+    if (chunk !== undefined && existsSync(join(root, 'dist', chunk))) {
+      response.writeHead(200, {
+        'content-type': 'text/javascript; charset=utf-8',
+        'cache-control': 'no-store',
+      });
+      response.end(readFileSync(join(root, 'dist', chunk), 'utf8'));
       return;
     }
     const page = PAGES[path];

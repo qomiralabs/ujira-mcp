@@ -58,6 +58,10 @@ export const en = {
   'connect.albedo.busy': 'Waiting for Albedo',
   'connect.albedo.declined':
     'Albedo did not share an address. Let its window open, choose your account, then try again.',
+  'connect.albedo.blocked':
+    'Your browser blocked the Albedo window. Allow pop-ups for {site}, then try again, or go back and choose another wallet.',
+  'connect.albedo.closed':
+    'The Albedo window closed before it finished. Try again, or go back and choose another wallet. If it keeps closing, allow pop-ups for {site}.',
 
   'destination.wallet.heading': 'Where should your payouts arrive?',
   'destination.wallet.label': 'Your wallet address',
@@ -83,6 +87,10 @@ export const en = {
   'prove.albedo.otherAccount':
     'Albedo signed with a different account. Choose the account you saved, then try again.',
   'prove.albedo.unusable': 'Albedo did not send back a signature we can use. Try again.',
+  'prove.albedo.blocked':
+    'Your browser blocked the Albedo window. Allow pop-ups for {site}, then try again.',
+  'prove.albedo.closed':
+    'The Albedo window closed before it finished. Try again. If it keeps closing, allow pop-ups for {site}.',
   'prove.busy': 'Waiting for your wallet',
   'prove.manual.hint':
     'In your wallet app, choose to sign a message and paste in the text below. Then paste the signature it shows you.',

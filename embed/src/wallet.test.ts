@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Qomira Labs
 
-import { describe, expect, it } from 'vitest';
+// @vitest-environment happy-dom
+
+import { describe, expect, it, vi } from 'vitest';
 
 import { encodeAccountAddress } from './destination.js';
 import {
@@ -178,5 +180,71 @@ describe('Albedo', () => {
       signMessage: () => Promise.reject(new Error('Request was cancelled')),
     });
     expect(await refusal(albedoSign('hello', WALLET, closed))).toBe('prove.declined');
+  });
+});
+
+describe("Albedo's window", () => {
+  /** Albedo's library as it behaves in a browser: the window opens at once, the answer comes later. */
+  function opening(answer: () => Promise<unknown>): AlbedoApi {
+    const open = () => {
+      window.open('https://albedo.link/confirm', 'auth.albedo.link');
+    };
+    return {
+      publicKey: () => {
+        open();
+        return answer() as Promise<{ pubkey: string }>;
+      },
+      signMessage: () => {
+        open();
+        return answer();
+      },
+    };
+  }
+
+  const never = () => new Promise<never>(() => undefined);
+
+  async function refused(work: Promise<unknown>): Promise<WalletRefused> {
+    const error = await work.catch((e: unknown) => e);
+    if (!(error instanceof WalletRefused)) throw new Error('expected a refusal');
+    return error;
+  }
+
+  it('is asked at once, before anything is awaited, once its library is at hand', () => {
+    vi.spyOn(window, 'open').mockReturnValue({ closed: false } as Window);
+    const library = opening(() =>
+      Promise.resolve({ pubkey: WALLET, signedMessage: SIGNATURE_HEX }),
+    );
+    const publicKey = vi.spyOn(library, 'publicKey');
+    const signMessage = vi.spyOn(library, 'signMessage');
+    void albedoAddress(library);
+    expect(publicKey).toHaveBeenCalledTimes(1);
+    void albedoSign('hello', WALLET, library);
+    expect(signMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('says the window was blocked, and names the site to allow pop-ups for', async () => {
+    vi.spyOn(window, 'open').mockReturnValue(null);
+    const library = opening(never);
+    const connect = await refused(albedoAddress(library));
+    expect(connect.key).toBe('connect.albedo.blocked');
+    expect(connect.values).toEqual({ site: location.host });
+    expect((await refused(albedoSign('hello', WALLET, library))).key).toBe('prove.albedo.blocked');
+  });
+
+  it('says the window closed when it closes and no answer follows', async () => {
+    vi.useFakeTimers();
+    try {
+      const albedoWindow = { closed: false };
+      vi.spyOn(window, 'open').mockReturnValue(albedoWindow as Window);
+      const signing = refused(albedoSign('hello', WALLET, opening(never)));
+      await vi.advanceTimersByTimeAsync(10_000);
+      albedoWindow.closed = true;
+      await vi.advanceTimersByTimeAsync(3000);
+      const error = await signing;
+      expect(error.key).toBe('prove.albedo.closed');
+      expect(error.values).toEqual({ site: location.host });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

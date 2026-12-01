@@ -1,0 +1,21 @@
+<!doctype html>
+<!-- Breaks the native control check on purpose, once per line. -->
+<html lang="en">
+  <body>
+    <select aria-label="Fruit"></select>
+    <input type="date" aria-label="From" />
+    <input aria-label="At" type="time" />
+    <input list="names" aria-label="Name" />
+    <datalist id="names"></datalist>
+    <dialog open>Hi</dialog>
+    <p>Confirm (once) and alert (twice) in prose are fine.</p>
+    <script>
+      alert('Saved');
+      if (!window.confirm('Sure?')) location.reload();
+      const name = prompt('Name?');
+      document.querySelector('#d').showModal();
+      document.createElement('select');
+      ui.confirm('a method of our own is fine');
+    </script>
+  </body>
+</html>

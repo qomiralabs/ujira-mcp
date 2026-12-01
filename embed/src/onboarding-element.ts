@@ -59,6 +59,7 @@ import {
 import {
   albedoAddress,
   albedoSign,
+  loadAlbedo,
   freighterAddress,
   freighterSign,
   WalletRefused,
@@ -326,6 +327,9 @@ export class UjiraOnboarding extends LitElement {
       choose: (choice: WalletChoice) => {
         this.answers = { wallet: choice, destination: '' };
         this.clear();
+        // Ready before the press that opens Albedo's window, or the browser blocks it.
+        // A library that will not load says so when the press comes.
+        if (choice === 'albedo') loadAlbedo().catch(() => undefined);
       },
       proof: {
         challenge: this.challenge,
@@ -466,8 +470,8 @@ export class UjiraOnboarding extends LitElement {
       address = await (albedo ? albedoAddress() : freighterAddress());
     } catch (error) {
       this.working = '';
-      const fallback = albedo ? 'connect.albedo.declined' : 'connect.declined';
-      this.show(error instanceof WalletRefused ? error.key : fallback);
+      if (error instanceof WalletRefused) this.show(error.key, '', error.values);
+      else this.show(albedo ? 'connect.albedo.declined' : 'connect.declined');
       return;
     }
     this.working = '';
@@ -522,21 +526,25 @@ export class UjiraOnboarding extends LitElement {
   }
 
   /** The signature over the challenge, from whichever wallet signs. */
-  private async sign(challenge: WalletChallenge): Promise<SignedMessage | MessageKey> {
+  private async sign(challenge: WalletChallenge): Promise<SignedMessage | Message> {
     const address = this.answers.destination.trim();
     const signer = this.signer;
     if (signer === 'manual') {
       const signature = this.signature.trim();
-      return signature === '' ? 'prove.signature.missing' : { signature };
+      return signature === '' ? { key: 'prove.signature.missing' } : { signature };
     }
     const wallet = this.wallet;
+    // Nothing is awaited before the wallet is asked: Albedo's window opens
+    // only inside the press that called this.
     try {
       if (signer === 'freighter') return await freighterSign(challenge.message, address);
       if (signer === 'albedo') return await albedoSign(challenge.message, address);
-      if (wallet === undefined) return 'prove.declined';
+      if (wallet === undefined) return { key: 'prove.declined' };
       return await wallet.signMessage(challenge.message, address);
     } catch (error) {
-      return error instanceof WalletRefused ? error.key : 'prove.declined';
+      return error instanceof WalletRefused
+        ? { key: error.key, values: error.values }
+        : { key: 'prove.declined' };
     }
   }
 
@@ -553,9 +561,9 @@ export class UjiraOnboarding extends LitElement {
     }
     this.working = 'prove.busy';
     const signed = await this.sign(challenge);
-    if (typeof signed === 'string') {
+    if ('key' in signed) {
       this.working = '';
-      this.show(signed);
+      this.show(signed.key, '', signed.values);
       return;
     }
     try {

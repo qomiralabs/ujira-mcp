@@ -13,6 +13,7 @@
 
 import { isConnected, requestAccess, signMessage } from '@stellar/freighter-api';
 
+import { AlbedoWindowError, watchAlbedo } from './albedo-window.js';
 import type { MessageKey } from './i18n/catalogue.js';
 
 export interface SignedMessage {
@@ -32,10 +33,13 @@ export interface WalletConnector {
 export class WalletRefused extends Error {
   override readonly name = 'WalletRefused';
   readonly key: MessageKey;
+  /** The placeholders the words fill, such as the site to allow pop-ups for. */
+  readonly values: Readonly<Record<string, string>>;
 
-  constructor(key: MessageKey) {
+  constructor(key: MessageKey, values: Readonly<Record<string, string>> = {}) {
     super(key);
     this.key = key;
+    this.values = values;
   }
 }
 
@@ -92,15 +96,32 @@ export interface AlbedoApi {
   signMessage(params: { message: string; pubkey?: string }): Promise<unknown>;
 }
 
+let albedoLoaded: AlbedoApi | undefined;
+
 /**
  * Loads Albedo's library, as its own file, only once someone picks Albedo.
  * On load it starts watching every click on the page for web+stellar links,
  * which is no business of a page whose visitor never chose Albedo.
  */
 export async function loadAlbedo(): Promise<AlbedoApi> {
-  const { default: albedo } = await import('@albedo-link/intent');
-  return albedo;
+  if (albedoLoaded === undefined) {
+    const { default: albedo } = await import('@albedo-link/intent');
+    albedoLoaded = albedo;
+  }
+  return albedoLoaded;
 }
+
+/**
+ * Albedo's library once it has loaded. Albedo signs in its own window, which
+ * a browser opens only straight from a press, so the widget loads the library
+ * as soon as Albedo is picked and then calls it at once from the press.
+ */
+export function loadedAlbedo(): AlbedoApi | undefined {
+  return albedoLoaded;
+}
+
+/** Albedo's library itself, or a way to load it. */
+export type AlbedoSource = AlbedoApi | (() => Promise<AlbedoApi>);
 
 async function albedoLibrary(load: () => Promise<AlbedoApi>): Promise<AlbedoApi> {
   try {
@@ -109,6 +130,43 @@ async function albedoLibrary(load: () => Promise<AlbedoApi>): Promise<AlbedoApi>
     throw new WalletRefused('widget.loadFailed');
   }
 }
+
+/** The words for each way an Albedo call can end without an answer. */
+interface AlbedoWords {
+  readonly declined: MessageKey;
+  readonly blocked: MessageKey;
+  readonly closed: MessageKey;
+}
+
+/**
+ * Runs one Albedo call and watches the window it opens. A window that is
+ * blocked, or closed before Albedo answered, ends in its own words, naming
+ * the site to allow pop-ups for; any other failure is a decline.
+ */
+async function inAlbedoWindow<T>(call: () => Promise<T>, words: AlbedoWords): Promise<T> {
+  try {
+    return await watchAlbedo(call);
+  } catch (error) {
+    if (!(error instanceof AlbedoWindowError)) throw new WalletRefused(words.declined);
+    throw new WalletRefused(error.problem === 'blocked' ? words.blocked : words.closed, {
+      site: location.host,
+    });
+  }
+}
+
+// On the address step the person can still go back to another wallet, so
+// those words offer it; on the proof step the address is saved, so they do not.
+const CONNECT_WORDS: AlbedoWords = {
+  declined: 'connect.albedo.declined',
+  blocked: 'connect.albedo.blocked',
+  closed: 'connect.albedo.closed',
+};
+
+const PROVE_WORDS: AlbedoWords = {
+  declined: 'prove.declined',
+  blocked: 'prove.albedo.blocked',
+  closed: 'prove.albedo.closed',
+};
 
 const SIGNATURE_HEX = /^[0-9a-f]{128}$/i;
 
@@ -130,11 +188,16 @@ export function albedoSignature(answer: unknown): string | undefined {
   return base64(bytes);
 }
 
+// With the library at hand, both calls below reach Albedo before their first
+// await, so a press that calls them opens Albedo's window inside that press.
+
 /** Asks Albedo for the address the person picks. Throws WalletRefused when it will not say. */
-export async function albedoAddress(load: () => Promise<AlbedoApi> = loadAlbedo): Promise<string> {
-  const api = await albedoLibrary(load);
-  const shared = await api.publicKey({}).catch(() => undefined);
-  const address = shared?.pubkey ?? '';
+export async function albedoAddress(
+  source: AlbedoSource = loadedAlbedo() ?? loadAlbedo,
+): Promise<string> {
+  const api = typeof source === 'function' ? await albedoLibrary(source) : source;
+  const shared = await inAlbedoWindow(() => api.publicKey({}), CONNECT_WORDS);
+  const address = shared.pubkey;
   if (address === '') throw new WalletRefused('connect.albedo.declined');
   return address;
 }
@@ -143,10 +206,13 @@ export async function albedoAddress(load: () => Promise<AlbedoApi> = loadAlbedo)
 export async function albedoSign(
   message: string,
   address: string,
-  load: () => Promise<AlbedoApi> = loadAlbedo,
+  source: AlbedoSource = loadedAlbedo() ?? loadAlbedo,
 ): Promise<SignedMessage> {
-  const api = await albedoLibrary(load);
-  const answer = await api.signMessage({ message, pubkey: address }).catch(() => undefined);
+  const api = typeof source === 'function' ? await albedoLibrary(source) : source;
+  const answer = await inAlbedoWindow(
+    () => api.signMessage({ message, pubkey: address }),
+    PROVE_WORDS,
+  );
   if (typeof answer !== 'object' || answer === null) throw new WalletRefused('prove.declined');
   const pubkey = 'pubkey' in answer ? answer.pubkey : undefined;
   if (pubkey !== address) throw new WalletRefused('prove.albedo.otherAccount');

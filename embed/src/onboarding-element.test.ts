@@ -19,6 +19,7 @@ import {
   type FakeScenario,
 } from './api/fake.js';
 import { encodeAccountAddress, encodeContractAddress, encodeMuxedAddress } from './destination.js';
+import { fill } from './i18n/catalogue.js';
 import { en } from './i18n/en.js';
 import { TAG_NAME } from './index.js';
 import {
@@ -344,6 +345,91 @@ describe('with Albedo', () => {
     await submit();
     expect(alertText()).toBe(en['prove.albedo.otherAccount']);
     expect(names(client)).not.toContain('submitWalletProof');
+  });
+});
+
+describe("Albedo's window", () => {
+  // window.open as a plain value, the way a browser has it, so the widget
+  // can catch the window Albedo opens. Put back after each test.
+  const pageOpen = Object.getOwnPropertyDescriptor(window, 'open');
+
+  function browserRefusesWindows(): void {
+    Object.defineProperty(window, 'open', {
+      value: () => null,
+      writable: true,
+      configurable: true,
+    });
+  }
+
+  afterEach(() => {
+    if (pageOpen !== undefined) Object.defineProperty(window, 'open', pageOpen);
+  });
+
+  /** Submits the form and returns at once, with nothing awaited, as a browser press would. */
+  function press(): void {
+    const form = find('form');
+    if (!(form instanceof HTMLFormElement)) throw new Error('that is not a form');
+    form.requestSubmit();
+  }
+
+  /** Albedo's library as it behaves: its window opens inside the call. */
+  function opensWindow(answer: () => Promise<unknown>) {
+    return () => {
+      window.open('https://albedo.link/confirm', 'auth.albedo.link');
+      return answer();
+    };
+  }
+
+  const never = () => new Promise<never>(() => undefined);
+
+  it('opens inside the press itself, for the address and for the proof', async () => {
+    await open();
+    await choose('albedo');
+    await submit();
+    expect(widget.currentStep).toBe('address');
+
+    press();
+    // Called before the press returns: the browser counts the window as opened by it.
+    expect(albedo.publicKey).toHaveBeenCalledTimes(1);
+    await settle();
+    expect(widget.currentStep).toBe('prove');
+
+    press();
+    expect(albedo.signMessage).toHaveBeenCalledTimes(1);
+    await settle();
+    expect(widget.currentStep).toBe('done');
+  });
+
+  it('says the proof window was blocked, and the same button tries again', async () => {
+    const client = await open();
+    await choose('albedo');
+    await submit();
+    await submit();
+    expect(widget.currentStep).toBe('prove');
+
+    browserRefusesWindows();
+    albedo.signMessage.mockImplementation(opensWindow(never));
+    await submit();
+    expect(alertText()).toBe(fill(en['prove.albedo.blocked'], { site: location.host }));
+    expect(text('.primary')).toBe(en['prove.albedo.action']);
+    expect(names(client)).not.toContain('submitWalletProof');
+
+    if (pageOpen !== undefined) Object.defineProperty(window, 'open', pageOpen);
+    albedo.signMessage.mockResolvedValue({ pubkey: WALLET, signedMessage: ALBEDO_HEX });
+    await submit();
+    expect(widget.currentStep).toBe('done');
+  });
+
+  it('says the connect window was blocked, and saves nothing', async () => {
+    const client = await open();
+    browserRefusesWindows();
+    albedo.publicKey.mockImplementation(opensWindow(never));
+    await choose('albedo');
+    await submit();
+    await submit();
+    expect(widget.currentStep).toBe('address');
+    expect(alertText()).toBe(fill(en['connect.albedo.blocked'], { site: location.host }));
+    expect(names(client)).not.toContain('addMethod');
   });
 });
 

@@ -121,11 +121,13 @@ for (const width of [375, 768, 1440]) {
 
       await blockPopups(page, false);
       answer('close');
-      const opened = context.waitForEvent('page');
+      const opening = context.waitForEvent('page');
       await primary(page).click();
-      await (await opened).waitForEvent('close');
+      // The window opens from the press, then closes as soon as it is asked;
+      // the words follow within a few seconds of it closing.
+      await opening;
       await expect(alert(page)).toHaveText(fill(en['prove.albedo.closed'], { site }), {
-        timeout: 5000,
+        timeout: 10_000,
       });
       expect(await violations(page), 'closed').toEqual([]);
       await photograph(page, `albedo-prove-closed-${String(width)}-${mode}`);

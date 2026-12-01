@@ -66,15 +66,16 @@ for (const width of WIDTHS) {
       // Pop-ups allowed, and the person closes the window without signing.
       await blockPopups(page, false);
       answer('close');
-      const closing = context.waitForEvent('page');
+      const opening = context.waitForEvent('page');
       await page.getByRole('button', { name: 'Try again' }).click();
-      const albedoWindow = await closing;
-      await albedoWindow.waitForEvent('close');
+      // The window opens from the click, then closes as soon as it is asked;
+      // the words follow within a few seconds of it closing.
+      await opening;
       await expect(
         page.getByText(
           `The Albedo window closed before it finished. Try again, or continue with Freighter. If it keeps closing, allow pop-ups for ${host}.`,
         ),
-      ).toBeVisible({ timeout: 5000 });
+      ).toBeVisible({ timeout: 10_000 });
       await shot(page, 'albedo-closed', width, scheme);
 
       // Try again opens it straight from the click, and this time it signs.

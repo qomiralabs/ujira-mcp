@@ -202,7 +202,11 @@ describe('the console in mock mode', () => {
     await user.click(screen.getByRole('button', { name: 'Revoke and return funds' }));
     await screen.findByText('Revoked', undefined, LONG);
     await screen.findByText(/Step 2 of 2: the funds are back in your wallet/, undefined, LONG);
-    expect(screen.queryByRole('button', { name: 'Return the funds' })).toBeNull();
+    // The page reads the mandate again after the second signature; the button
+    // goes once that read lands.
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Return the funds' })).toBeNull();
+    }, LONG);
   });
 
   it('shows the API sentence when a step fails', async () => {

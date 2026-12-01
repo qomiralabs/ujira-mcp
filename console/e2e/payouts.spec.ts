@@ -7,7 +7,7 @@
 // to e2e/screenshots at 375, 768 and 1440 wide, in light and dark, and each
 // of those screens, the table and the open sheet, passes an axe scan.
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import { expectAccessible } from './axe';
 
@@ -20,6 +20,17 @@ async function shot(page: Page, name: string, width: number, scheme: string) {
   await page.screenshot({ path: `${SHOTS}/${name}-${width}-${scheme}.png`, fullPage: true });
   // Every screen that is photographed is also scanned, in the same state.
   await expectAccessible(page, `${name} at ${String(width)} in ${scheme}`);
+}
+
+/** A popup sits wholly inside the window, so a phone never scrolls to reach it. */
+async function onScreen(popup: Locator, width: number) {
+  const box = await popup.boundingBox();
+  const height = popup.page().viewportSize()?.height;
+  if (box === null || height === undefined) throw new Error('the popup is not shown');
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(width);
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.y + box.height).toBeLessThanOrEqual(height);
 }
 
 async function signIn(page: Page) {
@@ -73,14 +84,52 @@ for (const width of WIDTHS) {
       await page.keyboard.press('Escape');
       await expect(sheet).toBeHidden();
 
-      await page.getByLabel('Status').selectOption({ label: 'Paid' });
+      // The filters are drawn in the brand: a list, a search and a calendar.
+      const status = page.getByRole('combobox', { name: 'Status' });
+      await status.click();
+      const list = page.getByRole('listbox', { name: 'Status' });
+      await expect(list).toBeVisible();
+      await onScreen(list, width);
+      await shot(page, 'payouts-v1-status-open', width, scheme);
+      await page.keyboard.press('Escape');
+      await expect(list).toBeHidden();
+      await status.press('ArrowDown');
+      await page.getByRole('option', { name: 'Paid' }).click();
       await expect(page.getByText('1 payout', { exact: true })).toBeVisible();
       expect(new URL(page.url()).searchParams.get('status')).toBe('paid');
+
+      const mandate = page.getByRole('combobox', { name: 'Mandate' });
+      await mandate.fill('week');
+      const found = page.getByRole('listbox', { name: 'Mandate' });
+      await expect(found.getByRole('option', { name: 'Weekly payouts' })).toBeVisible();
+      await onScreen(found, width);
+      await page.keyboard.press('Escape');
+      await expect(mandate).toHaveValue('Any mandate');
+
+      await page.getByRole('button', { name: /^Dates/ }).click();
+      const calendar = page.getByRole('dialog', { name: 'Choose dates' });
+      await expect(calendar.getByRole('grid')).toBeVisible();
+      await onScreen(calendar, width);
+      // Every part of it can be reached without scrolling inside it.
+      await expect(calendar.getByRole('button', { name: 'Done' })).toBeInViewport();
+      await shot(page, 'payouts-v1-dates-open', width, scheme);
+      await page.keyboard.press('Escape');
+      await expect(calendar).toBeHidden();
+
+      const theme = page.getByRole('button', { name: /^Theme:/ });
+      await theme.click();
+      const menu = page.getByRole('menu', { name: 'Theme' });
+      await expect(menu.getByRole('menuitemradio')).toHaveCount(3);
+      await onScreen(menu, width);
+      await shot(page, 'theme-menu-open', width, scheme);
+      await page.keyboard.press('Escape');
+      await expect(menu).toBeHidden();
+      await expect(theme).toBeFocused();
 
       // A reload starts the mock from nothing; the view comes back from the URL.
       await page.reload();
       await signIn(page);
-      await expect(page.getByLabel('Status')).toHaveValue('paid');
+      await expect(page.getByRole('combobox', { name: 'Status' })).toHaveText('Paid');
       await expect(page.getByText('1 payout', { exact: true })).toBeVisible();
 
       expect(problems).toEqual([]);

@@ -141,14 +141,15 @@ function gated(v1: V1Api) {
   };
 }
 
-function openDialog(): HTMLDialogElement {
-  const d = [...document.querySelectorAll('dialog')].find((x) => x.open);
-  if (d === undefined) throw new Error('no open dialog');
+/** The open confirm dialog. */
+function openDialog(): HTMLElement {
+  const d = document.querySelector<HTMLElement>('[role="alertdialog"]');
+  if (d === null) throw new Error('no open dialog');
   return d;
 }
 
 function anyDialogOpen(): boolean {
-  return [...document.querySelectorAll('dialog')].some((x) => x.open);
+  return document.querySelector('[aria-modal="true"]') !== null;
 }
 
 function rowOf(text: string): HTMLElement {
@@ -522,11 +523,7 @@ describe('the approvals queue on /v1', () => {
     await within(sheet).findByText('task-102', { exact: false });
     expect(within(sheet).queryByRole('link', { name: /Open approvals/ })).toBeNull();
     await user.click(await within(sheet).findByRole('button', { name: 'Reject' }));
-    const dialog = [...document.querySelectorAll('dialog')].find(
-      (d) => d.open && d.classList.contains('dialog'),
-    );
-    expect(within(must(dialog)).getByRole('heading').textContent).toBe(
-      'Reject 300.00 USDC to Kofi?',
-    );
+    const dialog = openDialog();
+    expect(within(dialog).getByRole('heading').textContent).toBe('Reject 300.00 USDC to Kofi?');
   });
 });

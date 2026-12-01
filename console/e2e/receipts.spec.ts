@@ -91,14 +91,15 @@ for (const width of WIDTHS) {
       await page.keyboard.press('Escape');
       await expect(sheet).toBeHidden();
 
-      await page.getByLabel('Outcome').selectOption({ label: 'Blocked' });
+      await page.getByRole('combobox', { name: 'Outcome' }).click();
+      await page.getByRole('option', { name: 'Blocked' }).click();
       await expect(page.getByText('1 receipt', { exact: true })).toBeVisible();
       expect(new URL(page.url()).searchParams.get('outcome')).toBe('blocked');
 
       // A reload starts the mock from nothing; the view comes back from the URL.
       await page.reload();
       await signIn(page);
-      await expect(page.getByLabel('Outcome')).toHaveValue('blocked');
+      await expect(page.getByRole('combobox', { name: 'Outcome' })).toHaveText('Blocked');
       await expect(page.getByText('1 receipt', { exact: true })).toBeVisible();
 
       expect(problems).toEqual([]);

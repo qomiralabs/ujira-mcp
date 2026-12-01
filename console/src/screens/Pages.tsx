@@ -21,6 +21,7 @@ import { AgentPanel, RequestNotice } from '../components/AgentPanel';
 import { Approvals } from '../components/Approvals';
 import { ConnectPrompt } from '../components/Connect';
 import { Link } from '../components/Link';
+import { Select } from '../components/controls/Select';
 import { MandateList } from '../components/MandateList';
 import { PayoutsTable, ReceiptsTable } from '../components/ReceiptsTable';
 import { Amount, Empty, ErrorNotice, Icon, Notice, Skeleton, SoonRow } from '../components/ui';
@@ -179,20 +180,15 @@ function PayoutsOnApi() {
                   </div>
                   {options.length > 1 ? (
                     <div className="field">
-                      <label htmlFor={chooserId}>Mandate</label>
-                      <select
-                        id={chooserId}
+                      <Select
+                        label="Mandate"
                         value={m.id}
-                        onChange={(e) => {
-                          setChosen(e.target.value);
-                        }}
-                      >
-                        {options.map((o) => (
-                          <option key={o.id} value={o.id}>
-                            {shortAddress(o.id, 6)}, holds {formatUsdc(o.state.balance)}
-                          </option>
-                        ))}
-                      </select>
+                        options={options.map((o) => ({
+                          value: o.id,
+                          label: `${shortAddress(o.id, 6)}, holds ${formatUsdc(o.state.balance)}`,
+                        }))}
+                        onChange={setChosen}
+                      />
                     </div>
                   ) : (
                     <p className="mono">{shortAddress(m.id, 6)}</p>

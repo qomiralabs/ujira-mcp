@@ -3,13 +3,18 @@
 
 import { useEffect, useState } from 'react';
 
+import { Menu } from './controls/Menu';
 import { Icon, type IconName } from './ui';
 
 type Theme = 'system' | 'light' | 'dark';
 const THEME_KEY = 'ujira.console.theme';
-const NEXT: Record<Theme, Theme> = { system: 'light', light: 'dark', dark: 'system' };
-const THEME_LABEL: Record<Theme, string> = {
-  system: 'Theme: follows your device',
+const THEMES: readonly { theme: Theme; label: string; hint: string }[] = [
+  { theme: 'system', label: 'Match this device', hint: 'Light or dark as your device is set' },
+  { theme: 'light', label: 'Light', hint: 'Always light' },
+  { theme: 'dark', label: 'Dark', hint: 'Always dark' },
+];
+const THEME_NOW: Record<Theme, string> = {
+  system: 'Theme: matches this device',
   light: 'Theme: light',
   dark: 'Theme: dark',
 };
@@ -24,7 +29,7 @@ function readTheme(): Theme {
   }
 }
 
-/** Cycles the theme: the device setting, light, dark. The choice is kept on this device. */
+/** Picks the theme: the device setting, light or dark. The choice is kept on this device. */
 export function ThemeToggle() {
   const [theme, setTheme] = useState<Theme>(readTheme);
   useEffect(() => {
@@ -39,16 +44,25 @@ export function ThemeToggle() {
     }
   }, [theme]);
   return (
-    <button
-      type="button"
-      className="btn-icon"
-      onClick={() => {
-        setTheme(NEXT[theme]);
-      }}
-      title={THEME_LABEL[theme]}
-    >
-      <Icon name={THEME_ICON[theme]} size={18} />
-      <span className="sr-only">{THEME_LABEL[theme]}. Press to change.</span>
-    </button>
+    <Menu
+      label="Theme"
+      buttonClassName="btn-icon"
+      title={THEME_NOW[theme]}
+      button={
+        <>
+          <Icon name={THEME_ICON[theme]} size={18} />
+          <span className="sr-only">{THEME_NOW[theme]}. Change the theme</span>
+        </>
+      }
+      items={THEMES.map((t) => ({
+        id: t.theme,
+        label: t.label,
+        hint: t.hint,
+        checked: t.theme === theme,
+        onSelect: () => {
+          setTheme(t.theme);
+        },
+      }))}
+    />
   );
 }

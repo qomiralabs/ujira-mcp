@@ -104,8 +104,13 @@ describe('the approvals queue helpers', () => {
     expect(shortcutOf(key('j', { defaultPrevented: true }))).toBeNull();
     const input = document.createElement('input');
     expect(shortcutOf(key('a', { target: input }))).toBeNull();
-    const select = document.createElement('select');
+    const select = document.createElement('div');
+    select.setAttribute('role', 'combobox');
     expect(shortcutOf(key('j', { target: select }))).toBeNull();
+    const calendar = document.createElement('table');
+    calendar.setAttribute('role', 'grid');
+    const day = calendar.appendChild(document.createElement('td'));
+    expect(shortcutOf(key('a', { target: day }))).toBeNull();
   });
 
   it('keeps only a UUID as the open payout, and the params of others', () => {

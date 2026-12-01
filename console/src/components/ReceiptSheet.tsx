@@ -5,12 +5,13 @@
 // first, then what it proves (the transaction, the chain reference, the task
 // and the mandate), and Verify, which checks it against Stellar.
 
-import { useEffect, useId, useRef } from 'react';
+import { useId } from 'react';
 
 import { useResource } from '../app/hooks';
 import type { V1Api } from '../lib/v1';
 import type { V1Receipt } from '../lib/v1Schemas';
 import { reasonText, statusWord } from '../lib/words';
+import { Dialog } from './controls/Dialog';
 import { Link } from './Link';
 import { ReceiptActions } from './ReceiptVerify';
 import { Amount, ErrorNotice, Icon, IdText, Skeleton, SoonTag, StatusPill, TxLink } from './ui';
@@ -104,32 +105,19 @@ export function ReceiptSheet({
   mandateLabel: (r: V1Receipt) => string;
   onClose: () => void;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   // A receipt never changes once issued, so it is read once.
   const receipt = useResource(`v1:receipt:${projectId}:${id}`, () => v1.receipt(id));
   const r = receipt.data;
 
-  useEffect(() => {
-    const d = ref.current;
-    if (d === null || d.open) return;
-    if (typeof d.showModal === 'function') d.showModal();
-    else d.setAttribute('open', '');
-  }, []);
-
   return (
-    <dialog
-      ref={ref}
-      className="sheet"
-      aria-labelledby={titleId}
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-      onClick={(e) => {
-        // A click on the dialog itself, not its content, is on the backdrop.
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <Dialog
+      open
+      variant="side"
+      labelledBy={titleId}
+      onClose={onClose}
+      closeOnBackdrop
+      initialFocus="dialog"
     >
       <div className="sheet-inner">
         <div className="sheet-head">
@@ -154,6 +142,6 @@ export function ReceiptSheet({
           <Detail r={r} v1={v1} mandate={mandateLabel(r)} />
         )}
       </div>
-    </dialog>
+    </Dialog>
   );
 }

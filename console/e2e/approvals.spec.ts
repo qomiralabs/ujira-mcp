@@ -76,7 +76,7 @@ for (const width of WIDTHS) {
       await page.keyboard.press('j');
       await expect(row).toHaveClass(/arow-on/);
       await page.keyboard.press('a');
-      const dialog = page.getByRole('dialog', { name: 'Approve 300.00 USDC to Kofi?' });
+      const dialog = page.getByRole('alertdialog', { name: 'Approve 300.00 USDC to Kofi?' });
       await expect(dialog).toBeVisible();
       await shot(page, 'approvals-v1-confirm', width, scheme);
 

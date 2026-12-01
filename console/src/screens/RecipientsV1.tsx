@@ -6,11 +6,13 @@
 // the embed widget, where the person adds and proves their own wallet. Every
 // change shows once the server has it; nothing on screen runs ahead of it.
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useId, useMemo, useState } from 'react';
 
 import { useApp } from '../app/context';
 import { replaceSearch, useAction, useAllPages, useResource, useSearch } from '../app/hooks';
+import { Dialog } from '../components/controls/Dialog';
 import { Link } from '../components/Link';
+import { Select } from '../components/controls/Select';
 import { SignPanel, readUntil, useV1Signing, type Signing } from '../components/V1Sign';
 import {
   CopyButton,
@@ -279,22 +281,12 @@ function AddRecipient({
           <div className="add-grid">
             {open.length > 1 ? (
               <div className="field">
-                <div className="field-top">
-                  <label htmlFor={`${id}-mandate`}>Mandate</label>
-                </div>
-                <select
-                  id={`${id}-mandate`}
+                <Select
+                  label="Mandate"
                   value={chosen.id}
-                  onChange={(e) => {
-                    setMandateId(e.target.value);
-                  }}
-                >
-                  {open.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {mandateName(m)}
-                    </option>
-                  ))}
-                </select>
+                  options={open.map((m) => ({ value: m.id, label: mandateName(m) }))}
+                  onChange={setMandateId}
+                />
               </div>
             ) : null}
             <Field label="Name" value={label} onChange={setLabel} error={errors.label} />
@@ -441,22 +433,14 @@ function Invites({ v1, projectId, r }: { v1: V1Api; projectId: string; r: V1Reci
       ) : (
         <div className="inline-form invite-form">
           <div className="field">
-            <div className="field-top">
-              <label htmlFor={`${id}-life`}>Works for</label>
-            </div>
-            <select
-              id={`${id}-life`}
-              value={lifetime}
-              onChange={(e) => {
-                setLifetime(Number.parseInt(e.target.value, 10));
+            <Select
+              label="Works for"
+              value={String(lifetime)}
+              options={INVITE_LIFETIMES.map((l) => ({ value: String(l.seconds), label: l.label }))}
+              onChange={(v) => {
+                setLifetime(Number.parseInt(v, 10));
               }}
-            >
-              {INVITE_LIFETIMES.map((l) => (
-                <option key={l.seconds} value={l.seconds}>
-                  {l.label}
-                </option>
-              ))}
-            </select>
+            />
           </div>
           <button
             type="button"
@@ -629,7 +613,6 @@ function RecipientSheet({
   onChanged: () => void;
 }) {
   const { notify } = useApp();
-  const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const recipient = useResource(`v1:recipient:${projectId}:${id}`, () => v1.recipient(id));
   const [fresh, setFresh] = useState<V1Recipient | null>(null);
@@ -641,26 +624,14 @@ function RecipientSheet({
   });
   const r = fresh ?? recipient.data;
 
-  useEffect(() => {
-    const d = ref.current;
-    if (d === null || d.open) return;
-    if (typeof d.showModal === 'function') d.showModal();
-    else d.setAttribute('open', '');
-  }, []);
-
   return (
-    <dialog
-      ref={ref}
-      className="sheet"
-      aria-labelledby={titleId}
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-      onClick={(e) => {
-        // A click on the dialog itself, not its content, is on the backdrop.
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <Dialog
+      open
+      variant="side"
+      labelledBy={titleId}
+      onClose={onClose}
+      closeOnBackdrop
+      initialFocus="dialog"
     >
       <div className="sheet-inner">
         <div className="sheet-head">
@@ -695,7 +666,7 @@ function RecipientSheet({
           </>
         )}
       </div>
-    </dialog>
+    </Dialog>
   );
 }
 

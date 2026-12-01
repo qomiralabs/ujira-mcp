@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Qomira Labs
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useState } from 'react';
 
 import { useApp } from '../app/context';
 import { useAction } from '../app/hooks';
@@ -14,6 +14,7 @@ import {
   type Wallet,
   type WalletKind,
 } from '../lib/wallet';
+import { Dialog } from './controls/Dialog';
 import { ErrorNotice, Icon, Spinner } from './ui';
 
 const WALLET_CHOICES: readonly { kind: WalletKind; name: string; text: string }[] = [
@@ -69,48 +70,23 @@ export function WalletChoices({ onConnected }: { onConnected?: () => void }) {
 
 /** The wallet choices in a dialog, opened from the header on any page. */
 export function ConnectDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-  useEffect(() => {
-    const d = ref.current;
-    if (d === null) return;
-    if (open && !d.open) {
-      if (typeof d.showModal === 'function') d.showModal();
-      else d.setAttribute('open', '');
-    }
-    if (!open && d.open) {
-      if (typeof d.close === 'function') d.close();
-      else d.removeAttribute('open');
-    }
-  }, [open]);
   return (
-    <dialog
-      ref={ref}
-      className="dialog"
-      aria-labelledby={titleId}
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-    >
-      {open ? (
-        <>
-          <h2 id={titleId}>Connect a wallet</h2>
-          <div className="dialog-body">
-            <p className="assure">
-              <Icon name="lock" size={16} />
-              Your keys stay in your wallet.
-            </p>
-            <WalletChoices onConnected={onClose} />
-          </div>
-          <div className="actions">
-            <button type="button" className="btn" onClick={onClose}>
-              Not now
-            </button>
-          </div>
-        </>
-      ) : null}
-    </dialog>
+    <Dialog open={open} labelledBy={titleId} onClose={onClose} closeOnBackdrop>
+      <h2 id={titleId}>Connect a wallet</h2>
+      <div className="dialog-body">
+        <p className="assure">
+          <Icon name="lock" size={16} />
+          Your keys stay in your wallet.
+        </p>
+        <WalletChoices onConnected={onClose} />
+      </div>
+      <div className="actions">
+        <button type="button" className="btn" onClick={onClose}>
+          Not now
+        </button>
+      </div>
+    </Dialog>
   );
 }
 

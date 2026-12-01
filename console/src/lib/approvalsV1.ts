@@ -105,7 +105,10 @@ interface KeyLike {
 
 function typing(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
-  if (target.closest('input, textarea, select, [contenteditable="true"]') !== null) return true;
+  // The branded select, list, menu and calendar take letters and arrows of their own.
+  const fields =
+    'input, textarea, [contenteditable="true"], [role="combobox"], [role="listbox"], [role="menu"], [role="grid"]';
+  if (target.closest(fields) !== null) return true;
   return target instanceof HTMLElement && target.isContentEditable;
 }
 

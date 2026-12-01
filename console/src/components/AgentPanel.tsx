@@ -11,6 +11,7 @@ import { formatAmount, formatUsdc, parseAmount } from '../lib/money';
 import type { Mandate, QuoteResult, Receipt } from '../lib/schemas';
 import { accountAddressProblem, shortAddress } from '../lib/strkey';
 import { reasonText } from '../lib/words';
+import { Select } from './controls/Select';
 import { BrandIcon, ErrorNotice, Field, Notice, Spinner, Tip, TxLink } from './ui';
 
 const OTHER = 'other';
@@ -184,23 +185,18 @@ export function AgentPanel({ m, onDone }: { m: Mandate; onDone: () => void }) {
       >
         <div className="form-grid">
           <div className="field">
-            <div className="field-top">
-              <label htmlFor="agent-recipient">Pay</label>
-            </div>
-            <select
-              id="agent-recipient"
+            <Select
+              label="Pay"
               value={choice}
-              onChange={(e) => {
-                setChoice(e.target.value);
-              }}
-            >
-              {m.recipients.map((r) => (
-                <option key={r.address} value={r.address}>
-                  {r.label} ({shortAddress(r.address)})
-                </option>
-              ))}
-              <option value={OTHER}>Someone not on the list</option>
-            </select>
+              options={[
+                ...m.recipients.map((r) => ({
+                  value: r.address,
+                  label: `${r.label} (${shortAddress(r.address)})`,
+                })),
+                { value: OTHER, label: 'Someone not on the list' },
+              ]}
+              onChange={setChoice}
+            />
             {choice === OTHER ? <p className="help">Not on the list, so it is blocked.</p> : null}
           </div>
           <Field

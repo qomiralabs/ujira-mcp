@@ -227,7 +227,8 @@ function ApprovalRow({
         className={`prow arow${selected ? ' arow-on' : ''}`}
         onClick={(e) => {
           // Links, buttons and the confirm dialog in the row do their own thing.
-          if (e.target instanceof Element && e.target.closest('a, button, dialog') !== null) return;
+          if (e.target instanceof Element && e.target.closest('a, button, [aria-modal]') !== null)
+            return;
           onSelect(p.id);
           onOpen(p.id);
         }}
@@ -396,7 +397,7 @@ export function ApprovalsV1({
       const move = shortcutOf(e);
       if (move === null) return;
       // A dialog or the sheet has the keyboard while it is open.
-      if (document.querySelector('dialog[open]') !== null) return;
+      if (document.querySelector('[aria-modal="true"]') !== null) return;
       if (move === 'next' || move === 'previous') {
         const id = stepId(idsRef.current, selectedRef.current, move === 'next' ? 1 : -1);
         if (id === null) return;

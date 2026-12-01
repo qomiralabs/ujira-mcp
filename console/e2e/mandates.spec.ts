@@ -86,7 +86,7 @@ for (const width of WIDTHS) {
       await expect(page.getByText('Active', { exact: true })).toBeVisible();
 
       await page.getByRole('button', { name: 'Revoke', exact: true }).click();
-      const dialog = page.getByRole('dialog');
+      const dialog = page.getByRole('alertdialog');
       const confirm = dialog.getByRole('button', { name: 'Revoke for good' });
       await expect(confirm).toBeDisabled();
       await dialog.getByLabel('Type Grants round to confirm').fill('Grants round');

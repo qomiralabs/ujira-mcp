@@ -25,6 +25,7 @@ import type { ReceiptVerification } from '../lib/v1Schemas';
 import { MOCK_WALLET, mockWallet } from '../lib/wallet';
 import { PayoutsPage, ReceiptsPage } from './Pages';
 import { ReceiptsV1 } from './ReceiptsV1';
+import { choose } from '../test/controls';
 
 const CONFIG: Config = {
   network: 'testnet',
@@ -194,7 +195,7 @@ describe('the receipts list on /v1', () => {
     const first = render(tree(<ReceiptsPage />, { v1: w.v1, session: sessionFor(w, w.main) }));
     await screen.findByText('2 receipts');
 
-    await user.selectOptions(screen.getByLabelText('Outcome'), 'Paid');
+    await choose(user, 'Outcome', 'Paid');
     expect(await screen.findByText('1 receipt')).toBeTruthy();
     const params = new URLSearchParams(location.search);
     expect(params.get('outcome')).toBe('paid');
@@ -203,7 +204,7 @@ describe('the receipts list on /v1', () => {
     first.unmount();
     render(tree(<ReceiptsPage />, { v1: w.v1, session: sessionFor(w, w.main) }));
     expect(await screen.findByText('1 receipt')).toBeTruthy();
-    expect(screen.getByLabelText<HTMLSelectElement>('Outcome').value).toBe('paid');
+    expect(screen.getByRole('combobox', { name: 'Outcome' }).textContent).toBe('Paid');
     expect(must(bodyRows()[0]).textContent).toContain('Ada');
   });
 

@@ -25,6 +25,7 @@ import { encodeAddress } from '../lib/strkey';
 import type { V1Api } from '../lib/v1';
 import { MOCK_WALLET, mockWallet } from '../lib/wallet';
 import { RecipientsPage } from './Recipients';
+import { choose } from '../test/controls';
 
 const CONFIG: Config = {
   network: 'testnet',
@@ -281,7 +282,7 @@ describe('recipients on /v1', () => {
         }),
       );
       const sheet = await openSheet(user, 'Zainab');
-      await user.selectOptions(await within(sheet).findByLabelText('Works for'), '7 days');
+      await choose(user, 'Works for', '7 days', sheet);
       await user.click(within(sheet).getByRole('button', { name: 'Make a link' }));
       const box = await within(sheet).findByLabelText('Invite link for Zainab');
       const link = new URL((box as HTMLInputElement).value);

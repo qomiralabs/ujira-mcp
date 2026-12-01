@@ -152,10 +152,9 @@ async function seededId(w: World): Promise<string> {
   return must((await w.v1.mandates()).items[0]).id;
 }
 
-function revokeDialog(): HTMLDialogElement {
-  const d = document.querySelector('dialog');
-  if (d === null) throw new Error('no dialog');
-  return d;
+/** The open confirm dialog, if there is one. */
+function revokeDialog(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('[role="alertdialog"]');
 }
 
 describe('the mandate list on /v1', () => {
@@ -283,7 +282,7 @@ describe('the mandate page on /v1', () => {
     await user.click(await screen.findByRole('button', { name: 'Pause payouts' }));
     await user.click(await screen.findByRole('button', { name: 'Sign in Demo wallet' }));
     expect(await screen.findByText('Waiting for Stellar to confirm')).toBeTruthy();
-    expect(revokeDialog().open).toBe(false);
+    expect(revokeDialog()).toBeNull();
     // Nothing optimistic: the page still shows what the chain says.
     expect(screen.getByText('Active')).toBeTruthy();
     expect(screen.queryByText('Paused')).toBeNull();
@@ -300,7 +299,7 @@ describe('the mandate page on /v1', () => {
     await user.click(await screen.findByRole('button', { name: 'Sign in Demo wallet' }));
     expect(await screen.findByText('The mandate is active again.', { exact: false })).toBeTruthy();
     expect(await screen.findByText('Active')).toBeTruthy();
-    expect(revokeDialog().open).toBe(false);
+    expect(revokeDialog()).toBeNull();
     expect((await w.v1.mandate(id)).state.paused).toBe(false);
   });
 
@@ -311,8 +310,7 @@ describe('the mandate page on /v1', () => {
     render(tree(<MandatePage id={id} />, { v1: w.v1, session: sessionFor(w, w.main) }));
 
     await user.click(await screen.findByRole('button', { name: 'Revoke' }));
-    const dialog = revokeDialog();
-    expect(dialog.open).toBe(true);
+    const dialog = must(revokeDialog() ?? undefined);
     const confirm = within(dialog).getByRole('button', { name: 'Revoke for good' });
     expect(confirm.hasAttribute('disabled')).toBe(true);
 
@@ -327,7 +325,7 @@ describe('the mandate page on /v1', () => {
     await user.click(confirm);
     await user.click(await within(dialog).findByRole('button', { name: 'Sign in Demo wallet' }));
     await waitFor(() => {
-      expect(dialog.open).toBe(false);
+      expect(dialog.isConnected).toBe(false);
     });
     expect(await screen.findByText('Revoked')).toBeTruthy();
     expect((await w.v1.mandate(id)).state.revoked).toBe(true);

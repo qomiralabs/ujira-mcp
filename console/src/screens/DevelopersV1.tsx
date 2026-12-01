@@ -6,12 +6,14 @@
 // dialog that shows it, and is gone once that dialog closes. A key changes on
 // screen only once the server has answered.
 
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useId, useMemo, useState, type ReactNode } from 'react';
 
 import { useApp } from '../app/context';
 import { useAction, useResource, type Resource } from '../app/hooks';
 import { McpConnect } from '../components/ConnectClaude';
+import { Dialog } from '../components/controls/Dialog';
 import { Link } from '../components/Link';
+import { Select } from '../components/controls/Select';
 import { DemoServer, Tools } from '../components/McpTools';
 import {
   ConfirmDialog,
@@ -72,34 +74,18 @@ function Modal({
   onClose: () => void;
   children: ReactNode;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-  useEffect(() => {
-    const d = ref.current;
-    if (d === null) return;
-    if (!d.open) {
-      if (typeof d.showModal === 'function') d.showModal();
-      else d.setAttribute('open', '');
-    }
-    return () => {
-      if (!d.open) return;
-      if (typeof d.close === 'function') d.close();
-      else d.removeAttribute('open');
-    };
-  }, []);
   return (
-    <dialog
-      ref={ref}
+    <Dialog
+      open
       className="dialog dialog-wide"
-      aria-labelledby={titleId}
-      onCancel={(e) => {
-        e.preventDefault();
-        if (!busy) onClose();
-      }}
+      labelledBy={titleId}
+      dismissible={!busy}
+      onClose={onClose}
     >
       <h2 id={titleId}>{title}</h2>
       {children}
-    </dialog>
+    </Dialog>
   );
 }
 
@@ -516,7 +502,6 @@ function MandateMcp({
   chosen: V1Mandate | undefined;
   onChoose: (id: string) => void;
 }) {
-  const chooserId = useId();
   const items = (mandates.data?.items ?? []).filter((m) => statusOf(m) !== 'revoked');
   if (mandates.loading) {
     return (
@@ -560,20 +545,12 @@ function MandateMcp({
     >
       {items.length > 1 ? (
         <div className="field chooser">
-          <label htmlFor={chooserId}>Mandate</label>
-          <select
-            id={chooserId}
+          <Select
+            label="Mandate"
             value={chosen.id}
-            onChange={(e) => {
-              onChoose(e.target.value);
-            }}
-          >
-            {items.map((x) => (
-              <option key={x.id} value={x.id}>
-                {mandateName(x)}
-              </option>
-            ))}
-          </select>
+            options={items.map((x) => ({ value: x.id, label: mandateName(x) }))}
+            onChange={onChoose}
+          />
         </div>
       ) : null}
     </McpConnect>

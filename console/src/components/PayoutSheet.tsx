@@ -5,13 +5,14 @@
 // for, the path it took from left to right, its legs with their Stellar
 // transactions, and its receipt. The table stays where it was underneath.
 
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useId, type ReactNode } from 'react';
 
 import { useResource } from '../app/hooks';
 import { methodLabel, timelineOf, type Step, type StepState } from '../lib/payoutsV1';
 import type { V1Api } from '../lib/v1';
 import type { PayoutDetail, PayoutLeg } from '../lib/v1Schemas';
 import { legStatusWord, reasonText, statusWord } from '../lib/words';
+import { Dialog } from './controls/Dialog';
 import { Link } from './Link';
 import { ReceiptActions } from './ReceiptVerify';
 import { when } from './ReceiptsTable';
@@ -287,31 +288,18 @@ export function PayoutSheet({
   /** What a payout waiting for approval offers; a link to Approvals when not set. */
   waitingAction?: (p: PayoutDetail) => ReactNode;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const payout = useResource(`v1:payout:${projectId}:${id}`, () => v1.payout(id), POLL_MS);
   const p = payout.data;
 
-  useEffect(() => {
-    const d = ref.current;
-    if (d === null || d.open) return;
-    if (typeof d.showModal === 'function') d.showModal();
-    else d.setAttribute('open', '');
-  }, []);
-
   return (
-    <dialog
-      ref={ref}
-      className="sheet"
-      aria-labelledby={titleId}
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-      onClick={(e) => {
-        // A click on the dialog itself, not its content, is on the backdrop.
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <Dialog
+      open
+      variant="side"
+      labelledBy={titleId}
+      onClose={onClose}
+      closeOnBackdrop
+      initialFocus="dialog"
     >
       <div className="sheet-inner">
         <div className="sheet-head">
@@ -349,6 +337,6 @@ export function PayoutSheet({
           </>
         )}
       </div>
-    </dialog>
+    </Dialog>
   );
 }

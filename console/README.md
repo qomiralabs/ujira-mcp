@@ -153,6 +153,10 @@ npm run e2e
   approvals, receipts, recipients, developers, and the pages for what is coming.
 - `src/components`: the sidebar shell, signing steps, the agent panel, approvals, payout and
   receipt tables, and shared pieces.
+- `src/components/controls`: the select, the searchable select, the date and date range pickers,
+  the dialog and the action menu, drawn in the brand and following their WAI-ARIA patterns. The
+  browser's own select, date and time inputs, datalist, dialog element and `alert`, `confirm` and
+  `prompt` are refused by lint (`../eslint/native-controls.js`); `src/lint` proves the rule fires.
 - `src/brand/tokens.css`: the design tokens. Its first block is the landing page's own `:root`
   (`site/index.html`), kept identical by a test; colours, fonts, radii and shadows reach the CSS only
   through it. Urbanist and JetBrains Mono load from Google Fonts, as on the landing page.

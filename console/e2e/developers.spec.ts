@@ -75,7 +75,7 @@ for (const width of WIDTHS) {
       await shot(page, 'developers-v1', width, scheme);
 
       await keys.getByRole('button', { name: 'Revoke Payroll runner' }).click();
-      const confirm = page.getByRole('dialog', { name: 'Revoke Payroll runner?' });
+      const confirm = page.getByRole('alertdialog', { name: 'Revoke Payroll runner?' });
       await confirm.getByRole('button', { name: 'Revoke key' }).click();
       await expect(confirm).toBeHidden();
       await expect(keys.getByText('0 of 20 active')).toBeVisible();

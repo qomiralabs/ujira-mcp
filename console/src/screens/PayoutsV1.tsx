@@ -5,13 +5,15 @@
 // payout live in the URL, so a reload or a shared link shows the same view.
 // The whole filtered set is read so the sort and the CSV cover all of it.
 
-import { useCallback, useId, useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 
 import { useApp } from '../app/context';
 import { replaceSearch, useAllPages, useResource, useSearch } from '../app/hooks';
+import { DatesFilter, PickFilter, type FilterOption } from '../components/Filters';
 import { Link } from '../components/Link';
 import { PayoutSheet } from '../components/PayoutSheet';
 import { PayoutTable } from '../components/PayoutTable';
+import { Select } from '../components/controls/Select';
 import { Empty, ErrorNotice, Icon, Notice, Skeleton, SoonRow } from '../components/ui';
 import { saveText } from '../lib/download';
 import { mandateName } from '../lib/mandateV1';
@@ -27,7 +29,6 @@ import {
   type PayoutView,
   type SortDir,
   type SortKey,
-  type StatusFilter,
 } from '../lib/payoutsV1';
 import type { V1Api } from '../lib/v1';
 import type { PayoutDetail } from '../lib/v1Schemas';
@@ -69,100 +70,46 @@ function Filters({
   recipients,
 }: {
   view: PayoutView;
-  mandates: { readonly id: string; readonly label: string }[] | null;
-  recipients: { readonly id: string; readonly label: string }[] | null;
+  mandates: FilterOption[] | null;
+  recipients: FilterOption[] | null;
 }) {
-  const id = useId();
-  const pick = (
-    list: { readonly id: string; readonly label: string }[] | null,
-    chosen: string | null,
-  ) => {
-    const options = list ?? [];
-    // A shared link can name one this list does not have; it stays chosen and visible.
-    if (chosen !== null && !options.some((o) => o.id === chosen)) {
-      return [...options, { id: chosen, label: chosen.slice(0, 8) }];
-    }
-    return options;
-  };
   return (
     <div className="payout-filters" role="group" aria-label="Filters">
       <div className="pf">
-        <label htmlFor={`${id}-status`}>Status</label>
-        <select
-          id={`${id}-status`}
+        <Select
+          label="Status"
           value={view.status}
-          onChange={(e) => {
-            const value = STATUS_FILTERS.find((f) => f.value === e.target.value)?.value ?? '';
-            update({ status: value satisfies StatusFilter, open: null });
-          }}
-        >
-          {STATUS_FILTERS.map((f) => (
-            <option key={f.value} value={f.value}>
-              {f.label}
-            </option>
-          ))}
-        </select>
-      </div>
-      <div className="pf">
-        <label htmlFor={`${id}-mandate`}>Mandate</label>
-        <select
-          id={`${id}-mandate`}
-          value={view.mandateId ?? ''}
-          disabled={mandates === null && view.mandateId === null}
-          onChange={(e) => {
-            update({ mandateId: e.target.value === '' ? null : e.target.value, open: null });
-          }}
-        >
-          <option value="">Any mandate</option>
-          {pick(mandates, view.mandateId).map((o) => (
-            <option key={o.id} value={o.id}>
-              {o.label}
-            </option>
-          ))}
-        </select>
-      </div>
-      <div className="pf">
-        <label htmlFor={`${id}-recipient`}>Recipient</label>
-        <select
-          id={`${id}-recipient`}
-          value={view.recipientId ?? ''}
-          disabled={recipients === null && view.recipientId === null}
-          onChange={(e) => {
-            update({ recipientId: e.target.value === '' ? null : e.target.value, open: null });
-          }}
-        >
-          <option value="">Anyone</option>
-          {pick(recipients, view.recipientId).map((o) => (
-            <option key={o.id} value={o.id}>
-              {o.label}
-            </option>
-          ))}
-        </select>
-      </div>
-      <div className="pf">
-        <label htmlFor={`${id}-from`}>From</label>
-        <input
-          id={`${id}-from`}
-          type="date"
-          value={view.from ?? ''}
-          max={view.to ?? undefined}
-          onChange={(e) => {
-            update({ from: e.target.value === '' ? null : e.target.value, open: null });
+          options={STATUS_FILTERS}
+          onChange={(status) => {
+            update({ status, open: null });
           }}
         />
       </div>
-      <div className="pf">
-        <label htmlFor={`${id}-to`}>To</label>
-        <input
-          id={`${id}-to`}
-          type="date"
-          value={view.to ?? ''}
-          min={view.from ?? undefined}
-          onChange={(e) => {
-            update({ to: e.target.value === '' ? null : e.target.value, open: null });
-          }}
-        />
-      </div>
+      <PickFilter
+        label="Mandate"
+        any="Any mandate"
+        list={mandates}
+        chosen={view.mandateId}
+        onChange={(mandateId) => {
+          update({ mandateId, open: null });
+        }}
+      />
+      <PickFilter
+        label="Recipient"
+        any="Anyone"
+        list={recipients}
+        chosen={view.recipientId}
+        onChange={(recipientId) => {
+          update({ recipientId, open: null });
+        }}
+      />
+      <DatesFilter
+        from={view.from}
+        to={view.to}
+        onChange={({ from, to }) => {
+          update({ from, to, open: null });
+        }}
+      />
     </div>
   );
 }

@@ -247,12 +247,12 @@ describe('the developers screen on /v1', () => {
     await within(keysCard()).findByText('Old runner', { selector: 'strong' });
 
     await user.click(within(keysCard()).getByRole('button', { name: 'Revoke Old runner' }));
-    let confirm = await screen.findByRole('dialog', { name: 'Revoke Old runner?' });
+    let confirm = await screen.findByRole('alertdialog', { name: 'Revoke Old runner?' });
     await user.click(within(confirm).getByRole('button', { name: 'Cancel' }));
     expect((await w.v1.apiKeys()).items[0]?.revokedAt).toBeNull();
 
     await user.click(within(keysCard()).getByRole('button', { name: 'Revoke Old runner' }));
-    confirm = await screen.findByRole('dialog', { name: 'Revoke Old runner?' });
+    confirm = await screen.findByRole('alertdialog', { name: 'Revoke Old runner?' });
     await user.click(within(confirm).getByRole('button', { name: 'Revoke key' }));
     // Nothing changes on screen until the server has answered.
     expect(within(keysCard()).queryByText('Revoked')).toBeNull();
@@ -278,7 +278,7 @@ describe('the developers screen on /v1', () => {
     render(tree(v1, sessionFor(w, w.main))());
     await within(keysCard()).findByText('Runner', { selector: 'strong' });
     await user.click(within(keysCard()).getByRole('button', { name: 'Revoke Runner' }));
-    const confirm = await screen.findByRole('dialog', { name: 'Revoke Runner?' });
+    const confirm = await screen.findByRole('alertdialog', { name: 'Revoke Runner?' });
     await user.click(within(confirm).getByRole('button', { name: 'Revoke key' }));
     expect(await within(confirm).findByText('UJIRA is busy for a moment.')).toBeTruthy();
     expect(within(keysCard()).queryByText('Revoked')).toBeNull();

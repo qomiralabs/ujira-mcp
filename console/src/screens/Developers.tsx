@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Qomira Labs
 
-import { useId, useState } from 'react';
+import { useState } from 'react';
 
 import { useApp } from '../app/context';
 import { loaded, usePortfolio } from '../app/portfolio';
@@ -10,6 +10,7 @@ import { useV1 } from '../app/switch';
 import { ConnectPrompt } from '../components/Connect';
 import { ConnectClaude } from '../components/ConnectClaude';
 import { Link } from '../components/Link';
+import { Select } from '../components/controls/Select';
 import { DemoServer, Tools } from '../components/McpTools';
 import { Empty, ErrorNotice, Skeleton, SoonRow } from '../components/ui';
 import { shortAddress } from '../lib/strkey';
@@ -34,7 +35,6 @@ export function DevelopersPage() {
 function DevelopersOnApi() {
   const { wallet } = useApp();
   const portfolio = usePortfolio();
-  const chooserId = useId();
   const [chosen, setChosen] = useState<string | null>(null);
   const mandates =
     portfolio?.data === undefined ? [] : loaded(portfolio.data).map((l) => l.mandate);
@@ -63,20 +63,12 @@ function DevelopersOnApi() {
         <>
           {mandates.length > 1 ? (
             <div className="field chooser">
-              <label htmlFor={chooserId}>Mandate to connect</label>
-              <select
-                id={chooserId}
+              <Select
+                label="Mandate to connect"
                 value={m.id}
-                onChange={(e) => {
-                  setChosen(e.target.value);
-                }}
-              >
-                {mandates.map((x) => (
-                  <option key={x.id} value={x.id}>
-                    {shortAddress(x.id, 6)}
-                  </option>
-                ))}
-              </select>
+                options={mandates.map((x) => ({ value: x.id, label: shortAddress(x.id, 6) }))}
+                onChange={setChosen}
+              />
             </div>
           ) : null}
           <ConnectClaude

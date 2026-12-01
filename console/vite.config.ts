@@ -23,10 +23,13 @@ export default defineConfig({
     chunkSizeWarningLimit: 250,
     rolldownOptions: {
       output: {
-        // React changes far less often than the console, so it gets its own
-        // long lived chunk.
+        // React, and the shared controls built on it, change far less often
+        // than the screens, so each gets its own long lived chunk.
         codeSplitting: {
-          groups: [{ name: 'react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/ }],
+          groups: [
+            { name: 'react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
+            { name: 'controls', test: /src[\\/]components[\\/](controls[\\/]|icons\.tsx)/ },
+          ],
         },
       },
     },

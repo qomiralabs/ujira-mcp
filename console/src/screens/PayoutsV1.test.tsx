@@ -26,6 +26,7 @@ import type { PayoutDetail, TokenAmount } from '../lib/v1Schemas';
 import { MOCK_WALLET, mockWallet } from '../lib/wallet';
 import { PayoutsPage } from './Pages';
 import { PayoutsV1 } from './PayoutsV1';
+import { choose } from '../test/controls';
 
 const CONFIG: Config = {
   network: 'testnet',
@@ -262,7 +263,7 @@ describe('the payouts table on /v1', () => {
     const first = render(tree(<PayoutsPage />, { v1: w.v1, session: sessionFor(w, w.main) }));
     await screen.findByText('3 payouts');
 
-    await user.selectOptions(screen.getByLabelText('Status'), 'Blocked');
+    await choose(user, 'Status', 'Blocked');
     expect(await screen.findByText('1 payout')).toBeTruthy();
     const params = new URLSearchParams(location.search);
     expect(params.get('status')).toBe('blocked');
@@ -273,7 +274,7 @@ describe('the payouts table on /v1', () => {
     first.unmount();
     render(tree(<PayoutsPage />, { v1: w.v1, session: sessionFor(w, w.main) }));
     expect(await screen.findByText('1 payout')).toBeTruthy();
-    expect(screen.getByLabelText<HTMLSelectElement>('Status').value).toBe('blocked');
+    expect(screen.getByRole('combobox', { name: 'Status' }).textContent).toBe('Blocked');
     expect(must(bodyRows()[0]).textContent).toContain('Blocked');
   });
 
@@ -284,7 +285,7 @@ describe('the payouts table on /v1', () => {
     render(tree(<PayoutsPage />, { v1: w.v1, session: sessionFor(w, w.main) }));
     expect(await screen.findByText('1 payout')).toBeTruthy();
     await waitFor(() => {
-      expect(screen.getByLabelText<HTMLSelectElement>('Recipient').value).toBe(kofi.id);
+      expect(screen.getByLabelText<HTMLInputElement>('Recipient').value).toBe('Kofi');
     });
     expect(must(bodyRows()[0]).textContent).toContain('300.00 USDC');
   });
@@ -494,7 +495,7 @@ describe('the payout sheet', () => {
     expect(await within(sheet).findByRole('link', { name: /Open approvals/ })).toBeTruthy();
     expect(within(sheet).getByText('Issued once the payout ends.')).toBeTruthy();
     await act(async () => {
-      fireEvent(sheet, new Event('cancel', { cancelable: true }));
+      fireEvent.keyDown(sheet, { key: 'Escape' });
       await Promise.resolve();
     });
     await waitFor(() => {

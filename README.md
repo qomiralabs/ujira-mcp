@@ -394,6 +394,33 @@ UJIRA_E2E_PORT=18080 scripts/v1-e2e-run.sh   # writes evidence/v1-e2e.json
 
 `scripts/v1-e2e-db.sh` only accepts a loopback database: it migrates as that superuser and sets fixed, published passwords on the service logins. A run takes about two minutes and moves 2 test USDC through the mandate.
 
+### Uptime alerts
+
+`.github/workflows/uptime.yml` checks ujira.co every 10 minutes (at 3, 13, 23 and so on past the hour) and on demand, and tells the team through one GitHub issue labelled `incident`. It runs `scripts/uptime-check.ts` on the runner's Node with no install, using only the workflow's own token with `contents: read` and `issues: write`; no secret is involved.
+
+What is checked, each within 15 seconds:
+
+- `GET /healthz` must answer 200 with `{"status":"ok"}`. Anything else, or no answer, is **down**.
+- `GET /healthz/deep` must answer 200 with `status` `ok`, and no part may be `failing` or `stale`: the database, the chain RPC, the worker, the reconcile sweep and each retention prune. A 503 or `status` `down` (the database fails) is **down**; anything else that fails, such as a stale reconcile or prune, a failing RPC or no answer from the deep check alone, is **degraded**. A part the service does not run reads `not_configured` and is fine; the worker does in production today.
+
+How alerts arrive:
+
+- A change of state needs two answers in a row that agree, a minute apart, so one slow answer pages nobody. Two failures with no incident open open one, titled `ujira.co is down` or `ujira.co is degraded`, with the times, a table of what failed and each failing answer, trimmed and scrubbed of anything shaped like a credential. The label is created if it is missing.
+- While it stays open, the check comments when what fails changes (and the title follows), and otherwise once an hour. Two passes in a row comment with how long it lasted and close it.
+- GitHub notifies everyone watching the repository of new issues and comments, by email and on github.com, as their notification settings say. Watch `qomiralabs/ujira-mcp` with at least "Issues" under "Custom" to get them. A failing run is also red in the Actions tab.
+- The issue keeps the check's state in a hidden `uptime-check:state` comment in its body; leave it in place. Only an open `incident` issue carrying it is managed, so incidents people file by hand are left alone.
+
+To silence it during a planned change, set the repository variable `UPTIME_SILENCE_UNTIL` to the end of the window as an ISO 8601 time with a zone, at most 24 hours ahead, then delete it after:
+
+```sh
+gh variable set UPTIME_SILENCE_UNTIL -R qomiralabs/ujira-mcp --body 2026-12-02T06:00Z
+gh variable delete UPTIME_SILENCE_UNTIL -R qomiralabs/ujira-mcp
+```
+
+While silenced, each run still checks and writes what it saw to the run summary, but touches no issue and stays green. A value that is not a zoned time or is more than 24 hours ahead is ignored with a notice, so a forgotten silence cannot hide an outage for long. For a longer stop, disable the workflow with `gh workflow disable uptime.yml -R qomiralabs/ujira-mcp` and enable it again after.
+
+To test the alert path, run it against a URL that fails: `gh workflow run uptime.yml -R qomiralabs/ujira-mcp --ref development -f target=https://example.com`. A test run shares the one incident with the scheduled runs, so two failing answers open (or comment on) the real incident issue, and the next scheduled run against ujira.co closes it once two answers pass. The decision rules are covered by `test/uptime-check.test.ts`, against fake answers and a fake issue tracker.
+
 ### Public API (`/v1`)
 
 The versioned public API is being built under `/v1`, beside the routes above, which it does not change. Today it serves `GET /v1/ping` and `GET /v1/openapi.json`, the OpenAPI 3.1 document generated from the route schemas.

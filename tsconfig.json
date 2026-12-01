@@ -25,5 +25,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "test", "examples", "vitest.config.ts", ".railway/railway.ts"]
+  "include": ["src", "test", "examples", "scripts", "vitest.config.ts", ".railway/railway.ts"]
 }

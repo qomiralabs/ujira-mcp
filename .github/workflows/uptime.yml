@@ -1,0 +1,63 @@
+name: Uptime
+
+# Asks https://ujira.co/healthz and /healthz/deep every 10 minutes and keeps
+# one issue labelled incident in step with the answers: two failures in a row
+# open it (or comment on the open one), two passes in a row comment and close
+# it. scripts/uptime-check.ts holds the rules; the README section "Uptime
+# alerts" says what is checked and how to silence it. Scheduled runs come
+# from the default branch only.
+on:
+  schedule:
+    # Every 10 minutes, off the hour when scheduled runs queue up.
+    - cron: '3,13,23,33,43,53 * * * *'
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Base URL to check instead of https://ujira.co, to test the alert path (https only)
+        required: false
+        default: ''
+        type: string
+
+# The automatic token only: read the code, and write the incident issue.
+permissions:
+  contents: read
+  issues: write
+
+# One run at a time, so two runs never open two incidents.
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+env:
+  # The Node line the image runs, at an exact release, as in ci.yml.
+  NODE_VERSION: 22.23.5
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash --noprofile --norc -euo pipefail {0}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/uptime-check.ts
+          sparse-checkout-cone-mode: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      # No install: the script uses Node's built ins only.
+      - name: Check ujira.co
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          UPTIME_TARGET: ${{ inputs.target }}
+          UPTIME_SILENCE_UNTIL: ${{ vars.UPTIME_SILENCE_UNTIL }}
+        run: node scripts/uptime-check.ts

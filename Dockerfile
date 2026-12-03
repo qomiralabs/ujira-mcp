@@ -45,14 +45,18 @@ FROM node:22.23.5-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b
 # This image is the testnet server behind ujira.co, which runs the demo (the
 # faucet, the public /mcp and the SDP rail). A host that wants the product
 # alone sets UJIRA_DEMO_FEATURES=off; a mainnet image must not set it at all.
-# Railway terminates TLS at its proxy, which writes the caller's address into
-# X-Real-IP and X-Forwarded-For, so the image trusts those headers. Run it facing
-# the internet directly only with UJIRA_TRUST_PROXY=0.
+# Railway terminates TLS at its edge, which replaces any X-Real-IP a caller
+# sends with the address that reached it, so that one header is read and
+# nothing else. With no header pinned, X-Forwarded-For would be tried next, and
+# a caller could then choose their own rate limit bucket whenever X-Real-IP
+# went missing. Behind another proxy, set UJIRA_CLIENT_IP_HEADER to the header
+# it overwrites; facing the internet directly, set UJIRA_TRUST_PROXY=0.
 ENV NODE_ENV=production \
     PORT=8080 \
     UJIRA_NETWORK=testnet \
     UJIRA_DEMO_FEATURES=on \
     UJIRA_TRUST_PROXY=1 \
+    UJIRA_CLIENT_IP_HEADER=X-Real-IP \
     UJIRA_RECEIPTS_FILE=/data/receipts.json \
     UJIRA_CONSOLE_DIR=/app/console/dist \
     UJIRA_EMBED_DIR=/app/embed/dist

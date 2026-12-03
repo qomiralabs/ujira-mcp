@@ -51,6 +51,16 @@ describe('clientAddress', () => {
     const headers = { 'fly-client-ip': '203.0.113.7', 'x-real-ip': '192.0.2.1' };
     expect(clientAddress(headers, '10.0.0.1', fly)).toBe('203.0.113.7');
     expect(clientAddress({ 'x-real-ip': '192.0.2.1' }, '10.0.0.1', fly)).toBe('10.0.0.1');
+    expect(clientAddress({ 'x-forwarded-for': '192.0.2.1' }, '10.0.0.1', fly)).toBe('10.0.0.1');
+  });
+
+  it('takes the last value of a pinned header a caller also sent', () => {
+    // A proxy that adds its own line rather than replacing the caller's leaves
+    // both; Node joins them in order, so the proxy's is last.
+    const pinned = { trustProxy: true, header: 'X-Real-IP' };
+    expect(clientAddress({ 'x-real-ip': '192.0.2.1, 203.0.113.9' }, '10.0.0.1', pinned)).toBe(
+      '203.0.113.9',
+    );
   });
 
   it('ignores proxy headers when not behind a proxy', () => {

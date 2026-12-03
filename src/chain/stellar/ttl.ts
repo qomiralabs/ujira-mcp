@@ -38,7 +38,7 @@ import {
   type KeptEntryKind,
   type TxSigner,
 } from '../adapter.js';
-import { toChainError } from './adapter.js';
+import { SHARED_RENEW_BELOW_LEDGERS, toChainError } from './adapter.js';
 import type { LedgerEntriesRead, StellarNetworkPort } from './network.js';
 
 /**
@@ -137,6 +137,7 @@ export interface StellarEntryKeeperOptions {
 
 export class StellarEntryKeeper implements EntryKeeper {
   readonly maxExtendLedgers = MAX_EXTEND_LEDGERS;
+  readonly sharedRenewBelowLedgers = SHARED_RENEW_BELOW_LEDGERS;
   private readonly network: KeeperNetwork;
   private readonly passphrase: string;
 

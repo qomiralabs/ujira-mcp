@@ -416,6 +416,13 @@ export interface KeepAliveTarget {
 export interface EntryKeeper {
   /** The most ledgers ahead the network lets an entry be extended. */
   readonly maxExtendLedgers: number;
+  /**
+   * With fewer ledgers left than this, a sponsored prepare renews an entry
+   * every mandate shares (a contract instance, or the code it runs) itself,
+   * as a send of its own on the caller's path. A background renewal has to
+   * come above this line to keep that work off a user's transaction.
+   */
+  readonly sharedRenewBelowLedgers: number;
   entries(
     target: KeepAliveTarget,
     o: CallOptions,

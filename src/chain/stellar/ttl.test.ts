@@ -12,6 +12,7 @@ import {
 import { describe, expect, it } from 'vitest';
 
 import { ChainError, callOptions } from '../adapter.js';
+import { SHARED_RENEW_BELOW_LEDGERS } from './adapter.js';
 import { signerFrom } from './keys.js';
 import type { LedgerEntriesRead, Submitted } from './network.js';
 import {
@@ -253,6 +254,8 @@ describe('StellarEntryKeeper.extend and restore', () => {
   it('refuses ledger counts the network would refuse and ids that are not keys', () => {
     const keeper = new StellarEntryKeeper({ network: new FakeNetwork() });
     expect(keeper.maxExtendLedgers).toBe(MAX_EXTEND_LEDGERS);
+    // The keep alive renews shared entries above the line a sponsored prepare does.
+    expect(keeper.sharedRenewBelowLedgers).toBe(SHARED_RENEW_BELOW_LEDGERS);
     for (const bad of [0, -1, 1.5, MAX_EXTEND_LEDGERS + 1]) {
       expect(() => keeper.extend([TESTNET_KEYS.instance], bad, payer, o())).toThrow(RangeError);
     }

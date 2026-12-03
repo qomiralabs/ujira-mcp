@@ -30,6 +30,14 @@ export type { Hex32 } from '../ids.js';
 /** How long a chain call may take when the caller names no deadline of its own. */
 export const DEFAULT_CALL_TIMEOUT_MS = 10_000;
 
+/**
+ * How long a prepareMandateAction may take. An adapter may have to send and
+ * wait for a ledger before it can simulate, such as when a fee sponsor renews
+ * contract entries every mandate shares, so a prepare gets a submit's room
+ * rather than a read's.
+ */
+export const PREPARE_TIMEOUT_MS = 100_000;
+
 export interface CallOptions {
   readonly signal: AbortSignal; // every call is bounded; default 10 s
   readonly correlationId: string; // the payout or request id, for logs

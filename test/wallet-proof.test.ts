@@ -9,11 +9,18 @@
 import { randomUUID } from 'node:crypto';
 
 import { Keypair, StrKey } from '@stellar/stellar-sdk';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import type { EmbedCaller } from '../src/auth/embed-auth.js';
 import { parseWalletMessage } from '../src/auth/wallet-message.js';
-import { ChainError, type SigningRequest } from '../src/chain/adapter.js';
+import {
+  ChainError,
+  DEFAULT_CALL_TIMEOUT_MS,
+  PREPARE_TIMEOUT_MS,
+  withDeadline,
+  type CallOptions,
+  type SigningRequest,
+} from '../src/chain/adapter.js';
 import type {
   NewSigningRequest,
   RecipientStatus,
@@ -30,6 +37,7 @@ import {
   type WalletProofInput,
   type WalletProofStore,
 } from '../src/identity/wallet-proof.js';
+import { deadlineClock, type DeadlineClock } from './deadline-clock.js';
 
 const ORIGIN = 'https://ujira.co';
 const NETWORK = 'stellar:testnet';
@@ -57,7 +65,7 @@ function world(
   options: {
     status?: RecipientStatus;
     mandateNetwork?: string;
-    prepare?: () => Promise<SigningRequest>;
+    prepare?: (o: CallOptions) => Promise<SigningRequest>;
     tokens?: number;
   } = {},
 ) {
@@ -192,14 +200,14 @@ function world(
       if (chainState.checkError !== undefined) return Promise.reject(chainState.checkError);
       return Promise.resolve(chainState.destination);
     },
-    prepareMandateAction: (contract, action) => {
+    prepareMandateAction: (contract, action, o) => {
       chainState.prepared += 1;
       expect(contract).toBe(CONTRACT);
       expect(action).toEqual({
         kind: 'allow_recipients',
         entries: [{ recipientRef: recipient.recipientRef, destination: method.destination }],
       });
-      if (options.prepare !== undefined) return options.prepare();
+      if (options.prepare !== undefined) return options.prepare(o);
       return Promise.resolve({
         network: NETWORK,
         xdr: 'AAAA',
@@ -566,6 +574,57 @@ describe('a wallet that cannot receive yet', () => {
 });
 
 describe('the allowlist request', () => {
+  let clock: DeadlineClock | undefined;
+  afterEach(() => {
+    clock?.restore();
+    clock = undefined;
+  });
+
+  // A prepare that takes `ms` of the clock, as one does when it first waits a
+  // ledger for shared contract entries to be renewed. Bounded by its signal
+  // the way the real adapter bounds it.
+  function slowPrepare(o: CallOptions, on: DeadlineClock, ms: number): Promise<SigningRequest> {
+    return withDeadline(
+      o,
+      'prepare the allowlist',
+      () => {
+        on.advance(ms);
+        return Promise.resolve({
+          network: NETWORK,
+          xdr: 'AAAA',
+          signer: Keypair.random().publicKey(),
+          action: 'allow_recipients' as const,
+          summary: 'Allow one recipient',
+          expiresAt: new Date(T0.getTime() + 600_000).toISOString(),
+        });
+      },
+      (error) => (error instanceof ChainError ? error : new ChainError('UNAVAILABLE', 'failed')),
+    );
+  }
+
+  it('waits longer than a read may for a prepare that renews shared entries first', async () => {
+    const on = deadlineClock();
+    clock = on;
+    const w = world({ prepare: (o) => slowPrepare(o, on, DEFAULT_CALL_TIMEOUT_MS + 5_000) });
+    const proof = await w.signed();
+    expect(await w.prove(proof)).toEqual({ verificationId: proof.challengeId });
+    expect(w.saved).toHaveLength(1);
+    expect(w.saved[0]).toMatchObject({ action: 'allow_recipients', envelope: 'AAAA' });
+    expect(w.logs.some((line) => line.startsWith('event=wallet_allowlist_prepared'))).toBe(true);
+  });
+
+  it('still gives up on a prepare slower than the prepare deadline, and the proof stands', async () => {
+    const on = deadlineClock();
+    clock = on;
+    const w = world({ prepare: (o) => slowPrepare(o, on, PREPARE_TIMEOUT_MS + 1) });
+    const proof = await w.signed();
+    expect(await w.prove(proof)).toEqual({ verificationId: proof.challengeId });
+    expect(w.saved).toEqual([]);
+    expect(w.logs).toContain(
+      'event=wallet_allowlist_prepare_failed correlationId=req-1 error=ChainError code=TIMEOUT',
+    );
+  });
+
   it('is skipped for a mandate on another network, and the proof stands', async () => {
     const w = world({ mandateNetwork: 'stellar:pubnet' });
     const proof = await w.signed();

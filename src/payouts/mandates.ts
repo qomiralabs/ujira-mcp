@@ -23,6 +23,7 @@ import {
   type SigningRequest,
   type SubmitResult,
   type CallOptions,
+  PREPARE_TIMEOUT_MS,
 } from '../chain/adapter.js';
 import { RECIPIENT_MODE } from '../chain/types.js';
 import type { Mandate, NewMandate, ProjectContext, StoredSigningRequest } from '../db/index.js';
@@ -30,12 +31,6 @@ import { MandateTakenError, type MandateStore, type RecipientWallet } from './ma
 
 /** The longest a submit waits for the chain: a send, then the ledger, inside the HTTP deadline. */
 export const SUBMIT_TIMEOUT_MS = 100_000;
-
-/**
- * A prepare may first have the sponsor renew shared contract entries, which
- * is a send and a ledger of its own, so it gets the same room as a submit.
- */
-export const PREPARE_TIMEOUT_MS = SUBMIT_TIMEOUT_MS;
 
 /** The chain allows recipients in batches of this size. */
 export const MAX_ALLOW_RECIPIENTS = 10;

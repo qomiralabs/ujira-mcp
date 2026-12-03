@@ -17,6 +17,7 @@ import { randomBytes } from 'node:crypto';
 import {
   callOptions,
   ChainError,
+  PREPARE_TIMEOUT_MS,
   type ChainAdapter,
   type SigningRequest,
 } from '../chain/adapter.js';
@@ -119,7 +120,9 @@ export interface RecipientServiceOptions {
   // takes it, such as CODE:ISSUER on Stellar. Config, so no chain detail is
   // written down here.
   readonly destinationAsset: (mandate: Mandate) => string;
-  // Bounds each chain call; the adapter's default when absent.
+  // Bounds each chain read and destination check; the adapter's default when
+  // absent. Not the allowlist prepare, which may send first and always gets
+  // PREPARE_TIMEOUT_MS.
   readonly chainTimeoutMs?: number;
   readonly log?: (line: string) => void;
 }
@@ -299,7 +302,7 @@ export function createRecipientService(o: RecipientServiceOptions): RecipientSer
           o.chain.prepareMandateAction(
             mandate.contractAddress,
             { kind: 'allow_recipients', entries: [{ recipientRef, destination }] },
-            call(correlationId),
+            callOptions(correlationId, PREPARE_TIMEOUT_MS),
           ),
         );
       }

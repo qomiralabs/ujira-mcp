@@ -174,6 +174,21 @@ const origin = z
     }
   });
 
+function publicOrigin(env: Env): string | undefined {
+  const raw = value(env, 'UJIRA_PUBLIC_ORIGIN');
+  if (raw === undefined) return undefined;
+  const url = URL.canParse(raw) ? new URL(raw) : undefined;
+  // Only http and https: any other scheme has the origin "null", which a
+  // sandboxed frame on any site sends too.
+  if (url === undefined || (url.protocol !== 'https:' && url.protocol !== 'http:')) {
+    throw new EngineError(
+      'config_invalid',
+      'UJIRA_PUBLIC_ORIGIN must be an origin such as https://example.com',
+    );
+  }
+  return url.origin;
+}
+
 export function loadHttpSettings(env: Env = process.env): HttpSettings {
   const rawMax = value(env, 'UJIRA_PUBLIC_MAX_AMOUNT');
   const max = rawMax === undefined ? undefined : minorUnits.safeParse(rawMax);
@@ -198,6 +213,11 @@ export function loadHttpSettings(env: Env = process.env): HttpSettings {
     }
     origins.add(parsed.data);
   }
+  // A page served from this server's own public origin is same origin, not a
+  // rebinding attempt, so the console's owner can use /m/<id>/mcp without the
+  // origin being listed twice.
+  const own = publicOrigin(env);
+  if (own !== undefined) origins.add(own);
   // Off unless set: a forwarded header is only as honest as whoever wrote it,
   // and a server facing the internet directly would let callers pick their own
   // address, and so their own rate limit bucket.

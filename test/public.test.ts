@@ -1,9 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Qomira Labs
 
+import type { AddressInfo } from 'node:net';
+
 import { describe, expect, it } from 'vitest';
 
-import { WindowLimiter, clientAddress, loadHttpSettings, rateKey } from '../src/mcp/public.js';
+import { createHttpServer } from '../src/mcp/http.js';
+import {
+  WindowLimiter,
+  clientAddress,
+  loadHttpSettings,
+  rateKey,
+  type HttpSettings,
+} from '../src/mcp/public.js';
 
 describe('WindowLimiter', () => {
   it('allows the limit per window and opens again when it ends', () => {
@@ -143,7 +152,75 @@ describe('loadHttpSettings', () => {
     [{ UJIRA_ALLOWED_ORIGINS: 'https://a.example/path' }, /UJIRA_ALLOWED_ORIGINS/],
     [{ UJIRA_TRUST_PROXY: 'yes' }, /UJIRA_TRUST_PROXY/],
     [{ UJIRA_CLIENT_IP_HEADER: 'bad header' }, /UJIRA_CLIENT_IP_HEADER/],
+    [{ UJIRA_PUBLIC_ORIGIN: 'not a url' }, /UJIRA_PUBLIC_ORIGIN/],
+    // file: and friends have the origin "null", which a sandboxed frame on
+    // any site can send, so allowing it would let every site in.
+    [{ UJIRA_PUBLIC_ORIGIN: 'file:///srv/ujira' }, /UJIRA_PUBLIC_ORIGIN/],
+    [{ UJIRA_PUBLIC_ORIGIN: 'data:text/plain,x' }, /UJIRA_PUBLIC_ORIGIN/],
   ])('refuses %o', (env, message) => {
     expect(() => loadHttpSettings(env)).toThrow(message);
+  });
+
+  it("allows the server's own public origin, since a request from it is same origin", () => {
+    const s = loadHttpSettings({ UJIRA_PUBLIC_ORIGIN: 'https://UJIRA.co/' });
+    expect(s.allowedOrigins).toEqual([
+      'https://claude.ai',
+      'https://claude.com',
+      'https://ujira.co',
+    ]);
+    // Already listed, it is not added twice.
+    const both = loadHttpSettings({
+      UJIRA_PUBLIC_ORIGIN: 'https://ujira.co',
+      UJIRA_ALLOWED_ORIGINS: 'https://ujira.co, https://example.com',
+    });
+    expect(both.allowedOrigins).toEqual([
+      'https://claude.ai',
+      'https://claude.com',
+      'https://ujira.co',
+      'https://example.com',
+    ]);
+  });
+});
+
+describe('the MCP origin check', () => {
+  const MANDATE = `C${'A'.repeat(55)}`;
+
+  async function post(settings: HttpSettings, origin: string): Promise<number> {
+    // No mandate is served, so a request that passes the origin check is a 404
+    // and one that does not is a 403, without a chain or an engine behind it.
+    const server = createHttpServer({
+      settings,
+      extra: { mandateMcp: () => undefined, handle: () => Promise.resolve(false) },
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const res = await fetch(`http://127.0.0.1:${port}/m/${MANDATE}/mcp`, {
+        method: 'POST',
+        headers: { origin, 'content-type': 'application/json' },
+        body: '{}',
+      });
+      await res.arrayBuffer();
+      return res.status;
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => {
+          if (error === undefined) resolve();
+          else reject(error);
+        });
+      });
+    }
+  }
+
+  it("lets the server's own public origin through and still refuses other sites", async () => {
+    const settings = loadHttpSettings({ UJIRA_PUBLIC_ORIGIN: 'https://ujira.co' });
+    expect(await post(settings, 'https://ujira.co')).toBe(404);
+    expect(await post(settings, 'https://evil.example')).toBe(403);
+    expect(await post(settings, 'https://ujira.co.evil.example')).toBe(403);
+    expect(await post(settings, 'null')).toBe(403);
+  });
+
+  it('refuses the public origin when none is set, as before', async () => {
+    expect(await post(loadHttpSettings({}), 'https://ujira.co')).toBe(403);
   });
 });

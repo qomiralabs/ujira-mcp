@@ -25,7 +25,10 @@ import { createTestDatabase, type TestDatabase } from '../testing/harness.js';
 import { mandates } from './mandates.js';
 import { PageRequestError } from './page.js';
 import {
+  isTrustedMethod,
+  MAX_PAYOUT_METHODS_PER_RECIPIENT,
   PayoutMethodRefusedError,
+  payoutMethodOf,
   payoutMethods,
   recipientPii,
   recipients,
@@ -86,6 +89,7 @@ function wallet(recipientId: string, overrides: Partial<NewWalletMethod> = {}): 
     destination: testAccount(),
     destinationCheck: { receivable: true },
     verified: false,
+    addedBy: 'owner',
     ...overrides,
   };
 }
@@ -324,6 +328,7 @@ describe('payout methods', () => {
       method: 'stellar_wallet',
       destination,
       verifiedAt: null,
+      addedBy: 'owner',
       destinationStatus: 'receivable',
       checkedAt: expect.any(Date) as Date,
       createdAt: expect.any(Date) as Date,
@@ -351,6 +356,145 @@ describe('payout methods', () => {
         );
       expect(await codeOf(rewritten)).toBe('UJ006');
     }
+  });
+
+  it('records who added a method, which the app can never rewrite', async () => {
+    const ada = await addRecipient('Ada');
+    const saved = await db
+      .tenant(tenant)
+      .transaction(async (tx) =>
+        payoutMethods.addWallet(tx, wallet(ada.id, { addedBy: 'recipient' }), testAccounts),
+      );
+    expect(saved.addedBy).toBe('recipient');
+    expect(
+      (await db.tenant(tenant).transaction(async (tx) => payoutMethods.get(tx, saved.id)))?.addedBy,
+    ).toBe('recipient');
+    const promoted = db
+      .tenant(tenant)
+      .transaction(async (tx) =>
+        tx
+          .updateTable('ujira.payout_methods')
+          .set({ added_by: 'owner' })
+          .where('id', '=', saved.id)
+          .execute(),
+      );
+    expect(await codeOf(promoted)).toBe('42501');
+    const unknown = db.tenant(tenant).transaction(async (tx) =>
+      tx
+        .insertInto('ujira.payout_methods')
+        .values({
+          principal_id: tenant.principalId,
+          project_id: tenant.projectId,
+          recipient_id: ada.id,
+          method: 'stellar_wallet',
+          destination_address: testAccount(),
+          added_by: 'agent',
+        })
+        .execute(),
+    );
+    expect(await codeOf(unknown)).toBe('23514');
+  });
+
+  it('takes a row written without a source as the recipient, never the owner', async () => {
+    const ada = await addRecipient('Ada');
+    await db.tenant(tenant).transaction(async (tx) =>
+      tx
+        .insertInto('ujira.payout_methods')
+        .values({
+          principal_id: tenant.principalId,
+          project_id: tenant.projectId,
+          recipient_id: ada.id,
+          method: 'stellar_wallet',
+          destination_address: testAccount(),
+        })
+        .execute(),
+    );
+    const [method] = await db
+      .tenant(tenant)
+      .transaction(async (tx) => payoutMethods.forRecipients(tx, [ada.id]));
+    expect(method?.addedBy).toBe('recipient');
+    expect(method === undefined ? undefined : isTrustedMethod(method)).toBe(false);
+  });
+
+  it('holds a recipient to five methods, and leaves the others alone', async () => {
+    expect(MAX_PAYOUT_METHODS_PER_RECIPIENT).toBe(5);
+    const ada = await addRecipient('Ada');
+    const bo = await addRecipient('Bo');
+    for (let index = 0; index < MAX_PAYOUT_METHODS_PER_RECIPIENT; index += 1) {
+      await db
+        .tenant(tenant)
+        .transaction(async (tx) =>
+          payoutMethods.addWallet(tx, wallet(ada.id, { addedBy: 'recipient' }), testAccounts),
+        );
+    }
+    const sixth = db
+      .tenant(tenant)
+      .transaction(async (tx) => payoutMethods.addWallet(tx, wallet(ada.id), testAccounts));
+    await expect(sixth).rejects.toBeInstanceOf(PayoutMethodRefusedError);
+    await expect(sixth).rejects.toMatchObject({
+      code: 'METHOD_LIMIT_REACHED',
+      cause: { code: 'UJ013' },
+    });
+    // Under the repository too: the database counts, whoever writes.
+    const raw = db.tenant(tenant).transaction(async (tx) =>
+      tx
+        .insertInto('ujira.payout_methods')
+        .values({
+          principal_id: tenant.principalId,
+          project_id: tenant.projectId,
+          recipient_id: ada.id,
+          method: 'stellar_wallet',
+          destination_address: testAccount(),
+        })
+        .execute(),
+    );
+    expect(await codeOf(raw)).toBe('UJ013');
+    await db
+      .tenant(tenant)
+      .transaction(async (tx) => payoutMethods.addWallet(tx, wallet(bo.id), testAccounts));
+    expect(await count('ujira.payout_methods')).toBe(MAX_PAYOUT_METHODS_PER_RECIPIENT + 1);
+  });
+
+  it('counts saves that race one after another, so none slips past the cap', async () => {
+    const ada = await addRecipient('Ada');
+    const results = await Promise.allSettled(
+      Array.from({ length: MAX_PAYOUT_METHODS_PER_RECIPIENT + 3 }, () =>
+        db
+          .tenant(tenant)
+          .transaction(async (tx) =>
+            payoutMethods.addWallet(tx, wallet(ada.id, { addedBy: 'recipient' }), testAccounts),
+          ),
+      ),
+    );
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(
+      MAX_PAYOUT_METHODS_PER_RECIPIENT,
+    );
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        expect(result.reason).toBeInstanceOf(PayoutMethodRefusedError);
+        expect(result.reason).toMatchObject({ code: 'METHOD_LIMIT_REACHED' });
+      }
+    }
+    expect(await count('ujira.payout_methods')).toBe(MAX_PAYOUT_METHODS_PER_RECIPIENT);
+  });
+
+  it('pays the oldest method that was proven or that the owner added, and never an unproven one', async () => {
+    const ada = await addRecipient('Ada');
+    const add = (overrides: Partial<NewWalletMethod>) =>
+      db
+        .tenant(tenant)
+        .transaction(async (tx) =>
+          payoutMethods.addWallet(tx, wallet(ada.id, overrides), testAccounts),
+        );
+    const unproven = await add({ addedBy: 'recipient' });
+    const methods = async () =>
+      db.tenant(tenant).transaction(async (tx) => payoutMethods.forRecipients(tx, [ada.id]));
+    expect(payoutMethodOf(await methods())).toBeUndefined();
+    const owners = await add({ addedBy: 'owner' });
+    expect(payoutMethodOf(await methods())?.id).toBe(owners.id);
+    // Proving the older one makes it the one paid, as the oldest trusted.
+    await db.tenant(tenant).transaction(async (tx) => payoutMethods.markVerified(tx, unproven.id));
+    expect(payoutMethodOf(await methods())?.id).toBe(unproven.id);
   });
 
   it('adds a wallet already proven', async () => {

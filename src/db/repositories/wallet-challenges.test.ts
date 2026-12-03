@@ -75,6 +75,7 @@ async function methodIn(context: ProjectContext): Promise<string> {
         destination: testAccount(),
         destinationCheck: { receivable: true },
         verified: false,
+        addedBy: 'owner',
       },
       testAccounts,
     );

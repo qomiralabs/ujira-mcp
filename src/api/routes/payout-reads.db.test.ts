@@ -149,6 +149,7 @@ async function seed(context: ProjectContext, contractAddress: string): Promise<T
         destination,
         destinationCheck: { receivable: true },
         verified: true,
+        addedBy: 'owner',
       },
       adapter,
     );

@@ -16,7 +16,7 @@ import { InvalidLegsError, InvalidTransitionError } from '../../payouts/errors.j
 import { allocateLegs } from '../../payouts/legs.js';
 import type { Database, ProjectContext } from '../database.js';
 import type { Schema } from '../schema.js';
-import { testHex32 } from '../testing/accounts.js';
+import { testAccount, testAccounts, testHex32 } from '../testing/accounts.js';
 import { insertTenant } from '../testing/admin-tenants.js';
 import { databaseAsServiceRoles } from '../testing/databases.js';
 import { createTestDatabase, type TestDatabase } from '../testing/harness.js';
@@ -39,6 +39,7 @@ import {
   type Payout,
 } from './payouts.js';
 import { receipts } from './receipts.js';
+import { payoutMethods } from './recipients.js';
 import { RepositoryInputError } from './values.js';
 
 type Tx = Kysely<Schema>;
@@ -485,6 +486,39 @@ describe('creating a payout', () => {
       ),
     ).toBe('23503');
     expect(await rowsOf('ujira.payouts')).toBe(0);
+  });
+
+  it('pays only a wallet that was proven or that the owner added, whatever the caller picked', async () => {
+    const add = (addedBy: 'owner' | 'recipient') =>
+      asApp(async (tx) =>
+        payoutMethods.addWallet(
+          tx,
+          {
+            recipientId: world.recipientId,
+            destination: testAccount(),
+            destinationCheck: { receivable: true },
+            verified: false,
+            addedBy,
+          },
+          testAccounts,
+        ),
+      );
+    const amount = usdc(25_000_000n);
+    const saved = await add('recipient');
+    expect(
+      await codeOf(create(newPayout(world, { legs: [{ payoutMethodId: saved.id, amount }] }))),
+    ).toBe('UJ014');
+    expect(await rowsOf('ujira.payouts')).toBe(0);
+
+    const owners = await add('owner');
+    expect(
+      (await create(newPayout(world, { legs: [{ payoutMethodId: owners.id, amount }] }))).created,
+    ).toBe(true);
+
+    await asApp(async (tx) => payoutMethods.markVerified(tx, saved.id));
+    expect(
+      (await create(newPayout(world, { legs: [{ payoutMethodId: saved.id, amount }] }))).created,
+    ).toBe(true);
   });
 
   it('refuses a payout in another network than its mandate', async () => {

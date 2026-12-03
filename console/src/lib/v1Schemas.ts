@@ -121,7 +121,7 @@ export const recipientSchema = z.looseObject({
   label: text,
   // Null until the recipient adds a wallet; masked by the server.
   address: nullableText,
-  // active, suspended, needs_wallet, no_account, no_trustline or unchecked.
+  // active, suspended, needs_wallet, unverified, no_account, no_trustline or unchecked.
   status: text,
   // True only when a payout can go to this recipient now.
   payable: z.boolean(),

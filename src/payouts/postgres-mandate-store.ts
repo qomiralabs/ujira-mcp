@@ -7,6 +7,7 @@
 import {
   agentKeys,
   mandates,
+  payoutMethodOf,
   payoutMethods,
   payouts,
   recipients,
@@ -35,15 +36,16 @@ async function withWallet(
     status: string;
   },
 ): Promise<RecipientWallet> {
-  // The wallet rail has one method per recipient today; the first is the one paid.
-  const methods = await payoutMethods.list(tx, r.id, { limit: 1 });
+  // The wallet a payout would go to, so the owner is only ever asked to
+  // allow a destination that was proven or that they added themselves.
+  const method = payoutMethodOf(await payoutMethods.forRecipients(tx, [r.id]));
   return {
     id: r.id,
     mandateId: r.mandateId,
     label: r.label,
     recipientRef: r.recipientRef,
     status: r.status,
-    destination: methods.items[0]?.destination ?? null,
+    destination: method?.destination ?? null,
   };
 }
 

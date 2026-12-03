@@ -23,7 +23,9 @@ import {
 } from '../chain/adapter.js';
 import {
   constraintViolation,
+  isTrustedMethod,
   mandates,
+  payoutMethodOf,
   payoutMethods,
   recipientPii,
   recipients,
@@ -65,12 +67,21 @@ export class RecipientError extends Error {
 }
 
 // What a caller can be told about paying a recipient, most urgent first.
+// unverified: the only wallets on file were saved through an invite and not
+// yet proven, so none can be paid.
 export type RecipientPayStatus =
-  'active' | 'suspended' | 'needs_wallet' | 'no_account' | 'no_trustline' | 'unchecked';
+  | 'active'
+  | 'suspended'
+  | 'needs_wallet'
+  | 'unverified'
+  | 'no_account'
+  | 'no_trustline'
+  | 'unchecked';
 
 export interface RecipientView {
   readonly recipient: Recipient;
-  // The oldest wallet on file, which is the one a payout goes to.
+  // The wallet a payout goes to, the oldest one proven or added by the owner.
+  // Without one, the oldest wallet saved, which is still waiting for its proof.
   readonly method: PayoutMethod | null;
 }
 
@@ -136,6 +147,7 @@ export function emailAssociatedData(context: ProjectContext, recipientId: string
 export function payStatus(view: RecipientView): RecipientPayStatus {
   if (view.recipient.status === 'suspended') return 'suspended';
   if (view.method === null) return 'needs_wallet';
+  if (!isTrustedMethod(view.method)) return 'unverified';
   return payStatusOf(view.method.destinationStatus);
 }
 
@@ -193,12 +205,22 @@ function storableCheck(
   return { receivable: false, reason: check.reason };
 }
 
-function firstByRecipient(methods: readonly PayoutMethod[]): Map<string, PayoutMethod> {
-  const first = new Map<string, PayoutMethod>();
+// Methods arrive oldest first, as forRecipients reads them.
+function shownMethod(methods: readonly PayoutMethod[]): PayoutMethod | undefined {
+  return payoutMethodOf(methods) ?? methods[0];
+}
+
+// The same choice for a page of recipients at once: the oldest trusted
+// method, or the oldest of all while none is trusted.
+function shownByRecipient(methods: readonly PayoutMethod[]): Map<string, PayoutMethod> {
+  const shown = new Map<string, PayoutMethod>();
   for (const method of methods) {
-    if (!first.has(method.recipientId)) first.set(method.recipientId, method);
+    const current = shown.get(method.recipientId);
+    if (current === undefined || (!isTrustedMethod(current) && isTrustedMethod(method))) {
+      shown.set(method.recipientId, method);
+    }
   }
-  return first;
+  return shown;
 }
 
 function storedRequest(mandateId: string, request: SigningRequest): NewSigningRequest {
@@ -259,8 +281,8 @@ export function createRecipientService(o: RecipientServiceOptions): RecipientSer
     }
     return o.db.tenant(context).transaction(async (tx) => {
       await payoutMethods.recordCheck(tx, method.id, storable);
-      const [again] = await payoutMethods.forRecipients(tx, [method.recipientId]);
-      return again ?? method;
+      const again = await payoutMethods.forRecipients(tx, [method.recipientId]);
+      return again.find((m) => m.id === method.id) ?? method;
     });
   }
 
@@ -333,6 +355,9 @@ export function createRecipientService(o: RecipientServiceOptions): RecipientSer
                     destination,
                     destinationCheck: check,
                     verified: false,
+                    // Entered by a caller of the project's own API, and allowed
+                    // on the mandate only once the owner signs the request below.
+                    addedBy: 'owner',
                   },
                   o.chain,
                 );
@@ -357,7 +382,7 @@ export function createRecipientService(o: RecipientServiceOptions): RecipientSer
       const found = await o.db.tenant(context).transaction(async (tx) => {
         const recipient = await recipients.get(tx, id);
         if (recipient === undefined) return undefined;
-        const [method] = await payoutMethods.forRecipients(tx, [recipient.id]);
+        const method = shownMethod(await payoutMethods.forRecipients(tx, [recipient.id]));
         return {
           recipient,
           method: method ?? null,
@@ -393,7 +418,7 @@ export function createRecipientService(o: RecipientServiceOptions): RecipientSer
           query.mandateId === undefined
             ? await recipients.listInProject(tx, page)
             : await recipients.list(tx, query.mandateId, page);
-        const first = firstByRecipient(
+        const shown = shownByRecipient(
           await payoutMethods.forRecipients(
             tx,
             found.items.map((recipient) => recipient.id),
@@ -402,7 +427,7 @@ export function createRecipientService(o: RecipientServiceOptions): RecipientSer
         return {
           items: found.items.map((recipient) => ({
             recipient,
-            method: first.get(recipient.id) ?? null,
+            method: shown.get(recipient.id) ?? null,
           })),
           next: found.next,
         };

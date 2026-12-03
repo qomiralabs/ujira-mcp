@@ -126,6 +126,7 @@ async function worldFor(name: string, contract: string, onChain: boolean): Promi
         destination,
         destinationCheck: { receivable: true },
         verified: false,
+        addedBy: 'owner',
       },
       adapter,
     );

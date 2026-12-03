@@ -7,15 +7,18 @@
 // widget, holding that token, can read what onboarding needs and save the
 // recipient's wallet, and nothing else.
 //
-// A wallet saved here is unproven. Proving it belongs to the recipient, and
-// marking it verified, is the wallet proof's job (wallet-proof.ts), which runs
-// on the same token after this.
+// A wallet saved here is unproven, and no payout goes to it until it is.
+// Proving it belongs to the recipient, and marking it verified, is the wallet
+// proof's job (wallet-proof.ts), which runs on the same token after this. A
+// recipient holds a few wallets at most, so a token cannot fill the table.
 
 import { callOptions, ChainError, type ChainAdapter } from '../chain/adapter.js';
 import {
   constraintViolation,
   embedSessions,
   embedSettings,
+  MAX_PAYOUT_METHODS_PER_RECIPIENT,
+  PayoutMethodRefusedError,
   payoutMethods,
   recipients,
   type Database,
@@ -35,6 +38,7 @@ export type EmbedErrorCode =
   | 'SESSION_NOT_FOUND'
   | 'METHOD_NOT_FOUND'
   | 'DESTINATION_INVALID'
+  | 'METHOD_LIMIT_REACHED'
   | 'RATE_LIMITED'
   | 'CHAIN_UNAVAILABLE';
 
@@ -126,6 +130,14 @@ const DESTINATION_CONSTRAINT = 'payout_methods_destination_per_recipient';
 
 function tenantOf(caller: EmbedCaller): ProjectContext {
   return { principalId: caller.principalId, projectId: caller.projectId };
+}
+
+function methodLimitReached(cause?: unknown): EmbedError {
+  return new EmbedError(
+    'METHOD_LIMIT_REACHED',
+    `a recipient can save at most ${String(MAX_PAYOUT_METHODS_PER_RECIPIENT)} wallets`,
+    cause === undefined ? {} : { cause },
+  );
 }
 
 function invalidDestination(message: string, reason?: DestinationProblem, cause?: unknown) {
@@ -280,10 +292,16 @@ export function createEmbedOnboardingService(o: EmbedServiceOptions): EmbedOnboa
           throw new EmbedError('RECIPIENT_SUSPENDED', 'payouts to this recipient are on hold');
         }
         const methods = await payoutMethods.forRecipients(tx, [recipientId]);
-        return methods.find((method) => method.destination === destination);
+        return {
+          saved: methods.find((method) => method.destination === destination),
+          full: methods.length >= MAX_PAYOUT_METHODS_PER_RECIPIENT,
+        };
       });
       // Saving the same wallet again, as a retry does, returns what was saved.
-      if (existing !== undefined) return existing;
+      if (existing.saved !== undefined) return existing.saved;
+      // Refused before the chain is asked, so a token used to fill the list
+      // costs nothing more once it is full. The database counts again below.
+      if (existing.full) throw methodLimitReached();
       const destinationCheck = await check(destination, correlationId);
       try {
         return await o.db
@@ -291,11 +309,14 @@ export function createEmbedOnboardingService(o: EmbedServiceOptions): EmbedOnboa
           .transaction((tx) =>
             payoutMethods.addWallet(
               tx,
-              { recipientId, destination, destinationCheck, verified: false },
+              { recipientId, destination, destinationCheck, verified: false, addedBy: 'recipient' },
               o.chain,
             ),
           );
       } catch (error) {
+        if (error instanceof PayoutMethodRefusedError && error.code === 'METHOD_LIMIT_REACHED') {
+          throw methodLimitReached(error);
+        }
         const violation = constraintViolation(error);
         if (violation?.kind !== 'unique' || violation.constraint !== DESTINATION_CONSTRAINT) {
           throw error;

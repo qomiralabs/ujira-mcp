@@ -288,7 +288,7 @@ export interface ChainAdapter {
 
 ### 7.2 Rails
 
-The existing `PayoutRail` stays. Its names become rail ids: `stellar.wallet` (today `usdc`) is the only product rail; `demo.sdp` lives in `src/demo`. A partner rail implements the same interface with `kind: 'partner'` and is enabled per network in the `rails` config table. Rail choice is config: the recipient's verified methods, filtered by the rails enabled for the network. No enabled rail for a recipient means the payout is `blocked` with `RECIPIENT_HAS_NO_METHOD`.
+The existing `PayoutRail` stays. Its names become rail ids: `stellar.wallet` (today `usdc`) is the only product rail; `demo.sdp` lives in `src/demo`. A partner rail implements the same interface with `kind: 'partner'` and is enabled per network in the `rails` config table. Rail choice is config: the recipient's verified methods, filtered by the rails enabled for the network. No enabled rail for a recipient means the payout is `blocked` with `RECIPIENT_HAS_NO_METHOD`. A method counts only when the recipient proved the wallet with a signature or the owner added it through the API (`payout_methods.added_by`); one saved through an embed token and not yet proven is never paid, and the database refuses a leg that names one (UJ014). A payout goes to the oldest method that counts. A recipient holds at most 5 methods (UJ013), so a leaked embed token cannot fill the table. Rows from before `added_by` count as the owner's when they were written in the transaction that created their recipient, which is how the owner's API adds them, and as the recipient's otherwise.
 
 ### 7.3 Payout states and legs
 
@@ -378,6 +378,7 @@ Errors share one envelope: `{ "error": { "code": "...", "message": "...", "reque
 | `API_KEY_LIMIT_REACHED`                               | 409      | the project already holds 20 active keys                                                                                               |
 | `PRINCIPAL_LIMIT_REACHED`                             | 409      | the wallet already owns as many principals as one wallet may, 3 by default                                                             |
 | `PROJECT_LIMIT_REACHED`                               | 409      | the principal already has as many projects as it may, 10 by default, Main included                                                     |
+| `PAYOUT_METHOD_LIMIT_REACHED`                         | 409      | the recipient already holds 5 payout methods, the most one may; a wallet saved before answers as it did                                |
 | `RECIPIENT_LABEL_TAKEN`                               | 409      | a recipient on the mandate has that label, any case                                                                                    |
 | `MANDATE_REFUSED`                                     | 409      | the mandate refuses the change; `details` names why                                                                                    |
 | `MANDATE_PRINCIPAL_MISMATCH`                          | 403      | import: the chain names another wallet as principal                                                                                    |

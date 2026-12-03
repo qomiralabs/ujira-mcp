@@ -17,6 +17,7 @@ const STATUSES = [
   'active',
   'suspended',
   'needs_wallet',
+  'unverified',
   'no_account',
   'no_trustline',
   'unchecked',
@@ -39,6 +40,12 @@ describe('recipient words', () => {
 
   it('sends a person without a wallet an invite, and checks a wallet that may get fixed', () => {
     expect(recipientWord({ status: 'needs_wallet', payable: false })).toMatchObject({
+      invite: true,
+      recheck: false,
+    });
+    // A wallet saved through an invite is paid only once the person proves it.
+    expect(recipientWord({ status: 'unverified', payable: false })).toMatchObject({
+      label: 'Not proven',
       invite: true,
       recheck: false,
     });

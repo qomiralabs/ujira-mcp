@@ -193,6 +193,15 @@ export const recipientPii = {
 
 export type PayoutMethodKind = 'stellar_wallet';
 
+// Who put a destination on file. The owner's word is as good as the allowlist
+// they sign for it; the recipient's, through an embed token anyone holding it
+// can use, counts only once the wallet has signed to prove it.
+export type PayoutMethodSource = 'owner' | 'recipient';
+
+// Room to correct a mistake or two, and a bound on what a leaked embed token
+// can write. The database holds the same number, UJ013.
+export const MAX_PAYOUT_METHODS_PER_RECIPIENT = 5;
+
 // What the chain last said about a destination. Only receivable can be paid.
 // unchecked is a row stored before destinations were checked on the way in.
 export type DestinationStatus = 'unchecked' | 'receivable' | 'no_account' | 'no_trustline';
@@ -205,6 +214,7 @@ export interface PayoutMethod {
   readonly destination: string;
   // When the recipient proved they control the destination, or null.
   readonly verifiedAt: Date | null;
+  readonly addedBy: PayoutMethodSource;
   readonly destinationStatus: DestinationStatus;
   // When the status was read from the chain; null only while unchecked.
   readonly checkedAt: Date | null;
@@ -247,17 +257,41 @@ export interface NewWalletMethod {
   readonly destinationCheck: DestinationCheck;
   // True when the recipient has just proved control of the destination.
   readonly verified: boolean;
+  readonly addedBy: PayoutMethodSource;
 }
 
-export type PayoutMethodRefusal = 'DESTINATION_NEEDS_MEMO';
+export type PayoutMethodRefusal = 'DESTINATION_NEEDS_MEMO' | 'METHOD_LIMIT_REACHED';
+
+const REFUSALS: Readonly<Record<PayoutMethodRefusal, string>> = {
+  DESTINATION_NEEDS_MEMO: 'the wallet rail sends no memo, and this destination requires one',
+  METHOD_LIMIT_REACHED: `a recipient has at most ${String(MAX_PAYOUT_METHODS_PER_RECIPIENT)} payout methods`,
+};
 
 export class PayoutMethodRefusedError extends Error {
   override readonly name = 'PayoutMethodRefusedError';
 
-  constructor(readonly code: PayoutMethodRefusal) {
-    super('the wallet rail sends no memo, and this destination requires one');
+  constructor(
+    readonly code: PayoutMethodRefusal,
+    options: { cause?: unknown } = {},
+  ) {
+    super(REFUSALS[code], options.cause === undefined ? undefined : { cause: options.cause });
   }
 }
+
+// A payout may go only where the recipient proved control or the owner
+// named the destination. The database refuses a leg anywhere else, UJ014.
+export function isTrustedMethod(method: Pick<PayoutMethod, 'verifiedAt' | 'addedBy'>): boolean {
+  return method.verifiedAt !== null || method.addedBy === 'owner';
+}
+
+// The method a payout goes to: the oldest trusted one, given methods oldest
+// first as forRecipients returns them. An unproven wallet the recipient saved
+// later never displaces it, and is never paid on its own.
+export function payoutMethodOf(methods: readonly PayoutMethod[]): PayoutMethod | undefined {
+  return methods.find(isTrustedMethod);
+}
+
+const METHOD_CAP_SQLSTATE = 'UJ013';
 
 function storable(check: DestinationCheck): StorableCheck {
   if (check.receivable) return check;
@@ -266,6 +300,15 @@ function storable(check: DestinationCheck): StorableCheck {
 }
 
 const METHODS: ReadonlySet<string> = new Set<PayoutMethodKind>(['stellar_wallet']);
+
+const SOURCES: ReadonlySet<string> = new Set<PayoutMethodSource>(['owner', 'recipient']);
+
+function payoutMethodSource(value: string): PayoutMethodSource {
+  if (!SOURCES.has(value)) {
+    throw new Error('a payout method row holds a source this code does not know');
+  }
+  return value as PayoutMethodSource;
+}
 
 function payoutMethodKind(value: string): PayoutMethodKind {
   if (!METHODS.has(value))
@@ -280,6 +323,7 @@ const methodColumns = [
   'method',
   'destination_address',
   'verified_at',
+  'added_by',
   'destination_status',
   'destination_checked_at',
   'created_at',
@@ -292,6 +336,7 @@ function toPayoutMethod(row: {
   method: string;
   destination_address: string;
   verified_at: Date | null;
+  added_by: string;
   destination_status: string;
   destination_checked_at: Date | null;
   created_at: Date;
@@ -303,6 +348,7 @@ function toPayoutMethod(row: {
     method: payoutMethodKind(row.method),
     destination: row.destination_address,
     verifiedAt: row.verified_at,
+    addedBy: payoutMethodSource(row.added_by),
     destinationStatus: destinationStatus(row.destination_status),
     checkedAt: row.destination_checked_at,
     createdAt: row.created_at,
@@ -318,7 +364,9 @@ export const payoutMethods = {
   // account or no trustline yet is kept: the recipient can fix that, and the
   // payout checks again before it is requested. The same destination twice for
   // one recipient is refused, 23505, and a recipient outside the transaction's
-  // project fails its key, 23503.
+  // project fails its key, 23503. A recipient that already has the most
+  // methods it may is refused with METHOD_LIMIT_REACHED, and the transaction
+  // cannot be used after that.
   addWallet: async (
     db: Tx,
     input: NewWalletMethod,
@@ -326,21 +374,30 @@ export const payoutMethods = {
   ): Promise<PayoutMethod> => {
     const destination = accounts.parseAccount(input.destination);
     const check = storable(input.destinationCheck);
-    const row = await db
-      .insertInto('ujira.payout_methods')
-      .values({
-        principal_id: CURRENT_PRINCIPAL,
-        project_id: CURRENT_PROJECT,
-        recipient_id: input.recipientId,
-        method: 'stellar_wallet',
-        destination_address: destination,
-        verified_at: input.verified ? sql<Date>`now()` : null,
-        destination_status: statusOfCheck(check),
-        destination_checked_at: sql<Date>`now()`,
-      })
-      .returning(methodColumns)
-      .executeTakeFirstOrThrow();
-    return toPayoutMethod(row);
+    const source = payoutMethodSource(input.addedBy);
+    try {
+      const row = await db
+        .insertInto('ujira.payout_methods')
+        .values({
+          principal_id: CURRENT_PRINCIPAL,
+          project_id: CURRENT_PROJECT,
+          recipient_id: input.recipientId,
+          method: 'stellar_wallet',
+          destination_address: destination,
+          verified_at: input.verified ? sql<Date>`now()` : null,
+          added_by: source,
+          destination_status: statusOfCheck(check),
+          destination_checked_at: sql<Date>`now()`,
+        })
+        .returning(methodColumns)
+        .executeTakeFirstOrThrow();
+      return toPayoutMethod(row);
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code === METHOD_CAP_SQLSTATE) {
+        throw new PayoutMethodRefusedError('METHOD_LIMIT_REACHED', { cause: error });
+      }
+      throw error;
+    }
   },
 
   get: async (db: Tx, id: string): Promise<PayoutMethod | undefined> => {

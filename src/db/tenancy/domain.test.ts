@@ -129,6 +129,7 @@ async function rows(context: ProjectContext): Promise<Rows> {
         destination: testAccount(),
         destinationCheck: { receivable: true },
         verified: false,
+        addedBy: 'owner',
       },
       testAccounts,
     );
@@ -393,6 +394,7 @@ const cases: Record<string, () => Promise<void>> = {
             destination: testAccount(),
             destinationCheck: { receivable: true },
             verified: true,
+            addedBy: 'owner',
           },
           testAccounts,
         ),

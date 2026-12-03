@@ -109,6 +109,7 @@ async function recipientOn(p: Project, mandateId: string, label: string, wallet:
             destination: testAccount(),
             destinationCheck: { receivable: true },
             verified: false,
+            addedBy: 'owner',
           },
           accounts,
         )

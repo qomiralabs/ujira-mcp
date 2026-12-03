@@ -234,6 +234,12 @@ export function embedWidgetApiError(error: unknown): unknown {
         ...(error.reason === undefined ? {} : { reason: error.reason }),
         cause: error,
       });
+    case 'METHOD_LIMIT_REACHED':
+      return new ApiError(
+        'PAYOUT_METHOD_LIMIT_REACHED',
+        'This recipient has saved as many wallets as it may',
+        { cause: error },
+      );
     case 'CHAIN_UNAVAILABLE':
       return new ApiError('CHAIN_UNAVAILABLE', 'The chain did not answer in time; try again', {
         cause: error,
@@ -280,13 +286,20 @@ export function embedWidgetRoutes(o: EmbedWidgetRouteOptions): Route[] {
     operationId: 'addEmbedPayoutMethod',
     summary: "Save the recipient's wallet",
     description:
-      'Takes an embed token, for its own recipient only. The wallet is checked and saved unproven; the wallet proof comes next. Saving the same wallet again returns it. An address that needs a memo is refused with the reason MEMO_UNSUPPORTED, since a wallet payout sends none.',
+      'Takes an embed token, for its own recipient only. The wallet is checked and saved unproven, and no payout goes to it until the wallet proof that comes next. Saving the same wallet again returns it. An address that needs a memo is refused with the reason MEMO_UNSUPPORTED, since a wallet payout sends none. A recipient may hold five wallets; past that a new one answers PAYOUT_METHOD_LIMIT_REACHED.',
     tags: ['embed'],
     params: recipientParams,
     body: addMethodBody,
     status: 201,
     response: savedMethodSchema,
-    errors: [...TOKEN_ERRORS, 'NOT_FOUND', 'FORBIDDEN', 'DESTINATION_INVALID', 'CHAIN_UNAVAILABLE'],
+    errors: [
+      ...TOKEN_ERRORS,
+      'NOT_FOUND',
+      'FORBIDDEN',
+      'DESTINATION_INVALID',
+      'PAYOUT_METHOD_LIMIT_REACHED',
+      'CHAIN_UNAVAILABLE',
+    ],
     handler: async ({ params, body }, c) => {
       const caller = await o.authenticate(c);
       if (body.method !== WALLET_METHOD) {

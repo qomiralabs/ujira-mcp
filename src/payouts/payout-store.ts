@@ -7,6 +7,7 @@
 
 import {
   mandates,
+  payoutMethodOf,
   payoutMethods,
   payouts,
   recipients,
@@ -24,7 +25,7 @@ export function databasePayoutStore(db: Database, jobs: PayoutJobQueue): PayoutS
         if (mandate === undefined || recipient?.mandateId !== mandate.id) {
           return { mandate, recipient: undefined, method: null };
         }
-        const [method] = await payoutMethods.forRecipients(tx, [recipient.id]);
+        const method = payoutMethodOf(await payoutMethods.forRecipients(tx, [recipient.id]));
         return { mandate, recipient, method: method ?? null };
       }),
 

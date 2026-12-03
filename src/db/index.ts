@@ -199,6 +199,9 @@ export {
   type NewMandate,
 } from './repositories/mandates.js';
 export {
+  isTrustedMethod,
+  MAX_PAYOUT_METHODS_PER_RECIPIENT,
+  payoutMethodOf,
   payoutMethods,
   PayoutMethodRefusedError,
   recipientPii,
@@ -210,6 +213,7 @@ export {
   type PayoutMethod,
   type PayoutMethodKind,
   type PayoutMethodRefusal,
+  type PayoutMethodSource,
   type Recipient,
   type RecipientStatus,
   type SealedEmail,

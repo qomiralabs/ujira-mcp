@@ -394,8 +394,47 @@ describe('recipients as the web role serves them', () => {
       body,
     });
     expect(again.json?.['id']).toBe(saved.json?.['id']);
+    // Saved through the token and not proven: shown, and not paid.
     const detail = await request('GET', `/v1/recipients/${recipientId}`, { key });
-    expect(detail.json?.['recipient']).toMatchObject({ payable: true });
+    expect(detail.json?.['recipient']).toMatchObject({ status: 'unverified', payable: false });
+    const quoted = await request('POST', '/v1/payouts/quote', {
+      key: await keyFor(alice, ['payouts:read']),
+      body: {
+        mandateId: alice.mandateId,
+        recipientId,
+        amount: { amount: '1000000', asset: 'USDC', network: TESTNET, scale: 7 },
+      },
+    });
+    expect(quoted.json).toMatchObject({
+      decision: 'blocked',
+      blockedBy: 'RECIPIENT_HAS_NO_METHOD',
+    });
+
+    // A token can save a few wallets for its recipient, and no more.
+    for (let saves = 1; saves < 5; saves += 1) {
+      const more = await request('POST', `/v1/embed/recipients/${recipientId}/methods`, {
+        key: token,
+        origin: ORIGIN,
+        body: {
+          method: 'stellar_wallet',
+          destination: { network: TESTNET, address: receivable() },
+        },
+      });
+      expect(more.status).toBe(201);
+    }
+    const sixth = await request('POST', `/v1/embed/recipients/${recipientId}/methods`, {
+      key: token,
+      origin: ORIGIN,
+      body: { method: 'stellar_wallet', destination: { network: TESTNET, address: receivable() } },
+    });
+    expect([sixth.status, codeOf(sixth)]).toEqual([409, 'PAYOUT_METHOD_LIMIT_REACHED']);
+    // A retry of one already saved still answers with it.
+    const retried = await request('POST', `/v1/embed/recipients/${recipientId}/methods`, {
+      key: token,
+      origin: ORIGIN,
+      body,
+    });
+    expect(retried.json?.['id']).toBe(saved.json?.['id']);
 
     // Not another recipient, not from a page the project did not allow, not as a key.
     const elsewhere = await request('POST', `/v1/embed/recipients/${otherId}/methods`, {

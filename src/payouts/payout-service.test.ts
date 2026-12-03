@@ -220,6 +220,7 @@ beforeEach(() => {
     method: 'stellar_wallet',
     destination,
     verifiedAt: null,
+    addedBy: 'owner',
     destinationStatus: 'receivable',
     checkedAt: CREATED,
     createdAt: CREATED,
@@ -485,6 +486,30 @@ describe('create', () => {
       code: 'RECIPIENT_HAS_NO_METHOD',
     });
     expect(store.written).toHaveLength(0);
+  });
+
+  it('never pays a wallet the recipient saved and did not prove, whatever the store hands it', async () => {
+    if (store.method === null) throw new Error('fixture');
+    store.method = { ...store.method, addedBy: 'recipient', verifiedAt: null };
+    const asked = rpc.calls.length;
+    expect(await service().quote(CONTEXT, createInput(), 'r')).toMatchObject({
+      decision: 'blocked',
+      blockedBy: LOCAL_BLOCKS.noMethod,
+    });
+    await expect(service().create(CONTEXT, createInput(), 'r')).rejects.toMatchObject({
+      code: 'RECIPIENT_HAS_NO_METHOD',
+    });
+    expect(store.written).toHaveLength(0);
+    expect(rpc.calls.length).toBe(asked);
+  });
+
+  it('pays a wallet the recipient proved, and one the owner added unproven', async () => {
+    if (store.method === null) throw new Error('fixture');
+    const saved = store.method;
+    store.method = { ...saved, addedBy: 'recipient', verifiedAt: CREATED };
+    expect((await service().quote(CONTEXT, createInput(), 'r')).decision).toBe('allowed');
+    store.method = { ...saved, addedBy: 'owner', verifiedAt: null };
+    expect((await service().quote(CONTEXT, createInput(), 'r')).decision).toBe('allowed');
   });
 
   it('finds the first payout on a retry without asking the chain again', async () => {

@@ -126,6 +126,7 @@ async function world(context: ProjectContext, name: string, contract: string): P
         destination: wallet().publicKey(),
         destinationCheck: { receivable: true },
         verified: true,
+        addedBy: 'owner',
       },
       adapter,
     );

@@ -86,6 +86,7 @@ const payStatusSchema = z.enum([
   'active',
   'suspended',
   'needs_wallet',
+  'unverified',
   'no_account',
   'no_trustline',
   'unchecked',
@@ -240,7 +241,7 @@ export function recipientRoutes(o: RecipientRouteOptions): Route[] {
     operationId: 'listRecipients',
     summary: 'List recipients',
     description:
-      "The project's recipients in a stable order, optionally of one mandate. Emails are never listed.",
+      "The project's recipients in a stable order, optionally of one mandate. Emails are never listed. A payout goes to the oldest wallet the recipient proved or the project added; a recipient whose only wallets were saved through an invite and not yet proven reads as unverified and is not payable.",
     tags: ['recipients'],
     query: listQuery,
     response: z

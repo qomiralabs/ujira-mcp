@@ -51,6 +51,7 @@ function method(recipientId: string, over: Partial<PayoutMethod> = {}): PayoutMe
     method: 'stellar_wallet',
     destination: WALLET,
     verifiedAt: null,
+    addedBy: 'owner',
     destinationStatus: 'receivable',
     checkedAt: CREATED,
     createdAt: CREATED,
@@ -126,12 +127,14 @@ function harness(
       calls.lists.push(query);
       const first = recipient({ label: 'One' });
       const second = recipient({ label: 'Two' });
+      const third = recipient({ label: 'Three' });
       return Promise.resolve({
         items: [
           { recipient: first, method: method(first.id, { destinationStatus: 'no_trustline' }) },
           { recipient: second, method: null },
+          { recipient: third, method: method(third.id, { addedBy: 'recipient' }) },
         ],
-        next: second.id,
+        next: third.id,
       });
     },
     ...over,
@@ -281,6 +284,8 @@ describe('GET /v1/recipients', () => {
     expect(body.items.map((item) => [item['status'], item['payable'], item['address']])).toEqual([
       ['no_trustline', false, 'GBT7...I3DT'],
       ['needs_wallet', false, null],
+      // Saved through an invite and not proven: shown, and not payable.
+      ['unverified', false, 'GBT7...I3DT'],
     ]);
     expect(body.items.every((item) => !('email' in item))).toBe(true);
     expect(typeof body.nextCursor).toBe('string');

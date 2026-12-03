@@ -133,6 +133,7 @@ async function holdings(context: ProjectContext): Promise<Holdings> {
         destination: testAccount(),
         destinationCheck: { receivable: true },
         verified: false,
+        addedBy: 'owner',
       },
       testAccounts,
     );

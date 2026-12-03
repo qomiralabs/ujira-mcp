@@ -31,6 +31,14 @@ const WORDS: Record<string, RecipientWord> = {
     recheck: false,
     invite: true,
   },
+  unverified: {
+    label: 'Not proven',
+    tone: 'waiting',
+    why: 'They saved a wallet but have not proven it is theirs.',
+    todo: 'Send them an invite link to prove it.',
+    recheck: false,
+    invite: true,
+  },
   no_account: {
     label: 'Wallet not open',
     tone: 'blocked',

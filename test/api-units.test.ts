@@ -46,6 +46,7 @@ describe('error codes', () => {
       API_KEY_LIMIT_REACHED: 409,
       PRINCIPAL_LIMIT_REACHED: 409,
       PROJECT_LIMIT_REACHED: 409,
+      PAYOUT_METHOD_LIMIT_REACHED: 409,
       AGENT_KEY_MISSING: 409,
       MANDATE_TAKEN: 409,
       SIGNING_REQUEST_USED: 409,
@@ -68,7 +69,7 @@ describe('error codes', () => {
       CHAIN_UNAVAILABLE: 503,
       DB_UNAVAILABLE: 503,
     });
-    expect(API_ERROR_CODES).toHaveLength(39);
+    expect(API_ERROR_CODES).toHaveLength(40);
     expect(new ApiError('RATE_LIMITED', 'slow down').status).toBe(429);
   });
 

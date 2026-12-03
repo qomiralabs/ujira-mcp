@@ -120,6 +120,7 @@ function harness(
         method: 'stellar_wallet',
         destination: destination.address,
         verifiedAt: null,
+        addedBy: 'recipient',
         destinationStatus: 'receivable',
         checkedAt: new Date(),
         createdAt: new Date(),
@@ -382,10 +383,11 @@ describe('POST /v1/embed/recipients/{id}/methods', () => {
     expect(added).toEqual([]);
   });
 
-  it('answers a chain outage and a recipient on hold with their codes', async () => {
+  it('answers a chain outage, a recipient on hold and a full wallet list with their codes', async () => {
     for (const [code, status, wire] of [
       ['CHAIN_UNAVAILABLE', 503, 'CHAIN_UNAVAILABLE'],
       ['RECIPIENT_SUSPENDED', 403, 'FORBIDDEN'],
+      ['METHOD_LIMIT_REACHED', 409, 'PAYOUT_METHOD_LIMIT_REACHED'],
     ] as const) {
       const h = harness({ addWallet: () => Promise.reject(new EmbedError(code, 'x')) });
       const answer = await h.send(

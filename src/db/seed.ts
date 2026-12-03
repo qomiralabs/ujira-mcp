@@ -479,6 +479,7 @@ async function fillProject(
             destination: DEV_SEED_ACCOUNTS[wallet.account],
             destinationCheck: wallet.check,
             verified: wallet.verified,
+            addedBy: 'owner',
           },
           accounts,
         );

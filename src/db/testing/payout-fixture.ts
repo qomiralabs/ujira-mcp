@@ -94,6 +94,7 @@ export async function payoutWorld(
           destination,
           destinationCheck: { receivable: true },
           verified: true,
+          addedBy: 'owner',
         },
         testAccounts,
       );

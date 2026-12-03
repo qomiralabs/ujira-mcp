@@ -33,7 +33,11 @@ import {
   type TestDatabase,
 } from '../../db/testing/index.js';
 import { createSealer } from '../../keys/sealer.js';
-import { createRecipientService, emailAssociatedData } from '../../payouts/recipients.js';
+import {
+  createRecipientService,
+  emailAssociatedData,
+  maskAddress,
+} from '../../payouts/recipients.js';
 import { createV1App } from '../app.js';
 import { errorEnvelopeSchema } from '../errors.js';
 import { recipientRoutes } from './recipients.js';
@@ -534,6 +538,58 @@ describe('GET /v1/recipients', () => {
     const ids = (all.body as { items: { id: string }[] }).items.map((item) => item.id);
     expect(ids).toEqual([...seen].sort());
   });
+
+  it('shows the wallet a payout would go to, and an unproven invite wallet as unverified', async () => {
+    const tenant = aSecond.context;
+    const saved = wallet();
+    const owners = wallet();
+    const add = (recipientId: string, destination: string, addedBy: 'owner' | 'recipient') =>
+      db.tenant(tenant).transaction(async (tx) =>
+        payoutMethods.addWallet(
+          tx,
+          {
+            recipientId,
+            destination,
+            destinationCheck: { receivable: true },
+            verified: false,
+            addedBy,
+          },
+          adapter,
+        ),
+      );
+    const person = (label: string) =>
+      db.tenant(tenant).transaction(async (tx) =>
+        recipients.create(tx, {
+          mandateId: aSecond.mandateId,
+          label,
+          recipientRef: randomBytes(32).toString('hex'),
+        }),
+      );
+    const both = await person(`Both ${randomUUID().slice(0, 6)}`);
+    await add(both.id, saved, 'recipient');
+    await add(both.id, owners, 'owner');
+    const invited = await person(`Invited ${randomUUID().slice(0, 6)}`);
+    await add(invited.id, wallet(), 'recipient');
+
+    const app = appFor(tenant);
+    const listed = await app.send(`/v1/recipients?mandateId=${aSecond.mandateId}&limit=100`);
+    const items = (listed.body as { items: { id: string; status: string; address: string }[] })
+      .items;
+    expect(items.find((item) => item.id === both.id)).toMatchObject({
+      status: 'active',
+      address: maskAddress(owners),
+    });
+    expect(items.find((item) => item.id === invited.id)).toMatchObject({
+      status: 'unverified',
+      payable: false,
+    });
+    expect((await app.send(`/v1/recipients/${both.id}`)).body).toMatchObject({
+      recipient: { status: 'active', address: maskAddress(owners) },
+    });
+    expect((await app.send(`/v1/recipients/${invited.id}`)).body).toMatchObject({
+      recipient: { status: 'unverified', payable: false },
+    });
+  });
 });
 
 // Every route as tenant A against the rows of A's other project and of
@@ -567,6 +623,7 @@ describe('across tenants', () => {
             destination: wallet(),
             destinationCheck: { receivable: true },
             verified: false,
+            addedBy: 'owner',
           },
           adapter,
         );

@@ -19,14 +19,15 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import { callOptions, ChainError, type ChainAdapter, type PayoutIntent } from '../chain/adapter.js';
-import type {
-  CreatedPayout,
-  Mandate,
-  NewPayout,
-  PayoutMethod,
-  ProjectContext,
-  Recipient,
-  StorableCheck,
+import {
+  isTrustedMethod,
+  type CreatedPayout,
+  type Mandate,
+  type NewPayout,
+  type PayoutMethod,
+  type ProjectContext,
+  type Recipient,
+  type StorableCheck,
 } from '../db/index.js';
 import { payoutIdFor, taskRefFor } from '../ids.js';
 import { logLine, type Log } from '../log.js';
@@ -123,7 +124,8 @@ export interface PayoutTarget {
   readonly mandate: Mandate | undefined;
   // Undefined also when the recipient is on another mandate.
   readonly recipient: Recipient | undefined;
-  // The oldest wallet on file, the one a payout goes to.
+  // The oldest wallet the recipient proved or the owner added, the one a
+  // payout goes to. Null when there is none, even if an unproven one is saved.
   readonly method: PayoutMethod | null;
 }
 
@@ -276,7 +278,10 @@ export function createPayoutService(o: PayoutServiceOptions): PayoutService {
         'the mandate is on a network not served here',
       );
     }
-    return { mandate: target.mandate, recipient: target.recipient, method: target.method, amount };
+    // Checked here as well as by the store, so no store can hand this an
+    // unproven wallet the recipient saved and have it paid.
+    const method = target.method !== null && isTrustedMethod(target.method) ? target.method : null;
+    return { mandate: target.mandate, recipient: target.recipient, method, amount };
   }
 
   // A destination that could not receive when it was last read is read

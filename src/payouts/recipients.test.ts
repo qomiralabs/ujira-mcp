@@ -34,6 +34,7 @@ function wallet(destinationStatus: PayoutMethod['destinationStatus']): PayoutMet
     method: 'stellar_wallet',
     destination: 'GBT7ITQKEX3Z2YWIYLPRQ5W3JLA2TJ3JTABB765ZYNG7VLX5YYUPI3DT',
     verifiedAt: null,
+    addedBy: 'owner',
     destinationStatus,
     checkedAt: destinationStatus === 'unchecked' ? null : new Date(0),
     createdAt: new Date(0),
@@ -55,6 +56,22 @@ describe('payStatus', () => {
   it('needs a wallet before anything can be paid', () => {
     expect(payStatus({ recipient, method: null })).toBe('needs_wallet');
     expect(isPayable({ recipient, method: null })).toBe(false);
+  });
+
+  it('reads a wallet saved through an invite and not proven as unverified, whatever the chain says', () => {
+    const saved: PayoutMethod = { ...wallet('receivable'), addedBy: 'recipient' };
+    expect(payStatus({ recipient, method: saved })).toBe('unverified');
+    expect(isPayable({ recipient, method: saved })).toBe(false);
+    const proven = { ...saved, verifiedAt: new Date(0) };
+    expect(payStatus({ recipient, method: proven })).toBe('active');
+    expect(payStatus({ recipient, method: { ...proven, destinationStatus: 'no_trustline' } })).toBe(
+      'no_trustline',
+    );
+    // The owner's own entry needs no proof; the allowlist they sign is theirs.
+    expect(payStatus({ recipient, method: wallet('receivable') })).toBe('active');
+    expect(payStatus({ recipient: { ...recipient, status: 'suspended' }, method: saved })).toBe(
+      'suspended',
+    );
   });
 
   it('puts a suspension before any wallet state', () => {

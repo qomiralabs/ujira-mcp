@@ -279,6 +279,7 @@ export interface PayoutMethodsTable {
   readonly created_at: Generated<Date>;
   readonly destination_status: Generated<string>;
   readonly destination_checked_at: NullableTimestamp;
+  readonly added_by: Generated<string>;
 }
 
 export interface SigningRequestsTable {
@@ -743,6 +744,7 @@ export const SCHEMA_COLUMNS = {
     created_at: true,
     destination_status: true,
     destination_checked_at: true,
+    added_by: true,
   },
   'ujira.signing_requests': {
     principal_id: true,

@@ -1019,6 +1019,7 @@ const cases: Record<string, () => Promise<void>> = {
           destination: testAccount(),
           destinationCheck: { receivable: true },
           verified: true,
+          addedBy: 'owner',
         },
         testAccounts,
       ),

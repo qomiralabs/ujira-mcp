@@ -208,6 +208,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: scripts/lint-migrations.sh
 
+      # The pre-deploy check for migrations the start step cannot run must
+      # list them and fail, and pass a release without one.
+      - name: Test the bootstrap migration check
+        if: ${{ !cancelled() }}
+        run: scripts/migrations-needing-bootstrap.test.sh
+
   # Every migration up, down and up again, then the job queue install, on the
   # pinned Postgres image, run the way the Render database is migrated: by a
   # login that is not a superuser, with CREATEROLE and CREATEDB and no

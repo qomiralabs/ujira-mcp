@@ -76,6 +76,12 @@ export interface StellarNetworkPort {
   friendbot(address: string): Promise<void>;
   latestLedger(): Promise<number>;
   /**
+   * Entries by key with their time to live. Optional, so a port that never
+   * looks at rent need not answer it; without it the adapter cannot renew
+   * shared contract entries before a sponsored transaction.
+   */
+  ledgerEntries?(keys: readonly xdr.LedgerKey[]): Promise<LedgerEntriesRead>;
+  /**
    * A transaction from the full history, or null when the network never had
    * it. Optional, so a port that only sends need not keep history; receipts
    * cannot be checked without it.

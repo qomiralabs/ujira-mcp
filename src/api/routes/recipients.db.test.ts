@@ -259,12 +259,17 @@ describe('POST /v1/recipients', () => {
     expect(found).toBeUndefined();
   });
 
-  it('refuses an address that is not an account, before any chain call', async () => {
+  // Pinned keys, one of them ending in A, so the address really changes on
+  // every run rather than one run in 32.
+  it.each([
+    ['typo-51', testSigner('typo-51').publicKey],
+    ['typo-1', testSigner('typo-1').publicKey],
+  ])('refuses an address that is not an account, before any chain call (%s)', async (_, key) => {
     const calls = network.calls.length;
     const answer = await appFor(a.context).post({
       mandateId: a.mandateId,
       label: 'Typo',
-      address: `${wallet().slice(0, -1)}A`,
+      address: `${key.slice(0, -1)}A`,
     });
     expect(answer.status).toBe(400);
     expect(errorEnvelopeSchema.parse(answer.body).error.details).toEqual([

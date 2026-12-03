@@ -28,10 +28,14 @@ import { EngineError } from '../errors.js';
 
 /** About one day of ledgers at five seconds each. */
 const LEDGERS_PER_DAY = 17_280;
+const LEDGER_SECONDS = 5;
 
 export interface KeepAliveSettings {
   readonly enabled: boolean;
-  /** An entry with fewer ledgers left than this is extended. */
+  /**
+   * An entry with fewer ledgers left than this is extended. Entries every
+   * mandate shares are kept on a higher line, see sharedThresholdLedgers.
+   */
   readonly thresholdLedgers: number;
   /** How many ledgers ahead an extended entry then lives. */
   readonly extendToLedgers: number;
@@ -117,7 +121,10 @@ export interface KeepAliveOptions {
   /** Every mandate to consider, asked afresh on each run. */
   readonly mandates: () => readonly KeepAliveMandate[];
   readonly status: (contract: string) => Promise<MandateStatus>;
-  /** Contracts every mandate depends on, such as the factory: instance and code only. */
+  /**
+   * Contracts every mandate depends on, such as the factory: instance and
+   * code only, kept on the shared line.
+   */
   readonly shared?: readonly string[];
   /** Pays for extensions and restores. Without it a run only reads and reports. */
   readonly payer?: TxSigner;
@@ -176,6 +183,15 @@ const ARCHIVED_MESSAGE =
   "Some of this mandate's ledger entries are archived on the network. Its next transaction restores them first, at a higher fee.";
 
 export class MandateKeepAlive {
+  /**
+   * Where entries every mandate shares are renewed: the shared contracts'
+   * instance and code, and the code of every mandate, which is one Wasm they
+   * all run. The contracts extend these inside whatever transaction finds
+   * them under 30 days, and a sponsored prepare renews them a day before
+   * that, both on some user's path. One pass interval above the prepare's
+   * line, a pass on schedule always gets there first.
+   */
+  readonly sharedThresholdLedgers: number;
   private readonly o: KeepAliveOptions;
   private readonly warnings = new Map<string, MandateWarning>();
   private cursor = 0;
@@ -188,6 +204,17 @@ export class MandateKeepAlive {
       throw new EngineError(
         'config_invalid',
         `UJIRA_KEEPALIVE_EXTEND_TO_LEDGERS is above the network's ${String(options.keeper.maxExtendLedgers)}`,
+      );
+    }
+    const { settings, keeper } = options;
+    this.sharedThresholdLedgers = Math.max(
+      settings.thresholdLedgers,
+      keeper.sharedRenewBelowLedgers + Math.ceil(settings.intervalSeconds / LEDGER_SECONDS),
+    );
+    if (settings.extendToLedgers <= this.sharedThresholdLedgers) {
+      throw new EngineError(
+        'config_invalid',
+        `UJIRA_KEEPALIVE_EXTEND_TO_LEDGERS must be above ${String(this.sharedThresholdLedgers)}, where shared entries are renewed`,
       );
     }
     this.o = options;
@@ -282,13 +309,14 @@ export class MandateKeepAlive {
     contract: string,
     asset: string | null,
     recipients: readonly AllowEntry[],
+    shared = false,
   ): Promise<void> {
     const read = await this.o.keeper.entries({ contract, asset, recipients }, this.opts(contract));
     t.checked += 1;
     const archived = read.entries.filter((e) => e.state === 'archived');
-    const lapsing = read.entries.filter(
-      (e) => e.state === 'live' && e.ledgersLeft < this.o.settings.thresholdLedgers,
-    );
+    const threshold = (e: KeptEntry) =>
+      shared || e.kind === 'code' ? this.sharedThresholdLedgers : this.o.settings.thresholdLedgers;
+    const lapsing = read.entries.filter((e) => e.state === 'live' && e.ledgersLeft < threshold(e));
     if (archived.length > 0) {
       t.archived += archived.length;
       this.o.log(
@@ -328,7 +356,7 @@ export class MandateKeepAlive {
     // One payer, one sequence number: everything here runs one at a time.
     for (const contract of this.o.shared ?? []) {
       try {
-        await this.keep(t, contract, null, []);
+        await this.keep(t, contract, null, [], true);
       } catch (error) {
         t.failed += 1;
         this.o.log(`event=mandate_keepalive_failed contract=${contract} error=${codeOf(error)}`);

@@ -48,6 +48,7 @@ type Row = { kind: KeptEntryKind; state: KeptEntry['state']; ledgersLeft: number
 /** Entries by contract, changed by what is sent, as the network would change them. */
 class FakeKeeper implements EntryKeeper {
   readonly maxExtendLedgers = 3_110_399;
+  readonly sharedRenewBelowLedgers = 31 * DAY;
   rows = new Map<string, Map<string, Row>>();
   reads: KeepAliveTarget[] = [];
   sent: { action: 'extend' | 'restore'; ids: string[]; ledgers?: number }[] = [];
@@ -157,8 +158,9 @@ describe('MandateKeepAlive', () => {
 
     const run = await keepAlive.runOnce();
 
-    expect(keeper.sent).toEqual([{ action: 'extend', ids: ['i', 'b'], ledgers: 60 * DAY }]);
-    expect(run).toMatchObject({ checked: 1, extended: 2, restored: 0, archived: 0, deferred: 0 });
+    // The code is the Wasm every mandate runs, so it is kept on the shared line.
+    expect(keeper.sent).toEqual([{ action: 'extend', ids: ['i', 'c', 'b'], ledgers: 60 * DAY }]);
+    expect(run).toMatchObject({ checked: 1, extended: 3, restored: 0, archived: 0, deferred: 0 });
     expect(run.transactions).toHaveLength(1);
     expect(keeper.reads[0]).toEqual({
       contract: M1,
@@ -166,7 +168,7 @@ describe('MandateKeepAlive', () => {
       recipients: [{ recipientRef: REF, destination: DEST }],
     });
     expect(lines).toContain(
-      `event=mandate_entry_extended contract=${M1} kinds=instance,balance count=2 ledgers=${String(60 * DAY)} tx=${run.transactions[0] ?? ''}`,
+      `event=mandate_entry_extended contract=${M1} kinds=instance,code,balance count=3 ledgers=${String(60 * DAY)} tx=${run.transactions[0] ?? ''}`,
     );
     expect(keepAlive.warningsFor(M1)).toEqual([]);
   });
@@ -182,9 +184,9 @@ describe('MandateKeepAlive', () => {
     );
     expect(keeper.sent.map((s) => [s.action, s.ids])).toEqual([
       ['restore', [`${M1}:allowed`, `${M1}:daily`]],
-      ['extend', [`${M1}:instance`, `${M1}:balance`, `${M1}:allowed`, `${M1}:daily`]],
+      ['extend', [`${M1}:instance`, `${M1}:code`, `${M1}:balance`, `${M1}:allowed`, `${M1}:daily`]],
     ]);
-    expect(run).toMatchObject({ archived: 2, restored: 2, extended: 4 });
+    expect(run).toMatchObject({ archived: 2, restored: 2, extended: 5 });
     expect(keepAlive.warningsFor(M1)).toEqual([]);
   });
 
@@ -195,7 +197,7 @@ describe('MandateKeepAlive', () => {
     const run = await keepAlive.runOnce();
 
     expect(keeper.sent).toEqual([]);
-    expect(run).toMatchObject({ archived: 2, restored: 0, extended: 0, deferred: 4 });
+    expect(run).toMatchObject({ archived: 2, restored: 0, extended: 0, deferred: 5 });
     expect(lines.some((l) => l.startsWith('event=mandate_entry_archived'))).toBe(true);
     expect(lines.at(-1)).toMatch(/^event=mandate_keepalive_run .* payer=none$/);
     expect(keepAlive.warningsFor(M1)).toEqual([
@@ -277,10 +279,70 @@ describe('MandateKeepAlive', () => {
 
   it('keeps the shared factory alive with no asset and no recipients', async () => {
     const { keeper, keepAlive } = world({ shared: [FACTORY], mandates: () => [] });
-    keeper.set(FACTORY, { f: live('instance', 2), g: live('code', 25) });
+    keeper.set(FACTORY, { f: live('instance', 2), g: live('code', 40) });
     await keepAlive.runOnce();
     expect(keeper.reads).toEqual([{ contract: FACTORY, asset: null, recipients: [] }]);
     expect(keeper.sent).toEqual([{ action: 'extend', ids: ['f'], ledgers: 60 * DAY }]);
+  });
+
+  // A sponsored prepare renews shared entries below 31 days, a day before the
+  // contracts would extend them inside a user's transaction. The pass renews
+  // them one interval earlier still, so neither ever has to.
+  it('renews shared entries a pass interval above the line a sponsored prepare renews at', async () => {
+    const { keeper, keepAlive } = world({ shared: [FACTORY], mandates: () => [] });
+    expect(keepAlive.sharedThresholdLedgers).toBe(32 * DAY);
+    keeper.set(FACTORY, {
+      f: live('instance', 25),
+      g: live('code', 31.5),
+      h: live('instance', 32),
+      k: live('code', 40),
+    });
+    await keepAlive.runOnce();
+    expect(keeper.sent).toEqual([{ action: 'extend', ids: ['f', 'g'], ledgers: 60 * DAY }]);
+  });
+
+  it('keeps the shared line above the prepare line whatever the interval', async () => {
+    const { keeper, keepAlive } = world({
+      shared: [FACTORY],
+      mandates: () => [],
+      settings: { ...settings, intervalSeconds: 3 * 86_400 },
+    });
+    expect(keepAlive.sharedThresholdLedgers).toBe(34 * DAY);
+    keeper.set(FACTORY, { f: live('instance', 33.5), g: live('code', 34) });
+    await keepAlive.runOnce();
+    expect(keeper.sent).toEqual([{ action: 'extend', ids: ['f'], ledgers: 60 * DAY }]);
+    // A threshold set higher than the shared line raises it too.
+    const high = world({ settings: { ...settings, thresholdLedgers: 40 * DAY } });
+    expect(high.keepAlive.sharedThresholdLedgers).toBe(40 * DAY);
+  });
+
+  it('leaves a mandate entry of its own with 25 days left alone at the default settings', async () => {
+    const { keeper, keepAlive } = world();
+    keeper.set(M1, {
+      i: live('instance', 25),
+      b: live('balance', 25),
+      a: live('allowed', 25),
+      d: live('daily', 25),
+      c: live('code', 40),
+    });
+    const run = await keepAlive.runOnce();
+    expect(keeper.sent).toEqual([]);
+    expect(run).toMatchObject({ checked: 1, extended: 0 });
+  });
+
+  it('restores an archived shared entry and extends it past the shared line', async () => {
+    const { keeper, lines, keepAlive } = world({ shared: [FACTORY], mandates: () => [] });
+    keeper.set(FACTORY, { f: archived('instance'), g: live('code', 40) });
+    const run = await keepAlive.runOnce();
+    expect(keeper.sent).toEqual([
+      { action: 'restore', ids: ['f'] },
+      { action: 'extend', ids: ['f'], ledgers: 60 * DAY },
+    ]);
+    expect(run).toMatchObject({ archived: 1, restored: 1, extended: 1 });
+    expect(lines).toContain(
+      `event=mandate_entry_archived contract=${FACTORY} kinds=instance count=1`,
+    );
+    expect(keepAlive.warningsFor(FACTORY)).toEqual([]);
   });
 
   it('passes over revoked or expired mandates and drops their warning', async () => {
@@ -365,6 +427,16 @@ describe('MandateKeepAlive', () => {
     expect(
       () => world({ settings: { ...settings, extendToLedgers: 3_110_400 } }).keepAlive,
     ).toThrow(/UJIRA_KEEPALIVE_EXTEND_TO_LEDGERS/);
+  });
+
+  it('refuses an extension that would not lift a shared entry above its line', () => {
+    // Above the general threshold, so the settings load it, but at the shared line.
+    expect(() => world({ settings: { ...settings, extendToLedgers: 32 * DAY } }).keepAlive).toThrow(
+      expect.objectContaining({ code: 'config_invalid' }) as Error,
+    );
+    expect(
+      () => world({ settings: { ...settings, extendToLedgers: 32 * DAY + 1 } }).keepAlive,
+    ).not.toThrow();
   });
 
   it('runs soon after start and then every interval, and not at all when off', async () => {

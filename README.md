@@ -327,13 +327,15 @@ The faucet, test recipients, the recycler and the SDP rail are the demo's, so th
 
 Soroban storage lives a set number of ledgers and is then archived, and the next transaction that touches an archived entry pays to restore it first. A mandate's money sits in the USDC contract's balance entry for the mandate, with its own lifetime, and the mandate never extends its allowlist or day usage entries itself. So the server runs a keep alive pass a minute after start and then every interval: for the demo mandate, every console mandate that is not revoked or expired, and the factory, it reads the live time to live of the instance, the code, the balance entry, and the allowlist and day usage entries of the recipients it knows, extends only those under the threshold, and restores any that are archived. Payout records are left to archive once their payout is over. Each run logs `event=mandate_entry_archived`, `event=mandate_entry_restored`, `event=mandate_entry_extended` with the transaction hash, and a closing `event=mandate_keepalive_run` line. While an entry stays archived, `GET /api/mandates/<mandate>` carries a `ledger_entries_archived` warning. A run reads before it sends, so a repeated run sends nothing.
 
+Entries every mandate shares sit on a higher line: the factory's instance and code, and the code of every mandate, which is one Wasm they all run. The contracts extend those from inside whatever transaction finds them with fewer than 30 days left, and a sponsored prepare renews them itself below 31 days, a day earlier. Either way the renewal lands on some user's transaction, adding a send and a ledger to it. So the pass renews shared entries one interval above the prepare's line, 32 days at the default daily interval, and a pass on schedule always gets there first. The line follows the interval, and the threshold if that is set higher; the extension must stay above it, and the server refuses to start otherwise. A shared entry that is already archived is restored by the next pass, like any other; until then the user's transaction restores it, at a fee that can exceed the principal's daily cap.
+
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `UJIRA_FEE_SPONSOR_SECRET` or `UJIRA_FEE_SPONSOR_KEY_FILE` | none | The account that pays for extensions and restores, as the transaction's source. Without it the pass only reads, logs and warns. |
 | `UJIRA_KEEPALIVE` | `on` | `off` stops the pass. |
-| `UJIRA_KEEPALIVE_THRESHOLD_LEDGERS` | `345600` (20 days) | An entry with fewer ledgers left is extended. |
-| `UJIRA_KEEPALIVE_EXTEND_TO_LEDGERS` | `1036800` (60 days) | How far ahead an extended entry then lives. Above the threshold and below the network's 3110400. |
-| `UJIRA_KEEPALIVE_INTERVAL_SECONDS` | `86400` | Time between passes. |
+| `UJIRA_KEEPALIVE_THRESHOLD_LEDGERS` | `345600` (20 days) | An entry with fewer ledgers left is extended. Shared entries use the higher line above. |
+| `UJIRA_KEEPALIVE_EXTEND_TO_LEDGERS` | `1036800` (60 days) | How far ahead an extended entry then lives. Above the threshold and the shared line, and below the network's 3110400. |
+| `UJIRA_KEEPALIVE_INTERVAL_SECONDS` | `86400` | Time between passes. It also sets the shared line: 31 days plus one interval. |
 | `UJIRA_KEEPALIVE_MANDATES_PER_RUN` | `200` | Mandates read in one pass; the rest get their turn on the next, round robin. |
 | `UJIRA_KEEPALIVE_TRANSACTIONS_PER_RUN` | `50` | Transactions one pass may send; what is left waits for the next. |
 | `UJIRA_KEEPALIVE_KEYS_PER_TRANSACTION` | `25` | Entries in one transaction. |

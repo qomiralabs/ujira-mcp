@@ -33,7 +33,12 @@ import {
   WALLET_MESSAGE_TTL_MS,
   WalletMessageError,
 } from '../auth/wallet-message.js';
-import { callOptions, ChainError, type ChainAdapter } from '../chain/adapter.js';
+import {
+  callOptions,
+  ChainError,
+  PREPARE_TIMEOUT_MS,
+  type ChainAdapter,
+} from '../chain/adapter.js';
 import type {
   NewSigningRequest,
   NewWalletChallenge,
@@ -194,6 +199,10 @@ export interface WalletProofOptions {
   readonly origin: string;
   /** The asset a wallet must be able to take, as the adapter's destination check takes it. */
   readonly destinationAsset: string;
+  /**
+   * Bounds the destination check; the adapter's default when absent. Not the
+   * allowlist prepare, which may send first and always gets PREPARE_TIMEOUT_MS.
+   */
   readonly chainTimeoutMs?: number;
   readonly resendMs?: number;
   readonly log?: (line: string) => void;
@@ -352,7 +361,7 @@ export function createWalletProofService(o: WalletProofOptions): WalletProofServ
             { recipientRef: found.recipient.recipientRef, destination: found.method.destination },
           ],
         },
-        call(correlationId),
+        callOptions(correlationId, PREPARE_TIMEOUT_MS),
       );
       const stored = await o.store.saveSigningRequest(tenant, {
         mandateId: mandate.id,

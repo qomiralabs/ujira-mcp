@@ -10,9 +10,10 @@ import { randomBytes, randomUUID } from 'node:crypto';
 
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 
+import { deadlineClock } from '../../../test/deadline-clock.js';
 import { FakeNetwork } from '../../../test/fake-network.js';
 import { ASSET, FakeMandateRpc, MANDATE, principal, testSigner } from '../../../test/fake-rpc.js';
-import { ChainError } from '../../chain/adapter.js';
+import { ChainError, DEFAULT_CALL_TIMEOUT_MS, PREPARE_TIMEOUT_MS } from '../../chain/adapter.js';
 import { StellarChainAdapter } from '../../chain/stellar/adapter.js';
 import {
   agentKeys,
@@ -341,6 +342,47 @@ describe('POST /v1/recipients', () => {
       address,
     });
     expect(retried.status).toBe(201);
+  });
+
+  // A prepare that takes `ms` of the clock, as one does when it first waits a
+  // ledger for shared contract entries to be renewed.
+  async function postWithSlowPrepare(label: string, ms: number) {
+    const clock = deadlineClock();
+    const original = network.prepare.bind(network);
+    network.prepare = (tx) => {
+      clock.advance(ms);
+      return original(tx);
+    };
+    try {
+      return await appFor(a.context).post({
+        mandateId: a.mandateId,
+        label,
+        address: receivable(wallet()),
+      });
+    } finally {
+      network.prepare = original;
+      clock.restore();
+    }
+  }
+
+  it('waits longer than a read may for a prepare that renews shared entries first', async () => {
+    const answer = await postWithSlowPrepare('Slow prepare', DEFAULT_CALL_TIMEOUT_MS + 5_000);
+    expect(answer.status).toBe(201);
+    const body = answer.body as unknown as CreatedBody;
+    const stored = await db
+      .tenant(a.context)
+      .transaction((tx) => signingRequests.get(tx, body.signingRequest?.id ?? ''));
+    expect(stored).toMatchObject({ mandateId: a.mandateId, action: 'allow_recipients' });
+  });
+
+  it('still answers 503 and writes nothing when a prepare outlasts its deadline', async () => {
+    const answer = await postWithSlowPrepare('Too slow', PREPARE_TIMEOUT_MS + 1);
+    expect(answer.status).toBe(503);
+    expect(codeOf(answer.body)).toBe('CHAIN_UNAVAILABLE');
+    const found = await db
+      .tenant(a.context)
+      .transaction((tx) => recipients.findByLabel(tx, a.mandateId, 'Too slow'));
+    expect(found).toBeUndefined();
   });
 
   it('answers 409 MANDATE_REFUSED when the mandate refuses the allowlist change', async () => {

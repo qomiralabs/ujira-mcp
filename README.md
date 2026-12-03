@@ -421,6 +421,19 @@ While silenced, each run still checks and writes what it saw to the run summary,
 
 To test the alert path, run it against a URL that fails: `gh workflow run uptime.yml -R qomiralabs/ujira-mcp --ref development -f target=https://example.com`. A test run shares the one incident with the scheduled runs, so two failing answers open (or comment on) the real incident issue, and the next scheduled run against ujira.co closes it once two answers pass. The decision rules are covered by `test/uptime-check.test.ts`, against fake answers and a fake issue tracker.
 
+#### External monitor
+
+An external UptimeRobot account (free plan) also checks `https://ujira.co/healthz/deep` every 5 minutes, with two monitors:
+
+- An HTTP(s) monitor alerts when the endpoint answers anything but 200 or times out. The endpoint answers 503 when its `status` is `down`.
+- A keyword monitor alerts when the body contains `degraded`. The endpoint answers 200 with `"status":"degraded"` when the RPC is failing or a job is late.
+
+It exists because GitHub's scheduler ran the 10 minute workflow only once in about 32 hours after it was added. The external monitor is the fast signal; the workflow keeps the incident issue in step.
+
+- Alerts go by email to the account owner's alert contacts. Access to the account is through the account owner.
+- During a planned change, pause both UptimeRobot monitors as well as the workflow, and resume them after.
+- Nothing secret is configured there; the health endpoint is public.
+
 ### Public API (`/v1`)
 
 The versioned public API is being built under `/v1`, beside the routes above, which it does not change. Today it serves `GET /v1/ping` and `GET /v1/openapi.json`, the OpenAPI 3.1 document generated from the route schemas.

@@ -30,7 +30,7 @@ import type { RegistryStore } from '../console/registry.js';
 import {
   createDatabase,
   DatabaseConfigError,
-  loadDatabaseConfig,
+  loadServiceDatabaseConfig,
   type Database,
 } from '../db/index.js';
 import { createDemo } from '../demo/index.js';
@@ -59,9 +59,9 @@ interface SignInWiring {
 }
 
 /** The database settings, read before anything opens. */
-function databaseConfig(env: Env): ReturnType<typeof loadDatabaseConfig> {
+function databaseConfig(env: Env): ReturnType<typeof loadServiceDatabaseConfig> {
   try {
-    return loadDatabaseConfig(env);
+    return loadServiceDatabaseConfig(env);
   } catch (error) {
     // Its message names the variable that is wrong, never the value, so the
     // entry points may print it as they print any other setting error.

@@ -8,8 +8,8 @@
 //   node dist/db/spike-cli.js [--samples N]
 //
 // It reads UJIRA_DB_APP_URL, UJIRA_DB_WORKER_URL and UJIRA_DB_MIGRATOR_URL
-// (and UJIRA_DB_TLS) exactly as the services do, through loadDatabaseConfig,
-// and reports:
+// (and UJIRA_DB_TLS) under the rules the services use, through
+// loadDatabaseConfig, and reports:
 //
 //   - each connection path: its port, the login, whether the server end is
 //     on TLS, the time to connect, and the round trip of `select 1`;
@@ -32,7 +32,7 @@ import { pathToFileURL } from 'node:url';
 import { sql } from 'kysely';
 import pg from 'pg';
 
-import { loadDatabaseConfig, type DatabaseConfig, type DatabaseEnvironment } from './config.js';
+import { loadDatabaseConfig, type DatabaseEnvironment, type FullDatabaseConfig } from './config.js';
 import { createDatabase, type DatabaseRole } from './database.js';
 
 export interface SpikeOutput {
@@ -104,14 +104,14 @@ function describeError(error: unknown, hosts: readonly string[]): string {
 type PathRole = Extract<DatabaseRole, 'app' | 'worker' | 'migration'>;
 const PATH_ROLES: readonly PathRole[] = ['app', 'worker', 'migration'];
 
-function clientFor(config: DatabaseConfig, role: PathRole): pg.Client {
+function clientFor(config: FullDatabaseConfig, role: PathRole): pg.Client {
   return new pg.Client({
     connectionString: config[role].url.reveal(),
     ...(config.tlsOptions === undefined ? {} : { ssl: config.tlsOptions }),
   });
 }
 
-function portOf(config: DatabaseConfig, role: PathRole): string {
+function portOf(config: FullDatabaseConfig, role: PathRole): string {
   return new URL(config[role].url.reveal()).port || '5432';
 }
 
@@ -122,7 +122,7 @@ async function timed(work: () => Promise<unknown>): Promise<number> {
 }
 
 async function measurePath(
-  config: DatabaseConfig,
+  config: FullDatabaseConfig,
   role: PathRole,
   samples: number,
   output: SpikeOutput,
@@ -150,7 +150,7 @@ async function measurePath(
 }
 
 async function measureTenant(
-  config: DatabaseConfig,
+  config: FullDatabaseConfig,
   role: 'app' | 'worker',
   samples: number,
   output: SpikeOutput,
@@ -182,7 +182,7 @@ async function measureTenant(
 // Listens on one connection, notifies from another, and resolves with the
 // delivery time, or null when nothing arrives within the wait.
 async function measureListen(
-  config: DatabaseConfig,
+  config: FullDatabaseConfig,
   listenOn: PathRole,
   notifyFrom: PathRole,
   waitMs: number,

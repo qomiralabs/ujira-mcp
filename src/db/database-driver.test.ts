@@ -11,9 +11,13 @@ import type pg from 'pg';
 
 import { CompiledQuery } from 'kysely';
 
-import { loadDatabaseConfig, type DatabaseEnvironment } from './config.js';
+import {
+  loadDatabaseConfig,
+  loadServiceDatabaseConfig,
+  type DatabaseEnvironment,
+} from './config.js';
 import { ClientConnection, createDatabase, OwnedClientDriver } from './database.js';
-import { SessionStateError } from './errors.js';
+import { DatabaseConfigError, SessionStateError } from './errors.js';
 
 const URLS: DatabaseEnvironment = {
   // Port 1 is never listening, so a connection attempt fails fast. Nothing
@@ -56,6 +60,22 @@ describe('createDatabase', () => {
     const db = createDatabase(loadDatabaseConfig(URLS));
     await db.close();
     await expect(db.close()).resolves.toBeUndefined();
+  });
+
+  it('opens no migration pool for a service, so the migrator login cannot be used from it', async () => {
+    // URLS names a migrator, as the service's environment does in production.
+    const db = createDatabase(loadServiceDatabaseConfig(URLS));
+    try {
+      const refused = db.withTenant('migration', CONTEXT, () => Promise.resolve());
+      await expect(refused).rejects.toBeInstanceOf(DatabaseConfigError);
+      await expect(refused).rejects.toThrow('the migration login is not loaded in this process');
+      // The other roles are there as before, and fail only on the closed port.
+      await expect(db.withTenant('app', CONTEXT, () => Promise.resolve())).rejects.not.toThrow(
+        DatabaseConfigError,
+      );
+    } finally {
+      await db.close();
+    }
   });
 });
 

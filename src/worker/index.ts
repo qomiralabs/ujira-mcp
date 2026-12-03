@@ -14,7 +14,7 @@
 import {
   createDatabase,
   DatabaseUnavailableError,
-  loadDatabaseConfig,
+  loadServiceDatabaseConfig,
   startJobRunner,
   type CronJob,
   type Database,
@@ -108,7 +108,7 @@ export async function startWorker(
     log('ready, queue off: UJIRA_DB_WORKER_URL is not set');
     return keepAlive();
   }
-  const config = loadDatabaseConfig(env);
+  const config = loadServiceDatabaseConfig(env);
   const start = dependencies.startRunner ?? startJobRunner;
   const retryMs = dependencies.retryMs ?? RETRY_START_MS;
   const db = (dependencies.openDatabase ?? createDatabase)(config);

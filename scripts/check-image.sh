@@ -14,7 +14,8 @@
 # - with no database configured the migration step is skipped;
 # - with a Postgres (the one docker-compose.yml pins), two instances started
 #   together run every migration in the image once, before their roles start,
-#   and a migration that fails exits 1 before any role starts.
+#   the server then runs with no migrator URL in its /proc environ, and a
+#   migration that fails exits 1 before any role starts.
 #
 # The web role needs an agent key and a mandate address to start. This script
 # makes a fresh unfunded key and a made up contract address inside the image,
@@ -229,6 +230,26 @@ for name in "$first" "$second"; do
 done
 [ "$applied" = 1 ] || fail "$applied instances applied the migrations, not 1"
 echo "check-image: two instances started together ran $expected migrations once, before their roles"
+# The server was started without the migrator login: not in its environment,
+# and not in its /proc environ either. Only grep sees the text, never the log.
+for name in "$first" "$second"; do
+  # Read whole before grep, so an early exit cannot cut the pipe under pipefail.
+  # As node, the server's own user: docker drops CAP_SYS_PTRACE, so root in
+  # the container may not read another user's environ.
+  environ=$(docker exec --user node "$name" sh -c 'tr "\000" "\n" < /proc/1/environ')
+  [ -n "$environ" ] || fail "could not read the environment of $name"
+  if grep -q '^UJIRA_DB_MIGRATOR_URL=' <<<"$environ"; then
+    fail "$name serves with UJIRA_DB_MIGRATOR_URL in its environment"
+  fi
+  logs=$(docker logs "$name" 2>&1)
+  grep -qF '"message":"migrations ran before start, in their own process; this one holds no migrator login"' <<<"$logs" ||
+    {
+      show_logs "$name"
+      fail "$name did not say its migrations ran before start"
+    }
+done
+unset environ
+echo "check-image: the server runs with no migrator login in its environment"
 stop_within_budget "$first"
 stop_within_budget "$second"
 

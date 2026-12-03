@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CONNECTION_BUDGET,
   loadDatabaseConfig,
+  loadServiceDatabaseConfig,
   POOL_DEFAULTS,
   type DatabaseEnvironment,
 } from './config.js';
@@ -271,6 +272,60 @@ describe('TLS', () => {
       return;
     }
     expect(() => loadDatabaseConfig({ ...URLS, UJIRA_DB_TLS: mode })).toThrow(DatabaseConfigError);
+  });
+});
+
+describe('loadServiceDatabaseConfig', () => {
+  const withoutMigrator: DatabaseEnvironment = {
+    UJIRA_DB_APP_URL: URLS.UJIRA_DB_APP_URL,
+    UJIRA_DB_WORKER_URL: URLS.UJIRA_DB_WORKER_URL,
+  };
+
+  it('starts a service without the migrator login, which the full loader still requires', () => {
+    const config = loadServiceDatabaseConfig(withoutMigrator);
+    expect(config.app.url.reveal()).toBe(URLS.UJIRA_DB_APP_URL);
+    expect(config.worker.url.reveal()).toBe(URLS.UJIRA_DB_WORKER_URL);
+    expect(config.reader.url.reveal()).toBe(URLS.UJIRA_DB_APP_URL);
+    expect(config.migration).toBeUndefined();
+    expect(() => loadDatabaseConfig(withoutMigrator)).toThrow('UJIRA_DB_MIGRATOR_URL is required');
+  });
+
+  it('never reads the migrator URL, even when the environment holds one', () => {
+    // The environment Railway gives the service today carries all three
+    // logins, so a deploy before the variable is removed must still start
+    // and still hold no migrator login.
+    const config = loadServiceDatabaseConfig(URLS);
+    expect(config.migration).toBeUndefined();
+    expect(() =>
+      loadServiceDatabaseConfig({ ...URLS, UJIRA_DB_MIGRATOR_URL: 'not a url' }),
+    ).not.toThrow();
+  });
+
+  it('applies every other rule the full loader does', () => {
+    expect(() =>
+      loadServiceDatabaseConfig({
+        ...withoutMigrator,
+        UJIRA_DB_WORKER_URL: 'postgresql://worker:s@pooler.example:6432/postgres',
+      }),
+    ).toThrow('UJIRA_DB_WORKER_URL must not use the transaction pooler port 6432');
+    expect(() => loadServiceDatabaseConfig({ ...withoutMigrator, UJIRA_DB_TLS: 'off' })).toThrow(
+      DatabaseConfigError,
+    );
+    expect(() =>
+      loadServiceDatabaseConfig({ ...withoutMigrator, UJIRA_DB_STATEMENT_TIMEOUT_MS: '9000' }),
+    ).toThrow(DatabaseConfigError);
+  });
+
+  it('keeps the same connection budget, counting the migration step beside the services', () => {
+    const fixed = POOL_DEFAULTS.reader + POOL_DEFAULTS.migration;
+    const largest = Math.floor((CONNECTION_BUDGET.reservedForUs - fixed) / 2);
+    expect(() =>
+      loadServiceDatabaseConfig({ ...withoutMigrator, UJIRA_DB_POOL_SIZE: String(largest + 1) }),
+    ).toThrow(DatabaseConfigError);
+    expect(
+      loadServiceDatabaseConfig({ ...withoutMigrator, UJIRA_DB_POOL_SIZE: String(largest) }).app
+        .poolSize,
+    ).toBe(largest);
   });
 });
 

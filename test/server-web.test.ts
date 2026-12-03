@@ -287,6 +287,27 @@ describe('startWeb', () => {
     expect((await get(port, '/v1/projects')).status).toBe(404);
   });
 
+  it('with UJIRA_SIGN_IN on, starts on the database without a migrator login', async () => {
+    // The web role faces the internet, so it must run with the migrator URL
+    // gone from its environment, which is how the image now starts it.
+    const db = `postgresql://ujira_app:unused@127.0.0.1:${String(await freePort())}/ujira`;
+    const vars: Record<string, string> = {
+      ...(await env()),
+      UJIRA_KEEPALIVE: 'off',
+      UJIRA_SIGN_IN: 'on',
+      UJIRA_PUBLIC_ORIGIN: 'http://127.0.0.1',
+      UJIRA_DB_TLS: 'off',
+      UJIRA_DB_APP_URL: db,
+      UJIRA_DB_WORKER_URL: db,
+      UJIRA_KEY_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+    };
+    const lines: string[] = [];
+    const web = await startWeb(vars, (line) => lines.push(line), 1_000);
+    cleanup.push(() => web.stop());
+    expect(lines).toContain('sign in: on');
+    expect((await get(Number(vars['PORT']), '/healthz')).status).toBe(200);
+  });
+
   it('with UJIRA_SIGN_IN on, mounts the sign in routes on the database', async () => {
     // Nothing listens on this port, so every query meets a refused connection.
     const db = `postgresql://ujira_app:unused@127.0.0.1:${String(await freePort())}/ujira`;

@@ -80,14 +80,16 @@ describe('the migration step before the server starts', () => {
       UJIRA_DB_BOOTSTRAP_URL: database.url,
       UJIRA_DB_MIGRATOR_URL: roleUrl(roleUrls, 'ujira_migrator', database.name),
     };
-    const start = () => migrateBeforeStart(env, { log: quiet });
+    // A copy each: every instance has its own environment, and the step takes
+    // the logins out of the one it is given.
+    const start = () => migrateBeforeStart({ ...env }, { log: quiet });
     const [first, second] = await Promise.all([start(), start()]);
     const names = [first, second].flatMap((run) => (run.ran ? run.names : []));
     // One applies them all, the other waits and finds nothing left.
     expect([...names].sort()).toEqual(ALL);
     expect(await ledger()).toEqual(ALL);
 
-    const again = await migrateBeforeStart(env, { log: quiet });
+    const again = await migrateBeforeStart({ ...env }, { log: quiet });
     expect(again).toEqual({ ran: true, names: [] });
   }, 180_000);
 
@@ -105,7 +107,7 @@ describe('the migration step before the server starts', () => {
     );
     const env = { UJIRA_DB_TLS: 'off', UJIRA_DB_MIGRATOR_URL: database.url };
     const runs = await Promise.all(
-      Array.from({ length: 4 }, () => migrateBeforeStart(env, { log: quiet, dir })),
+      Array.from({ length: 4 }, () => migrateBeforeStart({ ...env }, { log: quiet, dir })),
     );
     const names = runs.flatMap((run) => (run.ran ? run.names : []));
     expect([...names].sort()).toEqual(['1000000000000_first', '1000000000001_second']);

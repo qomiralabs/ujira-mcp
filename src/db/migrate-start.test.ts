@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import type { MigrateOptions, MigrationRun, TwoLoginMigrateOptions } from './migrate.js';
 import {
   migrateBeforeStart,
+  MIGRATION_LOGIN_KEYS,
   MigrationStartError,
   START_LOCK_WAIT_MS,
   type MigrationRunners,
@@ -185,6 +186,69 @@ describe('migrateBeforeStart', () => {
     expect((error as Error).cause).toBeUndefined();
     expect(out.seen.join('\n')).not.toContain(PASSWORD);
     expect(out.seen.at(-1)).toBe('migrations starting, each file under the login it names');
+  });
+
+  it('says the run happened before start when the entrypoint ran it in its own process', async () => {
+    const { runners, calls } = fakeRunners();
+    const out = lines();
+    expect(
+      await migrateBeforeStart(
+        { UJIRA_MIGRATIONS_RAN_BEFORE_START: '1' },
+        { log: out.log, runners },
+      ),
+    ).toEqual({ ran: false });
+    expect(calls.single).toEqual([]);
+    expect(out.seen).toEqual([
+      'migrations ran before start, in their own process; this one holds no migrator login',
+    ]);
+  });
+
+  it('still runs when the marker is set but a migrator URL is too', async () => {
+    const { runners, calls } = fakeRunners();
+    await migrateBeforeStart(
+      { UJIRA_MIGRATIONS_RAN_BEFORE_START: '1', UJIRA_DB_MIGRATOR_URL: MIGRATOR },
+      { log: lines().log, runners },
+    );
+    expect(calls.single).toHaveLength(1);
+  });
+
+  describe('takes the migrator and bootstrap URLs out of the environment it was given', () => {
+    const ok = fakeRunners().runners;
+    const failing = fakeRunners(new Error('relation "nowhere" does not exist')).runners;
+    const both = { UJIRA_DB_MIGRATOR_URL: MIGRATOR, UJIRA_DB_BOOTSTRAP_URL: BOOTSTRAP };
+    const pooler = { UJIRA_DB_MIGRATOR_URL: MIGRATOR.replace(':5432/', ':6432/') };
+    it.each([
+      ['after a run', { UJIRA_DB_MIGRATOR_URL: MIGRATOR }, ok],
+      ['after a run under both logins', both, ok],
+      ['after a failed run', { UJIRA_DB_MIGRATOR_URL: MIGRATOR }, failing],
+      ['after a refusal', pooler, ok],
+      ['after a bootstrap URL alone is refused', { UJIRA_DB_BOOTSTRAP_URL: BOOTSTRAP }, ok],
+      ['when they were empty', { UJIRA_DB_MIGRATOR_URL: '', UJIRA_DB_BOOTSTRAP_URL: '' }, ok],
+    ])('%s, and leaves the rest alone', async (_, logins, runners) => {
+      const rest = {
+        UJIRA_DB_APP_URL: 'postgresql://ujira_app:x@db.example.test:6432/ujira',
+        UJIRA_DB_TLS: 'pinned',
+      };
+      const env: Record<string, string | undefined> = { ...logins, ...rest };
+      await migrateBeforeStart(env, { log: lines().log, runners }).catch(() => undefined);
+      expect(env).toEqual(rest);
+    });
+
+    it('including from process.env, which is what the server passes', async () => {
+      const saved = MIGRATION_LOGIN_KEYS.map((key) => [key, process.env[key]] as const);
+      process.env['UJIRA_DB_MIGRATOR_URL'] = MIGRATOR;
+      process.env['UJIRA_DB_BOOTSTRAP_URL'] = BOOTSTRAP;
+      try {
+        await migrateBeforeStart(process.env, { log: lines().log, runners: ok });
+        expect(Object.keys(process.env)).not.toContain('UJIRA_DB_MIGRATOR_URL');
+        expect(Object.keys(process.env)).not.toContain('UJIRA_DB_BOOTSTRAP_URL');
+      } finally {
+        for (const [key, before] of saved) {
+          if (before === undefined) Reflect.deleteProperty(process.env, key);
+          else process.env[key] = before;
+        }
+      }
+    });
   });
 
   it('reports a thrown value that is not an Error in general terms', async () => {

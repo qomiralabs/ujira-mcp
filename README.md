@@ -249,6 +249,8 @@ railway domain
 
 Use testnet keys only. Keep the agent key's mandate small: whoever holds the URL can spend from it up to the public cap.
 
+Before every production deploy, run `scripts/migrations-needing-bootstrap.sh <commit production runs> <commit to deploy>` and do not deploy until it exits 0 or its steps have been run; see Migrations on deploy.
+
 ### HTTP settings
 
 The mandate and key settings are the ones under Configure. These are for the HTTP server only.
@@ -521,6 +523,14 @@ The server runs the pending migrations up before any role starts (`src/db/migrat
 - Instances that start together wait for the migration lock: one runs the migrations and the others find nothing to do. An instance gives up after 5 minutes behind a run that never ends.
 - The start step runs the SQL migrations only. The job queue's own tables are installed by the worker when it starts, or by `node dist/db/migrate-cli.js up` with `UJIRA_DB_WORKER_URL` set (see the worker section).
 - The roles never hold the migrator or bootstrap login, which own the schema and are not bound by row level security. In the image, the entrypoint runs the step in a process of its own (`node dist/server/migrate-main.js`, with the same log lines and exit codes) and then starts the server with `UJIRA_DB_MIGRATOR_URL` and `UJIRA_DB_BOOTSTRAP_URL` removed from its environment, so they are not in its `/proc` environ either; the server then logs that its migrations ran before start. Run outside the image, the server deletes both from `process.env` as soon as its step is done. Either way the web and worker roles load only the app, worker and reader logins, so the service starts with no migrator URL at all and never opens a pool on one it is given. How to check a deploy is in `docs/runbooks/migrator-login.md`.
+
+**Required before every production deploy.** Production keeps only the migrator URL, so its start step refuses any `-- bootstrap` file, the deploy fails its health check, and the site stays on the previous release until someone runs the file by hand. Check the release first, inside this repository with both commits fetched:
+
+```sh
+scripts/migrations-needing-bootstrap.sh <commit production runs> <commit to deploy>
+```
+
+It lists the files under `db/migrations` that the second commit has and the first does not (a renamed file counts, as the runner knows a migration by its name) whose second line is `-- bootstrap`, read exactly as the runner reads it. It exits 0 when there are none: deploy as usual. It exits 1 when there are any, and prints the steps to run them before deploying, from a workstation with the bootstrap login: a checkout of the release, `npm ci`, both login URLs read at a prompt so they stay out of the shell history, and `npm run db:migrate -- up`, which runs every pending migration under the login it names. Deploy straight after; the start step then finds nothing to run. It exits 2 on a usage error or a commit it cannot find. Its self test is `scripts/migrations-needing-bootstrap.test.sh`, which the `migrations` CI job runs, and `src/db/migrations-needing-bootstrap.test.ts` checks that it marks exactly the committed files the runner runs under the bootstrap login.
 
 The previous release runs on the new schema until the new one is healthy, which is why every migration is expand and contract. The same run is a command in the image: `node dist/db/migrate-cli.js up`.
 

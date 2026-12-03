@@ -6,7 +6,9 @@
 // pooler, the worker listens on a session connection, the reader reads, and
 // the migrator runs migrations. The reader has no URL of its own unless one
 // is given: it logs in as the app, which reads under the same policies, so a
-// deployment needs only the three logins it already has.
+// deployment needs only the three logins it already has. The web and worker
+// roles load the first three only: the migrator's login stays with the
+// migration step and the commands, never in a process that takes traffic.
 //
 // TLS is pinned by default: the server is verified against the roots in
 // tls.ts, and a URL may not carry an ssl parameter, because pg would let one
@@ -80,10 +82,17 @@ export interface DatabaseConfig {
   readonly app: RoleConnection;
   readonly worker: RoleConnection;
   readonly reader: RoleConnection;
-  readonly migration: RoleConnection;
+  // Absent in the services. The migrator owns the schema and is not bound by
+  // row level security, so a process that faces the internet never holds it.
+  readonly migration: RoleConnection | undefined;
   readonly acquireTimeoutMs: number;
   readonly statementTimeoutMs: number;
   readonly lockTimeoutMs: number;
+}
+
+/** The tools that migrate, reset or measure every login: all four of them. */
+export interface FullDatabaseConfig extends DatabaseConfig {
+  readonly migration: RoleConnection;
 }
 
 // The Render basic_256mb plan allows 100 client connections; the server
@@ -266,19 +275,51 @@ export function loadQueueInstallConfig(env: DatabaseEnvironment): QueueInstallCo
   });
 }
 
-export function loadDatabaseConfig(env: DatabaseEnvironment): DatabaseConfig {
+/**
+ * Every login, the migrator's included. For the migration, reset, import and
+ * spike commands and the tests; a service uses loadServiceDatabaseConfig.
+ */
+export function loadDatabaseConfig(env: DatabaseEnvironment): FullDatabaseConfig {
+  return load(env, (connect) => connect('migration'));
+}
+
+/**
+ * The web and worker roles: the app, worker and reader logins, under the
+ * same rules. UJIRA_DB_MIGRATOR_URL is never read, so the process neither
+ * needs it nor opens a pool on it, whatever its environment holds.
+ */
+export function loadServiceDatabaseConfig(env: DatabaseEnvironment): DatabaseConfig {
+  return load(env, () => undefined);
+}
+
+function poolSizeOf(env: DatabaseEnvironment, role: Role): number {
+  return SIZED_BY_POOL_SIZE.has(role)
+    ? readInt(env, 'UJIRA_DB_POOL_SIZE', POOL_DEFAULTS[role])
+    : POOL_DEFAULTS[role];
+}
+
+function load<M extends RoleConnection | undefined>(
+  env: DatabaseEnvironment,
+  migrator: (connect: (role: Role) => RoleConnection) => M,
+): DatabaseConfig & { readonly migration: M } {
   const tls = readTlsMode(env);
-  const roles = {} as Record<Role, RoleConnection>;
-  let total = 0;
-  for (const role of Object.keys(POOL_DEFAULTS) as Role[]) {
-    const poolSize = SIZED_BY_POOL_SIZE.has(role)
-      ? readInt(env, 'UJIRA_DB_POOL_SIZE', POOL_DEFAULTS[role])
-      : POOL_DEFAULTS[role];
-    total += poolSize;
+  const connect = (role: Role): RoleConnection => {
+    const poolSize = poolSizeOf(env, role);
     const url = readUrl(env, role);
     checkTlsOff(tls, role, url);
-    roles[role] = Object.freeze({ url: new ConnectionUrl(url), poolSize });
-  }
+    return Object.freeze({ url: new ConnectionUrl(url), poolSize });
+  };
+  const app = connect('app');
+  const worker = connect('worker');
+  const reader = connect('reader');
+  const migration = migrator(connect);
+  // The migrator's pool is counted even in a process that holds no migrator
+  // login: the migration step uses it in the same deploy, beside a second
+  // instance, so the budget is the same either way.
+  const total = (Object.keys(POOL_DEFAULTS) as Role[]).reduce(
+    (sum, role) => sum + poolSizeOf(env, role),
+    0,
+  );
   if (total > CONNECTION_BUDGET.reservedForUs) {
     fail(
       `the pool sizes add up to ${String(total)} connections, over the ${String(CONNECTION_BUDGET.reservedForUs)} this deployment may use of the database's ${String(CONNECTION_BUDGET.maxConnections)}`,
@@ -312,10 +353,10 @@ export function loadDatabaseConfig(env: DatabaseEnvironment): DatabaseConfig {
     // The object the driver is given. Undefined, not false: pg reads any
     // value here, and false would mean a connection with no TLS at all.
     tlsOptions: tls === 'pinned' ? PINNED_TLS : undefined,
-    app: roles.app,
-    worker: roles.worker,
-    reader: roles.reader,
-    migration: roles.migration,
+    app,
+    worker,
+    reader,
+    migration,
     acquireTimeoutMs,
     statementTimeoutMs,
     lockTimeoutMs,

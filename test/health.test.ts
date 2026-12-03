@@ -213,6 +213,20 @@ describe('the database probe from the environment', () => {
     expect(JSON.stringify(report) + lines.join('\n')).not.toContain('not-a-real-password');
     await probe.close();
   });
+
+  it('needs no migrator login, and never reads one it is given', async () => {
+    const url = 'postgres://ujira_app:not-a-real-password@127.0.0.1:1/postgres';
+    const base = { UJIRA_DB_TLS: 'off', UJIRA_DB_APP_URL: url, UJIRA_DB_WORKER_URL: url };
+    for (const env of [base, { ...base, UJIRA_DB_MIGRATOR_URL: 'not a url' }]) {
+      const probe = databaseProbeFromEnv(env);
+      // A refused configuration would fail with config_invalid; this one
+      // gets as far as the closed port.
+      const failure: unknown = await probe.probe?.().catch((error: unknown) => error);
+      expect(failure).toBeDefined();
+      expect(failure).not.toMatchObject({ code: 'config_invalid' });
+      await probe.close();
+    }
+  });
 });
 
 function settings(): HttpSettings {

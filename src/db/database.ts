@@ -24,6 +24,7 @@ import {
 import pg from 'pg';
 
 import type { DatabaseConfig, RoleConnection } from './config.js';
+import { DatabaseConfigError } from './errors.js';
 import { assertNoSessionState } from './session-state.js';
 import { beginWithTenant, type TenantContext } from './tenant.js';
 import type { Schema } from './schema.js';
@@ -225,11 +226,14 @@ export function createDatabase(config: DatabaseConfig, hooks: DatabaseHooks = {}
   const onLost = (error: Error): void => {
     hooks.onConnectionLost?.(lostCode(error));
   };
-  const pools: Record<DatabaseRole, pg.Pool> = {
+  // No migration pool in a service: its config carries no migrator login.
+  const pools: Partial<Record<DatabaseRole, pg.Pool>> = {
     app: poolFor(config.app, config, onLost),
     worker: poolFor(config.worker, config, onLost),
     reader: poolFor(config.reader, config, onLost),
-    migration: poolFor(config.migration, config, onLost),
+    ...(config.migration === undefined
+      ? {}
+      : { migration: poolFor(config.migration, config, onLost) }),
   };
   const allClosed = Object.values(pools).map((pool) => ({
     pool,
@@ -257,9 +261,15 @@ export function createDatabase(config: DatabaseConfig, hooks: DatabaseHooks = {}
     begin: string,
     work: (db: Kysely<Schema>) => Promise<T>,
   ): Promise<T> {
+    const pool = pools[role];
+    if (pool === undefined) {
+      throw new DatabaseConfigError(
+        `the ${role} login is not loaded in this process; services never hold the migrator's`,
+      );
+    }
     let client: pg.PoolClient;
     try {
-      client = await pools[role].connect();
+      client = await pool.connect();
     } catch (error) {
       throw toUnavailable(error) ?? error;
     }

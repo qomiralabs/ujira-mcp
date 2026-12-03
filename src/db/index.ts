@@ -23,9 +23,11 @@ export {
   CONNECTION_BUDGET,
   loadDatabaseConfig,
   loadQueueInstallConfig,
+  loadServiceDatabaseConfig,
   POOL_DEFAULTS,
   type DatabaseConfig,
   type DatabaseEnvironment,
+  type FullDatabaseConfig,
   type QueueInstallConfig,
   type RoleConnection,
   type TlsMode,
@@ -67,6 +69,7 @@ export {
 } from './migrate.js';
 export {
   migrateBeforeStart,
+  MIGRATION_LOGIN_KEYS,
   MigrationStartError,
   START_LOCK_WAIT_MS,
   type StartMigration,

@@ -12,7 +12,10 @@
 // Before any role starts, the pending database migrations run, when
 // UJIRA_DB_MIGRATOR_URL is set (src/db/migrate-start.ts). A failed run exits 1
 // before the web role listens, so a deploy with a bad migration never passes
-// its health check and the previous release keeps serving.
+// its health check and the previous release keeps serving. The step takes the
+// migrator and bootstrap URLs out of process.env when it is done, so no role
+// can read them. The image runs the step in its own process instead
+// (src/server/migrate-main.ts) and starts this one without them at all.
 
 import { DatabaseConfigError, migrateBeforeStart, MigrationStartError } from '../db/index.js';
 import { EngineError } from '../errors.js';

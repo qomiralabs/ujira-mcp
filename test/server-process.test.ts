@@ -31,8 +31,8 @@ interface Run {
   readonly exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
 }
 
-function start(env: Record<string, string>): Run {
-  const child = spawn(process.execPath, ['--import', 'tsx', 'src/server/main.ts'], {
+function start(env: Record<string, string>, script = 'src/server/main.ts'): Run {
+  const child = spawn(process.execPath, ['--import', 'tsx', script], {
     cwd: ROOT,
     // Only what the test names, so a developer's own UJIRA_ settings cannot leak in.
     env: { PATH: process.env['PATH'] ?? '', HOME: tmpdir(), ...env },
@@ -206,5 +206,54 @@ describe('src/server/main.ts', { timeout: 60_000 }, () => {
     const bad = start(missing);
     expect(await bad.exited).toEqual({ code: 1, signal: null });
     expect(bad.err()).toMatch(/^ujira-server: set UJIRA_MANDATE_ID/);
+  });
+
+  it('says the migrations ran before start when the image ran them in their own process', async () => {
+    const run = start({ UJIRA_ROLES: 'worker', UJIRA_MIGRATIONS_RAN_BEFORE_START: '1' });
+    await until(() => run.out().includes('ujira-server: running worker'), 15_000);
+    expect(run.out()).toContain(
+      'ujira-server: migrations ran before start, in their own process; this one holds no migrator login',
+    );
+    run.child.kill('SIGTERM');
+    expect(await run.exited).toEqual({ code: 0, signal: null });
+  });
+});
+
+// The step the image's entrypoint runs on its own before the server.
+describe('src/server/migrate-main.ts', { timeout: 60_000 }, () => {
+  const MIGRATE = 'src/server/migrate-main.ts';
+
+  it('skips with no database, in the server step words, and exits 0', async () => {
+    const run = start({}, MIGRATE);
+    expect(await run.exited).toEqual({ code: 0, signal: null });
+    expect(run.out()).toBe('ujira-server: migrations skipped: UJIRA_DB_MIGRATOR_URL is not set\n');
+    expect(run.err()).toBe('');
+  });
+
+  it('exits 1 with the step message, and never the password, when the run fails', async () => {
+    const password = 'migrator-password-not-real-41d7';
+    const database = await freePort();
+    const run = start(
+      {
+        UJIRA_DB_TLS: 'off',
+        UJIRA_DB_MIGRATOR_URL: `postgresql://ujira_migrator:${password}@127.0.0.1:${String(database)}/ujira`,
+      },
+      MIGRATE,
+    );
+    expect(await run.exited).toEqual({ code: 1, signal: null });
+    expect(run.err()).toMatch(/^ujira-server: migrations failed: .+\n$/);
+    expect(run.out()).toContain('ujira-server: migrations starting, under the migrator login');
+    expect(run.out() + run.err()).not.toContain(password);
+  });
+
+  it('refuses a bootstrap URL alone, as the server did', async () => {
+    const run = start(
+      { UJIRA_DB_BOOTSTRAP_URL: 'postgresql://owner:secret@db.example.test:5432/ujira' },
+      MIGRATE,
+    );
+    expect(await run.exited).toEqual({ code: 1, signal: null });
+    expect(run.err()).toBe(
+      'ujira-server: migrations refused: UJIRA_DB_BOOTSTRAP_URL is set without UJIRA_DB_MIGRATOR_URL\n',
+    );
   });
 });

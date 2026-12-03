@@ -20,7 +20,7 @@ import { callOptions, type CallOptions } from '../chain/adapter.js';
 import {
   createDatabase,
   DatabaseConfigError,
-  loadDatabaseConfig,
+  loadServiceDatabaseConfig,
   type Database,
 } from '../db/index.js';
 import { errorCode, logLine, type Log } from '../log.js';
@@ -226,7 +226,7 @@ export function databaseProbeFromEnv(env: Env): DatabaseProbe {
   if (url === undefined || url.trim() === '') return { close: () => Promise.resolve() };
   let db: Database;
   try {
-    db = createDatabase(loadDatabaseConfig(env));
+    db = createDatabase(loadServiceDatabaseConfig(env));
   } catch (error) {
     if (!(error instanceof DatabaseConfigError)) throw error;
     return {

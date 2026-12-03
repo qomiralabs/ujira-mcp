@@ -10,6 +10,7 @@ import {
   DatabaseConfigError,
   DatabaseUnavailableError,
   type Database,
+  type DatabaseConfig,
   type JobRunner,
   type JobRunnerOptions,
 } from '../src/db/index.js';
@@ -99,6 +100,29 @@ describe('startWorker with the queue on', () => {
       startWorker({ UJIRA_DB_WORKER_URL: LOCAL }, () => undefined, { openDatabase: () => db }),
     ).rejects.toThrow(DatabaseConfigError);
     expect(db.closed()).toBe(0);
+  });
+
+  it('opens its database without the migrator login, and starts with none set', async () => {
+    const opened: DatabaseConfig[] = [];
+    const start = async (env: Record<string, string>) => {
+      const worker = await startWorker(env, () => undefined, {
+        tasks: [advance],
+        openDatabase: (config) => {
+          opened.push(config);
+          return fakeDatabase();
+        },
+        startRunner: () => Promise.resolve(fakeRunner()),
+      });
+      await worker.stop();
+    };
+    // With the URL in the environment, as on the live service today, and without it.
+    await start(DB_ENV);
+    const withoutMigrator = Object.fromEntries(
+      Object.entries(DB_ENV).filter(([key]) => key !== 'UJIRA_DB_MIGRATOR_URL'),
+    );
+    await start(withoutMigrator);
+    expect(opened).toHaveLength(2);
+    for (const config of opened) expect(config.migration).toBeUndefined();
   });
 
   it('starts the runner with one handler per task and the concurrency asked for', async () => {

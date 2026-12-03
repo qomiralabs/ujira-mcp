@@ -266,10 +266,25 @@ therefore lives in an environment variable and the Docker command is
 
 ```sh
 # sdp-api, same steps as the upstream compose file
-SDP_START='./stellar-disbursement-platform db admin migrate up && ./stellar-disbursement-platform db tss migrate up && ./stellar-disbursement-platform db auth migrate up --all && ./stellar-disbursement-platform db sdp migrate up --all && ./stellar-disbursement-platform db setup-for-network --all && exec ./stellar-disbursement-platform serve'
+SDP_START='i=0; until ./stellar-disbursement-platform db admin migrate up; do i=$((i+1)); [ $i -ge 36 ] && exit 1; echo "waiting for the database ($i)"; sleep 5; done && ./stellar-disbursement-platform db tss migrate up && ./stellar-disbursement-platform db auth migrate up --all && ./stellar-disbursement-platform db sdp migrate up --all && ./stellar-disbursement-platform db setup-for-network --all && echo starting && exec ./stellar-disbursement-platform serve'
 # sdp-tss
-SDP_TSS_START='./stellar-disbursement-platform channel-accounts ensure 2 && exec ./stellar-disbursement-platform tss'
+SDP_TSS_START='i=0; until ./stellar-disbursement-platform channel-accounts ensure 2; do i=$((i+1)); [ $i -ge 36 ] && exit 1; echo "waiting for the database ($i)"; sleep 5; done && exec ./stellar-disbursement-platform tss'
 ```
+
+These are the commands in place on Render since 2026-12-03. The first
+database command of each one retries every 5 seconds for up to 3 minutes
+before giving up. Both commands are idempotent, so running them again is
+harmless, and the process stays alive while it waits, so Render does not mark
+the deploy as failed while Postgres is still coming up.
+
+The retry exists because of what happened on 2026-12-01. After a billing
+suspension, Render resumed the SDP database and both services at the same
+moment. The services started about 85 seconds before Postgres accepted
+connections, and SDP 7.1.0 exits on the first failed database ping, so both
+deploys ended `update_failed`. The previous deploys kept running and
+recovered on their own once the database was up. Render has no setting that
+starts a service only after its database on resume, so the wait has to live
+in the start command.
 
 Create the API service first and the worker after the API is live, so the
 TSS tables exist when the worker starts.
@@ -311,7 +326,17 @@ pay can take longer than the default HTTP timeout, so the hosted console sets
 curl -s https://<sdp-api host>/health   # "status": "pass", "database": "pass"
 ```
 
-A disbursement paid through the Render SDP, and the hosted console's
-end to end run (`npm run console:e2e` with `UJIRA_CONSOLE_URL` set) reports
-`the SDP payout is paid`. Service logs are available from Render's logs API
+The console's end to end run no longer exercises SDP, since console mandates
+never offer it, so check a payout through the public demo MCP at
+`https://ujira.co/mcp` instead. Call `quote_payout`, then `request_payout`
+for 1 USDC with rail `sdp` and recipient `recipient-1`. The answer has
+outcome `paid` and an `sdp_tx_hash`.
+
+Last verified on 2026-12-03 after the start commands above were applied: SDP
+API deploy `dep-dc8mm5m7bikc7390se20` and TSS deploy
+`dep-dc8mn8ifngtc739gv5i0` live, payout task `sdp-check-20261203134505`
+paid with `sdp_tx_hash`
+`c734590ee2d06f0505473abc8cf8d600df323d50abcf69e50452bfe2063f1ca6`.
+
+Service logs are available from Render's logs API
 (`GET /v1/logs?ownerId=<workspace>&resource=<service or job id>`).

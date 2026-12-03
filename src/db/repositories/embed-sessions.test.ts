@@ -284,21 +284,43 @@ describe('embed settings', () => {
 });
 
 describe('the embed session prune', () => {
-  it('removes sessions a week past their end, and nothing newer, as the worker', async () => {
-    const old = await rows(a.first.context);
-    const recent = await rows(a.first.context);
+  // Lapsed eight days ago, past the week the prune waits.
+  const lapseLongAgo = async (id: string): Promise<void> => {
     await admin.query(
       `update ujira.embed_sessions
           set created_at = now() - interval '9 days', expires_at = now() - interval '8 days'
         where id = $1`,
-      [old.sessionId],
+      [id],
     );
+  };
+
+  // Revoked nine days ago but only lapsed two days ago: the revocation is what
+  // ended it, so it counts from then.
+  const revokeLongAgo = async (id: string): Promise<void> => {
+    await admin.query(
+      `update ujira.embed_sessions
+          set created_at = now() - interval '9 days',
+              revoked_at = now() - interval '9 days',
+              expires_at = now() - interval '2 days'
+        where id = $1`,
+      [id],
+    );
+  };
+
+  it('removes sessions a week past their end, and nothing newer, as the worker', async () => {
+    const old = await rows(a.first.context);
+    const recent = await rows(a.first.context);
+    const revokedLongAgo = await rows(a.first.context);
+    const revokedToday = await rows(a.first.context);
+    await lapseLongAgo(old.sessionId);
     await admin.query(
       `update ujira.embed_sessions
           set created_at = now() - interval '3 days', expires_at = now() - interval '2 days'
         where id = $1`,
       [recent.sessionId],
     );
+    await revokeLongAgo(revokedLongAgo.sessionId);
+    await asA(async (tx) => embedSessions.revoke(tx, revokedToday.sessionId));
     let removed = 0;
     for (;;) {
       const batch = await db.unscoped(
@@ -308,9 +330,11 @@ describe('the embed session prune', () => {
       if (batch === 0) break;
       removed += batch;
     }
-    expect(removed).toBeGreaterThanOrEqual(1);
+    expect(removed).toBeGreaterThanOrEqual(2);
     expect(await revokedAt(old.sessionId)).toBeUndefined();
+    expect(await revokedAt(revokedLongAgo.sessionId)).toBeUndefined();
     expect(await revokedAt(recent.sessionId)).toBeNull();
+    expect(await revokedAt(revokedToday.sessionId)).toBeInstanceOf(Date);
     expect(
       await codeOf(db.unscoped(async (tx) => embedRetention.deleteExpired(tx, 0), 'worker')),
     ).toBe('22023');
@@ -318,5 +342,83 @@ describe('the embed session prune', () => {
     expect(await codeOf(db.unscoped(async (tx) => embedRetention.deleteExpired(tx, 1)))).toBe(
       '42501',
     );
+  });
+
+  // The role cannot log in, so the test becomes it for one transaction, as
+  // the function it owns does, and rolls the work back.
+  async function asRole<T>(role: string, work: () => Promise<T>): Promise<T> {
+    await admin.query('begin');
+    try {
+      await admin.query(`set local role ${role}`);
+      return await work();
+    } finally {
+      await admin.query('rollback');
+    }
+  }
+
+  const idsSeenBy = async (role: string): Promise<string[]> =>
+    asRole(role, async () =>
+      (await admin.query<{ id: string }>('select id from ujira.embed_sessions')).rows.map(
+        (row) => row.id,
+      ),
+    );
+
+  it('runs as a role of its own, which reaches only sessions a week past their end', async () => {
+    const owner = await admin.query<{ owner: string }>(
+      `select pg_get_userbyid(proowner) as owner from pg_proc
+        where oid = 'ujira.embed_sessions_delete_expired(integer)'::regprocedure`,
+    );
+    expect(owner.rows).toEqual([{ owner: 'ujira_fn_embed_prune' }]);
+
+    const lapsed = await rows(a.first.context);
+    const revokedLongAgo = await rows(b.first.context);
+    const revokedToday = await rows(a.first.context);
+    const live = await rows(b.first.context);
+    await lapseLongAgo(lapsed.sessionId);
+    await revokeLongAgo(revokedLongAgo.sessionId);
+    await asA(async (tx) => embedSessions.revoke(tx, revokedToday.sessionId));
+
+    // Its policies, not only the function's condition, keep it to sessions a
+    // week past their end, in any tenant: a live or a just revoked session is
+    // not there to delete.
+    const seen = await idsSeenBy('ujira_fn_embed_prune');
+    expect(seen).toContain(lapsed.sessionId);
+    expect(seen).toContain(revokedLongAgo.sessionId);
+    expect(seen).not.toContain(revokedToday.sessionId);
+    expect(seen).not.toContain(live.sessionId);
+    const kept = await asRole('ujira_fn_embed_prune', async () =>
+      admin.query('delete from ujira.embed_sessions where id = any($1::uuid[])', [
+        [revokedToday.sessionId, live.sessionId],
+      ]),
+    );
+    expect(kept.rowCount).toBe(0);
+
+    // A token's hash, whose recipient it acts for, any change, and every
+    // other table stay out of reach.
+    for (const statement of [
+      'select token_sha256 from ujira.embed_sessions',
+      'select recipient_id from ujira.embed_sessions',
+      'select principal_id from ujira.embed_sessions',
+      'update ujira.embed_sessions set revoked_at = now()',
+      'select allowed_origins from ujira.embed_settings',
+      'select id from ujira.api_tokens',
+      'select id from ujira.wallet_challenges',
+    ]) {
+      expect(
+        await codeOf(asRole('ujira_fn_embed_prune', async () => admin.query(statement))),
+        statement,
+      ).toBe('42501');
+    }
+
+    // The token role, which ran the prune before, still reads sessions for the
+    // lookup and can no longer delete one.
+    expect(await idsSeenBy('ujira_fn_tokens')).toContain(live.sessionId);
+    expect(
+      await codeOf(
+        asRole('ujira_fn_tokens', async () =>
+          admin.query('delete from ujira.embed_sessions where id = $1', [lapsed.sessionId]),
+        ),
+      ),
+    ).toBe('42501');
   });
 });

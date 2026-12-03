@@ -262,6 +262,7 @@ export function createEngine(
     factory: TESTNET_FACTORY,
     asset: { code: 'USDC', issuer: TESTNET_USDC_ISSUER, contract: TESTNET_USDC_CONTRACT },
     ...(settings.feeSponsor === undefined ? {} : { feeSponsor: settings.feeSponsor }),
+    ...(options.log === undefined ? {} : { log: options.log }),
   });
   const mandate = adapter.mandate(settings.mandateId);
   const rails: PayoutRail[] = [new WalletRail(mandate, settings.executor)];

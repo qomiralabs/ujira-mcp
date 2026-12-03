@@ -14,6 +14,8 @@ import {
   FeeBumpTransaction,
   Keypair,
   Networks,
+  Operation,
+  SorobanDataBuilder,
   TransactionBuilder,
   type Transaction,
   type xdr,
@@ -21,6 +23,7 @@ import {
 
 import { WALLET_MESSAGE_VERSION, formatWalletMessage } from '../../auth/wallet-message.js';
 import { ContractRefusedError, EngineError, mandateErrorName } from '../../errors.js';
+import { logLine, type Log } from '../../log.js';
 import { formatUnits } from '../../money.js';
 import {
   CHAIN_ADAPTER_VERSION,
@@ -101,6 +104,8 @@ export interface StellarAdapterOptions {
   readonly feeSponsor?: TxSigner;
   /** Milliseconds since the epoch; the server clock unless a test sets one. */
   readonly now?: () => number;
+  /** Where the adapter says what the sponsor paid outside any principal's allowance. */
+  readonly log?: Log;
 }
 
 /** The mandate spec's name for a contract error code, such as DAILY_CAP_EXCEEDED. */
@@ -160,6 +165,39 @@ function resourceFeeOf(tx: Transaction): bigint {
   if (env.type !== 'envelopeTypeTx') return 0n;
   const ext = env.value.tx.ext;
   return ext.type === 'sorobanData' ? ext.sorobanData.resourceFee : 0n;
+}
+
+const LEDGERS_PER_DAY = 17_280;
+
+// The factory and the mandate extend their instance, and with it the Wasm the
+// instance runs, from inside whatever transaction finds it with fewer than 30
+// days left. That Wasm is one entry every mandate shares, so the first
+// principal after a quiet spell would pay rent on tens of kilobytes for
+// everyone: on testnet on 2026-12-03 four days of it was 7.09 XLM of a
+// create_mandate's 7.29, past the 5 XLM a principal may use in a day. The
+// sponsor renews such entries itself a day before the contracts would, so the
+// transaction a principal signs never reaches them.
+export const SHARED_RENEW_BELOW_LEDGERS = 31 * LEDGERS_PER_DAY;
+// A week past that, so the sponsor pays for it about once a week rather than
+// on the first transaction of every day.
+export const SHARED_RENEW_TO_LEDGERS = 38 * LEDGERS_PER_DAY;
+/** Above the base fee, so a busy network still takes the renewal. */
+const RENEWAL_INCLUSION_FEE = String(Number(BASE_FEE) * 100);
+
+/**
+ * The entries a prepared transaction only reads that the contracts extend
+ * on their own: contract instances and the Wasm they run.
+ */
+function sharedKeysOf(tx: Transaction): xdr.LedgerKey[] {
+  const env = tx.toEnvelope();
+  if (env.type !== 'envelopeTypeTx') return [];
+  const ext = env.value.tx.ext;
+  if (ext.type !== 'sorobanData') return [];
+  return ext.sorobanData.resources.footprint.readOnly.filter(
+    (key) =>
+      key.type === 'contractCode' ||
+      (key.type === 'contractData' && key.contractData.key.type === 'scvLedgerKeyContractInstance'),
+  );
 }
 
 /**
@@ -421,7 +459,10 @@ export class StellarChainAdapter implements ChainAdapter {
           plan.args(signer),
           this.passphrase,
         );
-        const prepared = await this.o.chain.prepare(tx);
+        let prepared = await this.o.chain.prepare(tx);
+        // The simulation priced the rent into the resource fee, so once the
+        // shared entries are renewed the call is simulated again without it.
+        if (await this.renewShared(prepared)) prepared = await this.o.chain.prepare(tx);
         return {
           network: this.network,
           xdr: prepared.toXdr(),
@@ -433,6 +474,61 @@ export class StellarChainAdapter implements ChainAdapter {
       },
       (e) => toChainError(e, what),
     );
+  }
+
+  /**
+   * Has the sponsor extend the shared entries a prepared transaction reads
+   * when they are close to where the contracts would extend them inside it.
+   * Answers whether it sent anything. Without a sponsor the principal pays
+   * its own fee, rent included, as any Soroban caller does. An archived entry
+   * cannot be extended and is left to the transaction, which restores it.
+   * The renewal is not counted against any principal: it is rent for what
+   * every principal shares, and once paid it is not due again for a week,
+   * so no caller can make the sponsor pay it twice.
+   */
+  private async renewShared(prepared: Transaction): Promise<boolean> {
+    const sponsor = this.o.feeSponsor;
+    const chain = this.o.chain;
+    if (sponsor === undefined || chain.ledgerEntries === undefined) return false;
+    const keys = sharedKeysOf(prepared);
+    if (keys.length === 0) return false;
+    const read = await chain.ledgerEntries(keys);
+    const lapsing = read.entries
+      .filter(
+        (e) =>
+          e.liveUntilLedgerSeq >= read.latestLedger &&
+          e.liveUntilLedgerSeq - read.latestLedger < SHARED_RENEW_BELOW_LEDGERS,
+      )
+      .map((e) => e.key);
+    if (lapsing.length === 0) return false;
+
+    const renewal = new TransactionBuilder(await chain.loadAccount(sponsor.publicKey), {
+      fee: RENEWAL_INCLUSION_FEE,
+      networkPassphrase: this.passphrase,
+    })
+      .addOperation(Operation.extendFootprintTtl({ extendTo: SHARED_RENEW_TO_LEDGERS }))
+      .setSorobanData(new SorobanDataBuilder().setReadOnly(lapsing).build())
+      .setTimeout(SIGN_WINDOW_SECONDS)
+      .build();
+    const ready = await chain.prepare(renewal);
+    sponsor.sign(ready);
+    const sent = await chain.submit(ready);
+    if (sent.status !== 'SUCCESS') {
+      throw new ChainError(
+        'TX_FAILED',
+        `Renewing shared contract entries failed on chain (${sent.hash}); try again shortly`,
+        { reason: 'shared_renewal_failed', txHash: sent.hash },
+      );
+    }
+    this.o.log?.(
+      logLine('shared_entries_renewed', {
+        count: lapsing.length,
+        ledgers: SHARED_RENEW_TO_LEDGERS,
+        feeStroops: sent.feeCharged,
+        txHash: sent.hash,
+      }),
+    );
+    return true;
   }
 
   async submitSigned(

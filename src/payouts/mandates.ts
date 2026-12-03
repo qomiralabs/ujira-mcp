@@ -31,6 +31,12 @@ import { MandateTakenError, type MandateStore, type RecipientWallet } from './ma
 /** The longest a submit waits for the chain: a send, then the ledger, inside the HTTP deadline. */
 export const SUBMIT_TIMEOUT_MS = 100_000;
 
+/**
+ * A prepare may first have the sponsor renew shared contract entries, which
+ * is a send and a ledger of its own, so it gets the same room as a submit.
+ */
+export const PREPARE_TIMEOUT_MS = SUBMIT_TIMEOUT_MS;
+
 /** The chain allows recipients in batches of this size. */
 export const MAX_ALLOW_RECIPIENTS = 10;
 
@@ -472,7 +478,7 @@ export class MandateService {
         limits,
         recipients: [],
       },
-      callOptions(requestId),
+      callOptions(requestId, PREPARE_TIMEOUT_MS),
     );
     const stored = await this.o.store.createSigningRequest(caller, {
       mandateId: null,
@@ -663,7 +669,7 @@ export class MandateService {
     const req = await this.o.adapter.prepareMandateAction(
       m.contractAddress,
       action,
-      callOptions(requestId),
+      callOptions(requestId, PREPARE_TIMEOUT_MS),
     );
     const stored = await this.o.store.createSigningRequest(caller, {
       mandateId: m.id,

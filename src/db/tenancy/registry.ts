@@ -96,6 +96,8 @@ export const NOT_REPOSITORIES: Readonly<Record<string, string>> = {
   'payouts#toLeg': 'maps a row already read',
   'payouts#toPayout': 'maps a row already read',
   'recipients#PayoutMethodRefusedError': 'an error class',
+  'recipients#isTrustedMethod': 'reads a method already read',
+  'recipients#payoutMethodOf': 'picks from methods already read',
   'values#RepositoryInputError': 'an error class',
   'values#bytesHex32': 'converts a value',
   'values#hex32Bytes': 'converts a value',

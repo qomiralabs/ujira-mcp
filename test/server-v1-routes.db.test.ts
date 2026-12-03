@@ -405,7 +405,7 @@ describe('recipients as the web role serves them', () => {
         amount: { amount: '1000000', asset: 'USDC', network: TESTNET, scale: 7 },
       },
     });
-    expect(quoted.json).toMatchObject({
+    expect(quoted.json?.['quote']).toMatchObject({
       decision: 'blocked',
       blockedBy: 'RECIPIENT_HAS_NO_METHOD',
     });

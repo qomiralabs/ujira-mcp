@@ -347,6 +347,55 @@ describe('grants on ujira', () => {
     ]);
   });
 
+  // Same reason as the wallet challenge prune: the token role reads every
+  // tenant's token hashes, so the embed session prune must not borrow it.
+  it('gives the embed session prune a role holding only what the prune touches', async () => {
+    const all = await grants();
+    expect(
+      all
+        .filter((grant) => grant.grantee === 'ujira_fn_embed_prune')
+        .map((grant) => `${grant.object} ${grant.privilege}`)
+        .sort(),
+    ).toEqual([
+      'function ujira.embed_sessions_delete_expired(integer) EXECUTE',
+      'relation embed_sessions DELETE',
+      'schema ujira USAGE',
+    ]);
+    const columns = await client.query<{ grant: string }>(
+      `select format('%s %s %s', grantee, privilege_type, column_name) as grant
+         from information_schema.column_privileges
+        where table_schema = 'ujira' and table_name = 'embed_sessions'
+          and grantee = 'ujira_fn_embed_prune'`,
+    );
+    expect(columns.rows.map((row) => row.grant).sort()).toEqual([
+      'ujira_fn_embed_prune SELECT expires_at',
+      'ujira_fn_embed_prune SELECT id',
+      'ujira_fn_embed_prune SELECT revoked_at',
+    ]);
+    // The token role keeps the read its lookup needs and nothing the prune did.
+    expect(
+      all
+        .filter(
+          (grant) =>
+            grant.grantee === 'ujira_fn_tokens' && grant.object === 'relation embed_sessions',
+        )
+        .map((grant) => grant.privilege),
+    ).toEqual(['SELECT']);
+    // Each prune policy holds the role to sessions past their window, never
+    // every session.
+    const policies = await client.query<{ policy: string }>(
+      `select format('%s %s %s', array_to_string(roles, ','), cmd, qual) as policy
+         from pg_policies
+        where schemaname = 'ujira' and tablename = 'embed_sessions'
+          and roles && array['ujira_fn_embed_prune', 'ujira_fn_tokens']::name[]`,
+    );
+    expect(policies.rows.map((row) => row.policy).sort()).toEqual([
+      "ujira_fn_embed_prune DELETE (LEAST(revoked_at, expires_at) < (now() - '7 days'::interval))",
+      "ujira_fn_embed_prune SELECT (LEAST(revoked_at, expires_at) < (now() - '7 days'::interval))",
+      'ujira_fn_tokens SELECT true',
+    ]);
+  });
+
   it('lets the roles write only what a payout, a leg and a receipt are meant to take', async () => {
     const columns = await client.query<{ grant: string }>(
       `select format('%s %s %s.%s', grantee, privilege_type, table_name, column_name) as grant
@@ -521,6 +570,7 @@ describe('roles', () => {
       'ujira_fn_audit',
       'ujira_fn_caps',
       'ujira_fn_console',
+      'ujira_fn_embed_prune',
       'ujira_fn_principals',
       'ujira_fn_rate_limits',
       'ujira_fn_reconcile',
@@ -622,7 +672,7 @@ describe('roles', () => {
       'ujira.console_tenant(text,text,text)': 'ujira_fn_console',
       'ujira.create_principal(text,text,text,text)': 'ujira_fn_principals',
       'ujira.embed_session_resolve(bytea)': 'ujira_fn_tokens',
-      'ujira.embed_sessions_delete_expired(integer)': 'ujira_fn_tokens',
+      'ujira.embed_sessions_delete_expired(integer)': 'ujira_fn_embed_prune',
       'ujira.fee_sponsor_shared_add(uuid,date,bigint)': 'ujira_fn_caps',
       'ujira.fee_sponsor_shared_count()': 'ujira_fn_caps',
       'ujira.fee_sponsor_shared_lock(text,date)': 'ujira_fn_caps',

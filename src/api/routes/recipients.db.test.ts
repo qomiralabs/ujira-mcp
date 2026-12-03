@@ -74,6 +74,13 @@ function wallet(): string {
   return testSigner(`recipient-${String(seed)}-${randomUUID()}`).publicKey;
 }
 
+// The last character of an account id carries checksum bits, so changing it
+// to any other character always gives an invalid address. It must change:
+// one key in 32 already ends in A.
+function mistyped(address: string): string {
+  return `${address.slice(0, -1)}${address.endsWith('A') ? 'B' : 'A'}`;
+}
+
 function receivable(address: string): string {
   network.facts.set(address, { exists: true, trustlines: [USDC], memoRequired: false });
   return address;
@@ -259,24 +266,31 @@ describe('POST /v1/recipients', () => {
     expect(found).toBeUndefined();
   });
 
-  // Pinned keys, one of them ending in A, so the address really changes on
-  // every run rather than one run in 32.
+  // Pinned keys, one of them ending in A, so both branches of mistyped run
+  // every time.
   it.each([
-    ['typo-51', testSigner('typo-51').publicKey],
-    ['typo-1', testSigner('typo-1').publicKey],
-  ])('refuses an address that is not an account, before any chain call (%s)', async (_, key) => {
-    const calls = network.calls.length;
-    const answer = await appFor(a.context).post({
-      mandateId: a.mandateId,
-      label: 'Typo',
-      address: `${key.slice(0, -1)}A`,
-    });
-    expect(answer.status).toBe(400);
-    expect(errorEnvelopeSchema.parse(answer.body).error.details).toEqual([
-      { path: 'body.address', issue: 'invalid_address' },
-    ]);
-    expect(network.calls).toHaveLength(calls);
-  });
+    ['a key ending in A', 'typo-51', true],
+    ['a key ending in another letter', 'typo-1', false],
+  ])(
+    'refuses an address that is not an account, before any chain call (%s)',
+    async (_, keySeed, endsInA) => {
+      const key = testSigner(keySeed).publicKey;
+      expect(key.endsWith('A')).toBe(endsInA);
+      const address = mistyped(key);
+      expect(address).not.toBe(key);
+      const calls = network.calls.length;
+      const answer = await appFor(a.context).post({
+        mandateId: a.mandateId,
+        label: 'Typo',
+        address,
+      });
+      expect(answer.status).toBe(400);
+      expect(errorEnvelopeSchema.parse(answer.body).error.details).toEqual([
+        { path: 'body.address', issue: 'invalid_address' },
+      ]);
+      expect(network.calls).toHaveLength(calls);
+    },
+  );
 
   it('saves a recipient with no wallet and no signing request, without asking the chain', async () => {
     const calls = network.calls.length;

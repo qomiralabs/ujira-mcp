@@ -234,7 +234,9 @@ echo "check-image: two instances started together ran $expected migrations once,
 # and not in its /proc environ either. Only grep sees the text, never the log.
 for name in "$first" "$second"; do
   # Read whole before grep, so an early exit cannot cut the pipe under pipefail.
-  environ=$(docker exec "$name" sh -c 'tr "\000" "\n" < /proc/1/environ')
+  # As node, the server's own user: docker drops CAP_SYS_PTRACE, so root in
+  # the container may not read another user's environ.
+  environ=$(docker exec --user node "$name" sh -c 'tr "\000" "\n" < /proc/1/environ')
   [ -n "$environ" ] || fail "could not read the environment of $name"
   if grep -q '^UJIRA_DB_MIGRATOR_URL=' <<<"$environ"; then
     fail "$name serves with UJIRA_DB_MIGRATOR_URL in its environment"

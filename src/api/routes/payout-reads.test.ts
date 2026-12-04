@@ -169,6 +169,7 @@ describe('the shape the console was built against', () => {
         {
           ...recorded,
           amount,
+          charged: amount,
           legs: [{ ...recorded.legs[0], amount, status: 'planned' }],
           budgetLeft: {
             amount: '45800000000',

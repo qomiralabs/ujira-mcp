@@ -15,6 +15,11 @@
 // Retries are safe at two levels. The HTTP layer replays an answer for the
 // same Idempotency-Key, and the payout row is unique on the key and on the
 // task, so a retry that slips past the first finds the payout it made.
+//
+// The take rate is worked out here, from the project's fee terms and the
+// mandate's fee cap, and the chain is asked about the payout with that fee on
+// it, so the quote, the stored payout and what the worker sends all carry
+// the same fee, and a fee can only make the mandate refuse, never overspend.
 
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -32,6 +37,7 @@ import {
 import { payoutIdFor, taskRefFor } from '../ids.js';
 import { logLine, type Log } from '../log.js';
 import { MoneyError, SETTLEMENT_TOKENS, tokenAmount, type TokenAmount } from '../money/index.js';
+import { allocateFee, chargeBlock, computeFee, type FeeQuote, type FeeTerms } from './fees.js';
 import { allocateLegs } from './legs.js';
 
 export type QuoteDecision = 'allowed' | 'approval_required' | 'blocked';
@@ -110,6 +116,10 @@ export interface PayoutQuote {
   // The spec error name when blocked, null otherwise.
   readonly blockedBy: string | null;
   readonly amount: TokenAmount;
+  // The take rate on top of the amount, and how it was worked out.
+  readonly fee: FeeQuote;
+  // What leaves the mandate: the amount and the fee.
+  readonly charged: TokenAmount;
   readonly network: string;
 }
 
@@ -127,6 +137,8 @@ export interface PayoutTarget {
   // The oldest wallet the recipient proved or the owner added, the one a
   // payout goes to. Null when there is none, even if an unproven one is saved.
   readonly method: PayoutMethod | null;
+  // The project's terms in force for the mandate's token; none means no fee.
+  readonly feeTerms?: FeeTerms | null;
 }
 
 /** The database side, one short tenant transaction per call. */
@@ -233,8 +245,12 @@ function amountFor(mandate: Mandate, wire: WireAmount): TokenAmount {
   }
 }
 
-/** What the checks before a payout found. */
-export type Assessment =
+/**
+ * What the checks before a payout found, with the fee it is written with.
+ * The fee is held to the mandate's cap only once the chain has answered;
+ * before that the contract holds it there when the request is sent.
+ */
+export type Assessment = { readonly fee: FeeQuote } & (
   | { readonly kind: 'blocked'; readonly blockedBy: string }
   | {
       readonly kind: 'decided';
@@ -242,7 +258,8 @@ export type Assessment =
       readonly blockedBy: string | null;
     }
   // The chain did not answer in time.
-  | { readonly kind: 'unknown' };
+  | { readonly kind: 'unknown' }
+);
 
 /** A payout's mandate, recipient, wallet and amount, read and checked. */
 export interface ResolvedPayout {
@@ -250,6 +267,7 @@ export interface ResolvedPayout {
   readonly recipient: Recipient;
   readonly method: PayoutMethod | null;
   readonly amount: TokenAmount;
+  readonly feeTerms: FeeTerms | null;
 }
 
 /** The mandate's config and state as the chain reports them. */
@@ -291,7 +309,13 @@ export function resolveTarget(
   // Checked here as well as by the store, so no store can hand this an
   // unproven wallet the recipient saved and have it paid.
   const method = target.method !== null && isTrustedMethod(target.method) ? target.method : null;
-  return { mandate: target.mandate, recipient: target.recipient, method, amount };
+  return {
+    mandate: target.mandate,
+    recipient: target.recipient,
+    method,
+    amount,
+    feeTerms: target.feeTerms ?? null,
+  };
 }
 
 export interface PayoutChecks {
@@ -346,38 +370,61 @@ export function payoutChecks(o: PayoutCheckOptions): PayoutChecks {
 
   return {
     async assess(context, r, taskId, correlationId, readMandate) {
+      // Until the mandate is read its cap is unknown, so the terms alone.
+      const termsFee = computeFee(r.amount, r.feeTerms, null);
       if (r.recipient.status === 'suspended') {
-        return { kind: 'blocked', blockedBy: LOCAL_BLOCKS.recipientSuspended };
+        return { kind: 'blocked', blockedBy: LOCAL_BLOCKS.recipientSuspended, fee: termsFee };
       }
       const method = r.method;
-      if (method === null) return { kind: 'blocked', blockedBy: LOCAL_BLOCKS.noMethod };
+      if (method === null) {
+        return { kind: 'blocked', blockedBy: LOCAL_BLOCKS.noMethod, fee: termsFee };
+      }
       const destinationBlocked = await destination(context, r, method, correlationId);
-      if (destinationBlocked === NO_ANSWER) return { kind: 'unknown' };
-      if (destinationBlocked !== null) return { kind: 'blocked', blockedBy: destinationBlocked };
+      if (destinationBlocked === NO_ANSWER) return { kind: 'unknown', fee: termsFee };
+      if (destinationBlocked !== null) {
+        return { kind: 'blocked', blockedBy: destinationBlocked, fee: termsFee };
+      }
 
       const legs = allocateLegs(r.amount, [1n]);
-      const intent: PayoutIntent = {
+      const intentWith = (fee: bigint): PayoutIntent => ({
         mandate: r.mandate.contractAddress,
         payoutId: payoutIdFor(r.mandate.contractAddress, taskId),
         taskRef: taskRefFor(taskId),
         recipientRef: r.recipient.recipientRef,
         legs: legs.map((leg) => ({ destination: method.destination, amount: leg.amount.amount })),
-        fee: 0n,
+        fee,
         deadline: BigInt(Math.floor(now().getTime() / 1000)) + ttl,
-      };
+      });
+      const simulate = (fee: bigint) =>
+        o.chain.checkPayout(intentWith(fee), r.mandate.agentAddress, call(correlationId));
       const read =
         readMandate ?? (() => o.chain.readMandate(r.mandate.contractAddress, call(correlationId)));
       try {
-        const [mandate, check] = await Promise.all([
-          read(),
-          o.chain.checkPayout(intent, r.mandate.agentAddress, call(correlationId)),
-        ]);
+        // The mandate and the simulation are read together, the simulation
+        // with the terms' fee. Only a mandate whose cap is below the terms
+        // costs a second simulation, with the fee lowered to that cap.
+        const [mandate, first] = await Promise.all([read(), simulate(termsFee.amount.amount)]);
+        const fee = computeFee(r.amount, r.feeTerms, mandate.config.maxFeeBps);
+        const check =
+          fee.amount.amount === termsFee.amount.amount ? first : await simulate(fee.amount.amount);
+        // The chain judged the charge, fee included. The same limits are held
+        // here as well, so no answer from a chain can let a fee carry a
+        // payout past what its mandate allows.
+        const over = check.ok
+          ? chargeBlock(mandate.config, mandate.state, r.amount.amount, fee.amount.amount)
+          : null;
+        if (over !== null) return { kind: 'blocked', blockedBy: over, fee };
         return {
           kind: 'decided',
-          ...decide(check, r.amount.amount + intent.fee, mandate.config.limits.approvalThreshold),
+          ...decide(
+            check,
+            r.amount.amount + fee.amount.amount,
+            mandate.config.limits.approvalThreshold,
+          ),
+          fee,
         };
       } catch (error) {
-        if (isChainUnavailable(error)) return { kind: 'unknown' };
+        if (isChainUnavailable(error)) return { kind: 'unknown', fee: termsFee };
         throw error;
       }
     },
@@ -395,13 +442,23 @@ export function blockedByOf(outcome: Assessment): string | undefined {
   return outcome.blockedBy;
 }
 
-/** A payout row as the store writes it, less the key, which the caller owns. */
+/**
+ * A payout row as the store writes it, less the key, which the caller owns.
+ * The fee is shared over the legs for the per leg view, and its terms go on
+ * the fee leg; with no terms there is neither fee nor fee leg.
+ */
 export function payoutRow(
   input: Omit<CreatePayoutInput, 'idempotencyKey'>,
   r: ResolvedPayout,
   method: PayoutMethod,
   blockedBy: string | undefined,
+  fee: FeeQuote,
 ): Omit<NewPayout, 'idempotencyKey'> {
+  const legs = allocateLegs(r.amount, [1n]);
+  const shares = allocateFee(
+    fee.amount,
+    legs.map((leg) => leg.amount),
+  );
   return {
     requestHash: payoutRequestHash(input),
     mandateId: r.mandate.id,
@@ -409,13 +466,30 @@ export function payoutRow(
     taskId: input.taskId,
     onchainPayoutId: payoutIdFor(r.mandate.contractAddress, input.taskId),
     amount: r.amount,
+    fee: fee.amount,
+    ...(fee.terms === null || fee.bound === null
+      ? {}
+      : {
+          feeLeg: {
+            termsId: fee.terms.id,
+            amount: fee.amount,
+            bound: fee.bound,
+            mandateMaxFeeBps: fee.mandateMaxFeeBps,
+          },
+        }),
     ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
-    legs: allocateLegs(r.amount, [1n]).map((leg) => ({
+    legs: legs.map((leg, index) => ({
       payoutMethodId: method.id,
       amount: leg.amount,
+      fee: shares[index] ?? fee.amount,
     })),
     ...(blockedBy === undefined ? {} : { blockedBy }),
   };
+}
+
+/** The amount and the fee together, as the mandate counts them. */
+export function chargedOf(amount: TokenAmount, fee: FeeQuote): TokenAmount {
+  return tokenAmount(amount.amount + fee.amount.amount, amount.asset, amount.chain);
 }
 
 export function createPayoutService(o: PayoutServiceOptions): PayoutService {
@@ -449,6 +523,8 @@ export function createPayoutService(o: PayoutServiceOptions): PayoutService {
         decision: outcome.kind === 'blocked' ? 'blocked' : outcome.decision,
         blockedBy: outcome.blockedBy,
         amount: r.amount,
+        fee: outcome.fee,
+        charged: chargedOf(r.amount, outcome.fee),
         network: r.mandate.network,
       };
     },
@@ -467,14 +543,18 @@ export function createPayoutService(o: PayoutServiceOptions): PayoutService {
       // unique keys alone; the chain has nothing to add.
       const retry = await o.store.hasTask(context, r.mandate.id, input.taskId);
       let blockedBy: string | undefined;
+      // A retry finds the payout it made, with the fee it was written with;
+      // this one only has to be a row the store accepts.
+      let fee = computeFee(r.amount, r.feeTerms, null);
       if (!retry) {
         const outcome = await checks.assess(context, r, input.taskId, correlationId);
         if (outcome.kind === 'unknown') unavailableLog(correlationId);
         blockedBy = blockedByOf(outcome);
+        fee = outcome.fee;
       }
       const created = await o.store.create(context, {
         idempotencyKey: input.idempotencyKey,
-        ...payoutRow(input, r, method, blockedBy),
+        ...payoutRow(input, r, method, blockedBy, fee),
       });
       log(
         logLine(created.created ? 'payout_created' : 'payout_create_retried', {

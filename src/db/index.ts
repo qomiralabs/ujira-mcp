@@ -317,6 +317,13 @@ export {
   type PayoutTransition,
 } from './repositories/payouts.js';
 export {
+  feeTerms,
+  MAX_FEE_TERMS_LISTED,
+  type NewFeeTerms,
+  type NewPayoutFeeLeg,
+  type PayoutFeeLeg,
+} from './repositories/fee-terms.js';
+export {
   payoutJob,
   unwiredJobQueue,
   type PayoutJob,
@@ -344,6 +351,7 @@ export {
   type IssuedReceipt,
   type Receipt,
   type ReceiptDetail,
+  type ReceiptFeeTerms,
   type ReceiptFilter,
   type ReceiptLegDetail,
 } from './repositories/receipts.js';

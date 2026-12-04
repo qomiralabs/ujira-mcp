@@ -470,7 +470,9 @@ describe('creating a payout', () => {
         legs: [{ payoutMethodId: world.methodId, amount, fee: usdc(1n) }],
       }),
     );
-    expect(await codeOf(charged)).toBe('23514');
+    // A fee needs the terms it was charged under, and testnet terms are zero,
+    // so the repository refuses it first and the database after.
+    expect(await codeOf(charged)).toBe('INVALID_LEGS');
     expect(await codeOf(asApp(rawPayout({ fee: '1' })))).toBe('23514');
   });
 

@@ -8,6 +8,7 @@
 import { useId } from 'react';
 
 import { useResource } from '../app/hooks';
+import { feeTermsText } from '../lib/fees';
 import type { V1Api } from '../lib/v1';
 import type { V1Receipt } from '../lib/v1Schemas';
 import { reasonText, statusWord } from '../lib/words';
@@ -81,11 +82,20 @@ function Detail({ r, v1, mandate }: { r: V1Receipt; v1: V1Api; mandate: string }
           </dd>
         </div>
         <div>
-          <dt>Fee</dt>
+          <dt>UJIRA fee</dt>
           <dd>
             <Amount token={r.fee} />
+            <span className="muted"> {feeTermsText(r.feeTerms)}</span>
           </dd>
         </div>
+        {r.charged === undefined ? null : (
+          <div>
+            <dt>Total charged</dt>
+            <dd>
+              <Amount token={r.charged} />
+            </dd>
+          </div>
+        )}
       </dl>
     </>
   );

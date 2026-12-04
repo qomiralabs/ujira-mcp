@@ -43,6 +43,8 @@ import {
   payoutDetailSchema,
   payoutWire,
   quotePayoutBody,
+  quoteSchema,
+  quoteWire,
   type PayoutWireSource,
 } from '../api/routes/payouts.js';
 import type { ApiScope } from '../auth/scopes.js';
@@ -121,17 +123,7 @@ export const mcpReceiptSchema = z
   })
   .strict();
 
-const quoteAnswer = z
-  .object({
-    quote: z
-      .object({
-        decision: z.enum(['allowed', 'approval_required', 'blocked']),
-        blockedBy: z.string().nullable(),
-        amount: amountOut,
-      })
-      .strict(),
-  })
-  .strict();
+const quoteAnswer = z.object({ quote: quoteSchema }).strict();
 
 const requestAnswer = z
   .object({
@@ -223,19 +215,13 @@ function mcpReceipt({ receipt, payout }: ReceiptWithPayout): z.input<typeof mcpR
 export const V1_TOOLS: readonly ErasedTool[] = [
   tool({
     name: 'quote_payout',
-    description: `Asks the mandate whether it would take this payout now: allowed, approval_required, or blocked with the spec error name, such as INSUFFICIENT_FUNDS. Nothing is written or spent. ${LIMITS_NOTE} ${APPROVAL_NOTE} ${AMOUNT_NOTE}`,
+    description: `Asks the mandate whether it would take this payout now: allowed, approval_required, or blocked with the spec error name, such as INSUFFICIENT_FUNDS. The answer carries UJIRA's fee on top of the amount and the total charged to the mandate; the mandate's limits apply to that total. Nothing is written or spent. ${LIMITS_NOTE} ${APPROVAL_NOTE} ${AMOUNT_NOTE}`,
     schema: quotePayoutBody,
     readOnly: true,
     scope: 'payouts:read',
     run: async (services, call, input) => {
       const answer = await services.payouts.quote(call.caller, input, call.requestId);
-      return quoteAnswer.parse({
-        quote: {
-          decision: answer.decision,
-          blockedBy: answer.blockedBy,
-          amount: amountWire(answer.amount, answer.network),
-        },
-      });
+      return quoteAnswer.parse({ quote: quoteWire(answer) });
     },
   }),
   tool({

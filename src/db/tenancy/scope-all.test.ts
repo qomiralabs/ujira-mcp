@@ -48,6 +48,7 @@ import { payoutBatches } from '../repositories/payout-batches.js';
 import { payoutJob, unwiredJobQueue } from '../repositories/payout-jobs.js';
 import { payoutStats } from '../repositories/payout-stats.js';
 import { payoutViews } from '../repositories/payout-views.js';
+import { feeTerms } from '../repositories/fee-terms.js';
 import { payoutLegs, payouts } from '../repositories/payouts.js';
 import { receiptSeals } from '../repositories/receipt-seals.js';
 import { receipts } from '../repositories/receipts.js';
@@ -84,6 +85,7 @@ import {
   newPayout,
   payoutWorld,
   TESTNET,
+  usdc,
   type PayoutWorld,
 } from '../testing/payout-fixture.js';
 import { TENANT_REPOSITORIES } from './registry.js';
@@ -147,6 +149,9 @@ interface Rows {
   readonly nullifierHmac: string;
   // A third recipient on the mandate, erased.
   readonly erasedRecipientId: string;
+  // Zero fee terms, as testnet takes no fee, and a payout charged under them.
+  readonly termsId: string;
+  readonly feePayoutId: string;
 }
 
 interface Tenant {
@@ -355,7 +360,24 @@ async function rows(context: ProjectContext, wallet: string): Promise<Rows> {
     .transaction(async (tx) => payoutBatches.create(tx, newBatch(world, 1), unwiredJobQueue));
   const batchTask = payoutBatch.items[0]?.payout.taskId;
   if (batchTask === undefined) throw new Error('no batch item written');
+  const terms = await db
+    .tenant(context)
+    .transaction(async (tx) =>
+      feeTerms.record(tx, { network: TESTNET, rateBps: 0, minimum: usdc(0n), maximum: null }),
+    );
+  const feePayout = await db.tenant(context).transaction(async (tx) =>
+    payouts.create(
+      tx,
+      newPayout(world, {
+        fee: usdc(0n),
+        feeLeg: { termsId: terms.id, amount: usdc(0n), bound: 'rate', mandateMaxFeeBps: 100 },
+      }),
+      unwiredJobQueue,
+    ),
+  );
   return {
+    termsId: terms.id,
+    feePayoutId: feePayout.payout.id,
     batchId,
     context,
     world,
@@ -1392,6 +1414,23 @@ const cases: Record<string, () => Promise<void>> = {
       '25006',
       'worker',
     );
+  },
+  'feeTerms.record': async () => {
+    await refused(async (tx) =>
+      feeTerms.record(tx, { network: TESTNET, rateBps: 0, minimum: usdc(0n), maximum: null }),
+    );
+  },
+  'feeTerms.current': async () => {
+    // Terms in force belong to one project, so a read across projects finds
+    // none rather than a sibling's.
+    expect(await acrossA(async (tx) => feeTerms.current(tx, TESTNET, 'USDC'))).toBeUndefined();
+    const own = await db
+      .tenant(a.first.context)
+      .transaction(async (tx) => feeTerms.current(tx, TESTNET, 'USDC'));
+    expect(own?.id).toBe(a.first.termsId);
+  },
+  'feeTerms.list': async () => {
+    spans(ids(await acrossA(async (tx) => feeTerms.list(tx))), (r) => r.termsId);
   },
   'payoutLegs.list': async () => {
     expect(ids(await acrossA(async (tx) => payoutLegs.list(tx, a.second.payoutId)))).toEqual([

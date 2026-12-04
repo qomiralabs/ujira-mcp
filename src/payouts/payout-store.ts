@@ -6,6 +6,7 @@
 // of another project reads as nothing and cannot be written against.
 
 import {
+  feeTerms,
   mandates,
   payoutBatches,
   payoutMethodOf,
@@ -29,7 +30,10 @@ export function databasePayoutStore(db: Database, jobs: PayoutJobQueue): PayoutS
           return { mandate, recipient: undefined, method: null };
         }
         const method = payoutMethodOf(await payoutMethods.forRecipients(tx, [recipient.id]));
-        return { mandate, recipient, method: method ?? null };
+        // Read in the same transaction as the payout's target, so the terms
+        // are the ones in force when it was asked for.
+        const terms = await feeTerms.current(tx, mandate.network, mandate.asset);
+        return { mandate, recipient, method: method ?? null, feeTerms: terms ?? null };
       }),
 
     hasTask: (context, mandateId, taskId) =>
@@ -50,8 +54,8 @@ export function databasePayoutStore(db: Database, jobs: PayoutJobQueue): PayoutS
 export function databasePayoutBatchStore(db: Database, jobs: PayoutJobQueue): PayoutBatchStore {
   const single = databasePayoutStore(db, jobs);
   return {
-    // Three queries whatever the batch's size: the mandate, its recipients
-    // and their wallets.
+    // Four queries whatever the batch's size: the mandate, its recipients,
+    // their wallets and the fee terms.
     targets: (context, mandateId, recipientIds) =>
       db.tenant(context).transaction(async (tx) => {
         const mandate = await mandates.get(tx, mandateId);
@@ -66,8 +70,10 @@ export function databasePayoutBatchStore(db: Database, jobs: PayoutJobQueue): Pa
         )) {
           methods.set(method.recipientId, [...(methods.get(method.recipientId) ?? []), method]);
         }
+        const terms = await feeTerms.current(tx, mandate.network, mandate.asset);
         return {
           mandate,
+          feeTerms: terms ?? null,
           recipients: new Map(
             found.map((recipient) => [
               recipient.id,

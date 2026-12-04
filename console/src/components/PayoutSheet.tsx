@@ -8,6 +8,7 @@
 import { useId, type ReactNode } from 'react';
 
 import { useResource } from '../app/hooks';
+import { feeTermsText } from '../lib/fees';
 import { methodLabel, timelineOf, type Step, type StepState } from '../lib/payoutsV1';
 import type { V1Api } from '../lib/v1';
 import type { PayoutDetail, PayoutLeg } from '../lib/v1Schemas';
@@ -223,11 +224,20 @@ function Detail({
           <dd>{fullWhen(p.settledAt)}</dd>
         </div>
         <div>
-          <dt>Fee</dt>
+          <dt>UJIRA fee</dt>
           <dd>
             <Amount token={p.fee} />
+            <span className="muted"> {feeTermsText(p.feeTerms)}</span>
           </dd>
         </div>
+        {p.charged === undefined ? null : (
+          <div>
+            <dt>Total charged</dt>
+            <dd>
+              <Amount token={p.charged} />
+            </dd>
+          </div>
+        )}
         <div>
           <dt>Request</dt>
           <dd>

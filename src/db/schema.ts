@@ -530,6 +530,43 @@ export interface PayoutLegsTable {
   readonly updated_at: Generated<Date>;
 }
 
+// Append only; the version is stamped by the database.
+export interface FeeTermsTable {
+  readonly principal_id: string;
+  readonly project_id: string;
+  readonly id: Generated<string>;
+  readonly version: Generated<number>;
+  readonly network: string;
+  readonly chain: string;
+  readonly asset: string;
+  readonly scale: number;
+  readonly rate_bps: number;
+  readonly minimum_amount: DefaultAmount;
+  readonly maximum_amount: ColumnType<string | null, string | null | undefined, string | null>;
+  readonly valid_from: DefaultTimestamp;
+  readonly reference: string | null;
+  readonly created_at: Generated<Date>;
+}
+
+// One per payout; the rate is copied from the terms by the database.
+export interface PayoutFeeLegsTable {
+  readonly principal_id: string;
+  readonly project_id: string;
+  readonly id: Generated<string>;
+  readonly payout_id: string;
+  readonly recipient_id: string;
+  readonly network: string;
+  readonly chain: string;
+  readonly asset: string;
+  readonly scale: number;
+  readonly fee_terms_id: string;
+  readonly amount: Amount;
+  readonly rate_bps: Generated<number>;
+  readonly bound: string;
+  readonly mandate_max_fee_bps: number | null;
+  readonly created_at: Generated<Date>;
+}
+
 // Everything but the payout and the chain reference is copied from the payout
 // by the database when the row is written.
 export interface ReceiptsTable {
@@ -739,6 +776,8 @@ export interface Schema {
   'ujira.identity_provider_events': IdentityProviderEventsTable;
   'ujira.payouts': PayoutsTable;
   'ujira.payout_legs': PayoutLegsTable;
+  'ujira.fee_terms': FeeTermsTable;
+  'ujira.payout_fee_legs': PayoutFeeLegsTable;
   'ujira.receipts': ReceiptsTable;
   'ujira.receipt_seals': ReceiptSealsTable;
   'ujira.receipt_seal_batches': ReceiptSealBatchesTable;
@@ -1150,6 +1189,39 @@ export const SCHEMA_COLUMNS = {
     status: true,
     created_at: true,
     updated_at: true,
+  },
+  'ujira.fee_terms': {
+    principal_id: true,
+    project_id: true,
+    id: true,
+    version: true,
+    network: true,
+    chain: true,
+    asset: true,
+    scale: true,
+    rate_bps: true,
+    minimum_amount: true,
+    maximum_amount: true,
+    valid_from: true,
+    reference: true,
+    created_at: true,
+  },
+  'ujira.payout_fee_legs': {
+    principal_id: true,
+    project_id: true,
+    id: true,
+    payout_id: true,
+    recipient_id: true,
+    network: true,
+    chain: true,
+    asset: true,
+    scale: true,
+    fee_terms_id: true,
+    amount: true,
+    rate_bps: true,
+    bound: true,
+    mandate_max_fee_bps: true,
+    created_at: true,
   },
   'ujira.receipts': {
     principal_id: true,

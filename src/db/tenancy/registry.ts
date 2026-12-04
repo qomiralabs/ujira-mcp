@@ -15,6 +15,7 @@ import { consoleMandates, receiptLog } from '../repositories/console-store.js';
 import { embedSessions, embedSettings } from '../repositories/embed-sessions.js';
 import { recipientErasures } from '../repositories/erasure.js';
 import { feeSponsorships } from '../repositories/fee-sponsorships.js';
+import { feeTerms } from '../repositories/fee-terms.js';
 import { idempotencyKeys } from '../repositories/idempotency.js';
 import { jobs, payoutJobQueue } from '../repositories/jobs.js';
 import { mandates } from '../repositories/mandates.js';
@@ -59,6 +60,7 @@ export const CROSS_TENANT_SUITES = {
   payouts: {
     payouts,
     payoutLegs,
+    feeTerms,
     receipts,
     receiptSeals,
     payoutViews,
@@ -134,6 +136,9 @@ export const NOT_REPOSITORIES: Readonly<Record<string, string>> = {
   'account-locks#LockWaitTimeoutError': 'an error class',
   'audit#AuditScopeError': 'an error class',
   'erasure#erasedLabel': 'builds the marker an erased label reads; reads nothing',
+  'fee-terms#feeLegsOf':
+    'reads fee legs inside payouts.create, payoutViews and receipts.details, whose matrix cases cover it',
+  'fee-terms#writeFeeLeg': 'writes a fee leg inside payouts.create, whose matrix case covers it',
   'newest-first#newerThan': 'a page condition, run inside a repository query',
   'newest-first#olderThan': 'a page condition, run inside a repository query',
   'newest-first#pageKey': 'reads the page cursor off a row',

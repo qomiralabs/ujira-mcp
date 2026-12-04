@@ -63,6 +63,7 @@ function first<T>(items: readonly T[]): T {
 interface WorldOptions {
   readonly amount: bigint;
   readonly legs?: readonly bigint[];
+  readonly fee?: bigint;
   readonly allowed?: boolean;
   readonly agentKeyId?: string | null;
   readonly projectKeys?: ProjectKeySigner;
@@ -99,6 +100,7 @@ function world(o: WorldOptions) {
       recipientRef,
       onchainPayoutId: randomBytes(32).toString('hex'),
       ...(o.legs === undefined ? {} : { legs: o.legs }),
+      ...(o.fee === undefined ? {} : { fee: o.fee }),
       ...(o.agentKeyId === undefined ? {} : { agentKeyId: o.agentKeyId }),
     },
     now,
@@ -200,6 +202,41 @@ describe('below the approval threshold', () => {
     expect(new Set(w.store.legs.map((leg) => leg.txHash)).size).toBe(1);
     expect(w.rpc.paid.map((leg) => leg.amount)).toEqual([4n * UNIT, 2n * UNIT]);
     expect(w.count('invoke:execute')).toBe(1);
+  });
+});
+
+describe('the take rate fee', () => {
+  it('requests the stored fee and pays it to the fee address in the same execute, once', async () => {
+    // 10 USDC at 90 bps, the fee the payout was quoted and written with.
+    const w = world({ amount: 10n * UNIT, fee: 900_000n });
+    expect(await w.advance()).toBe('approved');
+    const onChain = w.rpc.payouts.get(w.store.payout.onchainPayoutId);
+    expect(onChain !== undefined && 'fee' in onChain ? onChain.fee : null).toBe(900_000n);
+    expect(w.rpc.committed).toBe(10n * UNIT + 900_000n);
+    expect(await w.execute()).toBe('paid');
+    expect(w.rpc.paid.map((leg) => leg.amount)).toEqual([10n * UNIT]);
+    expect(w.rpc.feesPaid).toEqual([900_000n]);
+    expect(w.rpc.spent).toBe(10n * UNIT + 900_000n);
+    expect(w.count('invoke:execute')).toBe(1);
+    // A retry after it was paid sends nothing and pays no second fee.
+    expect(await w.execute()).toBe('finished');
+    expect(w.rpc.feesPaid).toEqual([900_000n]);
+  });
+
+  it('is blocked by the mandate when the fee is above its cap, and nothing is paid', async () => {
+    const w = world({ amount: 10n * UNIT, fee: 900_000n });
+    w.rpc.maxFeeBps = 50;
+    expect(await w.advance()).toBe('blocked');
+    expect(w.store.payout.blockedBy).toBe('FEE_EXCEEDS_CAP');
+    expect(w.rpc.feesPaid).toEqual([]);
+  });
+
+  it('is blocked when the fee would carry the charge past the per payment cap', async () => {
+    // A total exactly at the 50 USDC cap fits alone, and not with its fee.
+    const w = world({ amount: 50n * UNIT, fee: 1n });
+    expect(await w.advance()).toBe('blocked');
+    expect(w.store.payout.blockedBy).toBe('PAYMENT_CAP_EXCEEDED');
+    expect(w.rpc.paid).toEqual([]);
   });
 });
 

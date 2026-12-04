@@ -101,6 +101,10 @@ export const payout = {
   taskId: 'task-42',
   amount: usdc('25000000'),
   fee: usdc('0'),
+  // The amount and the fee, what leaves the mandate.
+  charged: usdc('25000000'),
+  // Null when the project had no fee terms for the payout.
+  feeTerms: null,
   status: 'paid',
   blockedBy: null,
   legs: [
@@ -109,6 +113,8 @@ export const payout = {
       method: 'stellar.wallet',
       destination: 'GBT7...I3DT',
       amount: usdc('25000000'),
+      // The leg's share of the payout's fee.
+      fee: usdc('0'),
       // A leg has its own words: planned, submitted, settled, failed, cancelled.
       status: 'settled',
       txHash: IDS.tx,
@@ -131,6 +137,7 @@ export const pendingPayout = {
   id: '8d7c6b5a-4f3e-4d2c-9b1a-0f9e8d7c6b5a',
   taskId: 'task-43',
   amount: usdc(HUGE),
+  charged: usdc(HUGE),
   status: 'pending_approval',
   // Not sent until it is approved.
   legs: [{ ...payout.legs[0], amount: usdc(HUGE), status: 'planned', txHash: null }],
@@ -158,6 +165,7 @@ export const approvalUnread = {
   id: '7c6b5a4f-3e2d-4c1b-8a0f-9e8d7c6b5a4f',
   taskId: 'task-44',
   amount: usdc('30000000'),
+  charged: usdc('30000000'),
   legs: [{ ...pendingPayout.legs[0], amount: usdc('30000000') }],
   budgetLeft: null,
 };

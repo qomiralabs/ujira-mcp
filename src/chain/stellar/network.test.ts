@@ -14,7 +14,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ChainError } from '../adapter.js';
-import { RestoreNeededError, StellarNetwork } from './network.js';
+import { RestoreNeededError, StellarNetwork, TxRejectedError, isBadSequence } from './network.js';
 
 const wasm = xdr.LedgerKey.contractCode(
   new xdr.LedgerKeyContractCode({ hash: Buffer.alloc(32, 7) }),
@@ -70,5 +70,48 @@ describe('prepare', () => {
     const refused = error as RestoreNeededError;
     expect([refused.code, refused.reason]).toEqual(['UNAVAILABLE', 'restore_needed']);
     expect(refused.keys.map((k) => k.toXdr('base64'))).toEqual([wasm.toXdr('base64')]);
+  });
+});
+
+describe('submit', () => {
+  const refusal = (result: string) =>
+    ({
+      status: 'ERROR',
+      hash: '00'.repeat(32),
+      latestLedger: 100,
+      latestLedgerCloseTime: 0,
+      errorResult: { result: { type: result } },
+    }) as unknown as rpc.Api.SendTransactionResponse;
+
+  async function refusedWith(result: string): Promise<unknown> {
+    vi.spyOn(rpc.Server.prototype, 'sendTransaction').mockResolvedValue(refusal(result));
+    return network()
+      .submit(anyTx())
+      .then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+  }
+
+  it('names the result of a refused transaction, so a stale sequence can be told apart', async () => {
+    const error = await refusedWith('txBadSeq');
+
+    expect(error).toBeInstanceOf(TxRejectedError);
+    expect(error).toBeInstanceOf(ChainError);
+    const refused = error as TxRejectedError;
+    expect([refused.code, refused.reason, refused.result]).toEqual([
+      'TX_FAILED',
+      'tx_rejected',
+      'txBadSeq',
+    ]);
+    expect(isBadSequence(refused)).toBe(true);
+  });
+
+  it('keeps every other refusal apart from a stale sequence', async () => {
+    const error = await refusedWith('txInsufficientBalance');
+
+    expect((error as TxRejectedError).result).toBe('txInsufficientBalance');
+    expect(isBadSequence(error)).toBe(false);
+    expect(isBadSequence(new ChainError('TX_FAILED', 'x', { reason: 'tx_rejected' }))).toBe(false);
   });
 });

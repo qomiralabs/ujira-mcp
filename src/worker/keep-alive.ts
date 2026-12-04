@@ -282,8 +282,16 @@ export class MandateKeepAlive {
                 payer,
                 this.opts(contract),
               );
-        t.transactions.push(txHash);
         done.push(...ids);
+        if (txHash === null) {
+          // Another sender from the payer's account restored them first.
+          t.budget += 1;
+          this.o.log(
+            `event=mandate_entry_already_restored contract=${contract} kinds=${kindsOf(part).join(',')} count=${String(part.length)}`,
+          );
+          continue;
+        }
+        t.transactions.push(txHash);
         const event = action === 'restore' ? 'mandate_entry_restored' : 'mandate_entry_extended';
         const to = action === 'extend' ? ` ledgers=${String(this.o.settings.extendToLedgers)}` : '';
         this.o.log(

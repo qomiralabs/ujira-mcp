@@ -434,10 +434,15 @@ export interface EntryKeeper {
     payer: TxSigner,
     o: CallOptions,
   ): Promise<{ readonly txHash: string }>;
-  /** Brings archived entries back, paid by `payer`; they come back at the network minimum. */
+  /**
+   * Brings archived entries back, paid by `payer`; they come back at the
+   * network minimum. `txHash` is null when none of them was archived any
+   * more once it was the payer's turn, as when another sender from the same
+   * account restored them first, so nothing was sent.
+   */
   restore(
     ids: readonly string[],
     payer: TxSigner,
     o: CallOptions,
-  ): Promise<{ readonly txHash: string }>;
+  ): Promise<{ readonly txHash: string | null }>;
 }

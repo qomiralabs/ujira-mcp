@@ -16,17 +16,9 @@
 // an archived tombstone still blocks its payout id, and keeping every payout
 // ever made alive would grow the rent without end.
 
-import {
-  Address,
-  BASE_FEE,
-  Networks,
-  Operation,
-  SorobanDataBuilder,
-  TransactionBuilder,
-  xdr,
-  type Transaction,
-} from '@stellar/stellar-sdk';
+import { Address, Networks, Operation, SorobanDataBuilder, xdr } from '@stellar/stellar-sdk';
 
+import { logLine } from '../../log.js';
 import {
   ChainError,
   withDeadline,
@@ -38,8 +30,10 @@ import {
   type KeptEntryKind,
   type TxSigner,
 } from '../adapter.js';
+import { accountTurns, type AccountTurns } from '../turns.js';
 import { SHARED_RENEW_BELOW_LEDGERS, toChainError } from './adapter.js';
 import type { LedgerEntriesRead, StellarNetworkPort } from './network.js';
+import { sendOwn } from './source-send.js';
 
 /**
  * The network's max_entry_ttl is 3,110,400 ledgers, about 180 days, on
@@ -48,8 +42,6 @@ import type { LedgerEntriesRead, StellarNetworkPort } from './network.js';
 export const MAX_EXTEND_LEDGERS = 3_110_399;
 /** RPC getLedgerEntries takes at most 200 keys a call. */
 const MAX_KEYS_PER_READ = 200;
-/** Above the base fee, so a busy network still takes the transaction. */
-const INCLUSION_FEE = String(Number(BASE_FEE) * 100);
 const TX_TIMEOUT_SECONDS = 120;
 
 export type KeeperNetwork = Pick<StellarNetworkPort, 'loadAccount' | 'prepare' | 'submit'> & {
@@ -133,6 +125,14 @@ function keysOf(ids: readonly string[]): xdr.LedgerKey[] {
 export interface StellarEntryKeeperOptions {
   readonly network: KeeperNetwork;
   readonly passphrase?: string;
+  /**
+   * Turns on the payer's account. The payer is the fee sponsor, which a
+   * sponsored prepare sends from too, so the server hands both the same
+   * turns. Without it the keeper keeps turns of its own.
+   */
+  readonly turns?: AccountTurns;
+  /** Where the keeper says it sent again after a sequence number was taken. */
+  readonly log?: (line: string) => void;
 }
 
 export class StellarEntryKeeper implements EntryKeeper {
@@ -140,10 +140,14 @@ export class StellarEntryKeeper implements EntryKeeper {
   readonly sharedRenewBelowLedgers = SHARED_RENEW_BELOW_LEDGERS;
   private readonly network: KeeperNetwork;
   private readonly passphrase: string;
+  private readonly turns: AccountTurns;
+  private readonly log: ((line: string) => void) | undefined;
 
   constructor(options: StellarEntryKeeperOptions) {
     this.network = options.network;
     this.passphrase = options.passphrase ?? Networks.TESTNET;
+    this.turns = options.turns ?? accountTurns();
+    this.log = options.log;
   }
 
   /**
@@ -221,27 +225,60 @@ export class StellarEntryKeeper implements EntryKeeper {
       throw new RangeError(`extend by 1 to ${String(MAX_EXTEND_LEDGERS)} ledgers`);
     }
     const keys = keysOf(ids);
-    return this.send(
-      'extend ledger entries',
-      payer,
-      o,
-      Operation.extendFootprintTtl({ extendTo: ledgers }),
-      new SorobanDataBuilder().setReadOnly(keys).build(),
-    );
+    const what = 'extend ledger entries';
+    return this.onTurn(what, payer, o, async () => ({
+      txHash: await this.send(
+        what,
+        payer,
+        Operation.extendFootprintTtl({ extendTo: ledgers }),
+        new SorobanDataBuilder().setReadOnly(keys).build(),
+      ),
+    }));
   }
 
   restore(
     ids: readonly string[],
     payer: TxSigner,
     o: CallOptions,
-  ): Promise<{ readonly txHash: string }> {
+  ): Promise<{ readonly txHash: string | null }> {
     const keys = keysOf(ids);
-    return this.send(
-      'restore ledger entries',
-      payer,
+    const what = 'restore ledger entries';
+    return this.onTurn(what, payer, o, async () => {
+      // Read again on the turn: a prepare or another instance sending from
+      // the same account may have restored them while this one waited, and
+      // a restore of a live entry is a fee for nothing.
+      const archived = await this.archivedOf(keys);
+      if (archived.length === 0) return { txHash: null };
+      return {
+        txHash: await this.send(
+          what,
+          payer,
+          Operation.restoreFootprint({}),
+          new SorobanDataBuilder().setReadWrite(archived).build(),
+        ),
+      };
+    });
+  }
+
+  /** The keys named that are archived now; one the network never held is not. */
+  private async archivedOf(keys: readonly xdr.LedgerKey[]): Promise<xdr.LedgerKey[]> {
+    const archived: xdr.LedgerKey[] = [];
+    for (const part of chunks(keys, MAX_KEYS_PER_READ)) {
+      const read = await this.network.ledgerEntries(part);
+      for (const e of read.entries) {
+        if (e.liveUntilLedgerSeq < read.latestLedger) archived.push(e.key);
+      }
+    }
+    return archived;
+  }
+
+  /** On the payer's turn and inside the call's deadline. */
+  private onTurn<T>(what: string, payer: TxSigner, o: CallOptions, work: () => Promise<T>) {
+    return withDeadline(
       o,
-      Operation.restoreFootprint({}),
-      new SorobanDataBuilder().setReadWrite(keys).build(),
+      what,
+      () => this.turns.run(payer.publicKey, work, o.signal),
+      (error) => toChainError(error, what),
     );
   }
 
@@ -250,37 +287,26 @@ export class StellarEntryKeeper implements EntryKeeper {
    * prepares the transaction from a fresh simulation, which sets the rent for
    * the entries' size and the ledgers asked for.
    */
-  private send(
+  private async send(
     what: string,
     payer: TxSigner,
-    o: CallOptions,
     op: xdr.Operation,
     data: xdr.SorobanTransactionData,
-  ): Promise<{ readonly txHash: string }> {
-    return withDeadline(
-      o,
-      what,
-      async () => {
-        const account = await this.network.loadAccount(payer.publicKey);
-        const tx: Transaction = new TransactionBuilder(account, {
-          fee: INCLUSION_FEE,
-          networkPassphrase: this.passphrase,
-        })
-          .addOperation(op)
-          .setSorobanData(data)
-          .setTimeout(TX_TIMEOUT_SECONDS)
-          .build();
-        const prepared = await this.network.prepare(tx);
-        payer.sign(prepared);
-        const sent = await this.network.submit(prepared);
-        if (sent.status !== 'SUCCESS') {
-          throw new ChainError('TX_FAILED', `The network refused to ${what} (${sent.hash})`, {
-            txHash: sent.hash,
-          });
-        }
-        return { txHash: sent.hash };
+  ): Promise<string> {
+    const sent = await sendOwn(this.network, payer, {
+      op,
+      data,
+      passphrase: this.passphrase,
+      timeoutSeconds: TX_TIMEOUT_SECONDS,
+      onStaleSequence: () => {
+        this.log?.(logLine('keepalive_sequence_retry', { what }));
       },
-      (error) => toChainError(error, what),
-    );
+    });
+    if (sent.status !== 'SUCCESS') {
+      throw new ChainError('TX_FAILED', `The network refused to ${what} (${sent.hash})`, {
+        txHash: sent.hash,
+      });
+    }
+    return sent.hash;
   }
 }

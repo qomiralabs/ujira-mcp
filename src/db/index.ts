@@ -143,6 +143,7 @@ export {
   type SessionPrincipal,
   type SessionProject,
 } from './repositories/sessions.js';
+export { accountLocks, LockWaitTimeoutError } from './repositories/account-locks.js';
 export {
   rateLimitRetention,
   rateLimits,

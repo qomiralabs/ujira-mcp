@@ -20,6 +20,7 @@ import { MAX_LEGS } from '../../payouts/legs.js';
 import { assertTransition, isPayoutStatus, type PayoutStatus } from '../../payouts/status.js';
 import { amountParam, tokenFromRow } from '../money-mapper.js';
 import type { Schema } from '../schema.js';
+import { feeLegsOf, writeFeeLeg, type NewPayoutFeeLeg, type PayoutFeeLeg } from './fee-terms.js';
 import { PAGE_TIME, olderThan, pageKey } from './newest-first.js';
 import { checkedLimit, pageOf, type Page, type PageRequest } from './page.js';
 import { payoutJob, type PayoutJobQueue } from './payout-jobs.js';
@@ -118,7 +119,11 @@ export interface NewPayout {
   readonly onchainPayoutId: string;
   // In the mandate's own token; the network is the mandate's.
   readonly amount: TokenAmount;
+  // The take rate, on top of the amount; equal to the fee leg's amount.
   readonly fee?: TokenAmount;
+  // The terms the fee was worked out under. Absent only with no fee terms,
+  // and then the fee is zero.
+  readonly feeLeg?: NewPayoutFeeLeg;
   readonly metadata?: PayoutMetadata;
   // In leg order. Leg 0 carries any rounding remainder.
   readonly legs: readonly NewPayoutLeg[];
@@ -132,6 +137,8 @@ export interface CreatedPayout {
   readonly created: boolean;
   readonly payout: Payout;
   readonly legs: readonly PayoutLeg[];
+  // Null when the payout was written with no fee terms.
+  readonly feeLeg?: PayoutFeeLeg | null;
 }
 
 export interface PayoutTransition {
@@ -361,6 +368,10 @@ function checkedLegs(input: NewPayout, fee: TokenAmount): readonly Required<NewP
   if (!equals(sum(legs.map((leg) => leg.fee)), fee)) {
     throw new InvalidLegsError('the leg fees must add up to the payout fee');
   }
+  const leg = input.feeLeg;
+  if (leg === undefined ? fee.amount !== 0n : !equals(leg.amount, fee)) {
+    throw new InvalidLegsError('the fee leg must be the payout fee, and a fee needs its terms');
+  }
   return legs;
 }
 
@@ -382,7 +393,12 @@ async function existingPayout(db: Tx, input: NewPayout, hash: Buffer): Promise<C
     .executeTakeFirst();
   if (byKey !== undefined) {
     if (!byKey.request_hash.equals(hash)) throw new PayoutConflictError('IDEMPOTENCY_KEY_REUSED');
-    return { created: false, payout: toPayout(byKey), legs: await legsOf(db, byKey.id) };
+    return {
+      created: false,
+      payout: toPayout(byKey),
+      legs: await legsOf(db, byKey.id),
+      feeLeg: (await feeLegsOf(db, [byKey.id])).get(byKey.id) ?? null,
+    };
   }
   const byTask = await db
     .selectFrom('ujira.payouts')
@@ -460,6 +476,7 @@ export const payouts = {
       )
       .returning(legColumns)
       .execute();
+    const feeLeg = input.feeLeg === undefined ? null : await writeFeeLeg(db, row, input.feeLeg);
 
     let payout = row;
     let written = legRows;
@@ -490,6 +507,7 @@ export const payouts = {
       created: true,
       payout: toPayout(payout),
       legs: [...written].sort((a, b) => a.leg_index - b.leg_index).map(toLeg),
+      feeLeg,
     };
   },
 

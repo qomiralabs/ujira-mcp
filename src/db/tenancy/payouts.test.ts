@@ -27,6 +27,7 @@ import {
   usdc,
   type PayoutWorld,
 } from '../testing/payout-fixture.js';
+import { feeTerms } from '../repositories/fee-terms.js';
 import { payoutBatches } from '../repositories/payout-batches.js';
 import { unwiredJobQueue } from '../repositories/payout-jobs.js';
 import { payoutStats, type PayoutPeriodStats } from '../repositories/payout-stats.js';
@@ -55,6 +56,9 @@ interface Rows {
   // A batch under SHARED_BATCH_KEY, which every project uses.
   readonly payoutBatchId: string;
   readonly batchTaskId: string;
+  // Zero fee terms, as testnet takes no fee, and a payout charged under them.
+  readonly termsId: string;
+  readonly feePayoutId: string;
 }
 
 const SEAL_FORMAT = 'ujira.receipt.v1';
@@ -158,6 +162,24 @@ async function rows(context: ProjectContext): Promise<Rows> {
     );
   const batchTask = payoutBatch.items[0]?.payout.taskId;
   if (batchTask === undefined) throw new Error('no batch item written');
+  const terms = await db.tenant(context).transaction(async (tx) =>
+    feeTerms.record(tx, {
+      network: TESTNET,
+      rateBps: 0,
+      minimum: usdc(0n),
+      maximum: null,
+    }),
+  );
+  const charged = await db.tenant(context).transaction(async (tx) =>
+    payouts.create(
+      tx,
+      newPayout(world, {
+        fee: usdc(0n),
+        feeLeg: { termsId: terms.id, amount: usdc(0n), bound: 'rate', mandateMaxFeeBps: 100 },
+      }),
+      unwiredJobQueue,
+    ),
+  );
   return {
     context,
     world,
@@ -170,6 +192,8 @@ async function rows(context: ProjectContext): Promise<Rows> {
     waitingPayoutId: waiting.payout.id,
     payoutBatchId: payoutBatch.batch.id,
     batchTaskId: batchTask,
+    termsId: terms.id,
+    feePayoutId: charged.payout.id,
   };
 }
 
@@ -266,6 +290,29 @@ const cases: Record<string, () => Promise<void>> = {
       ).toBeUndefined();
       expect(await columnOf('ujira.payouts', 'status', other.payoutId)).toBe('queued');
     }
+  },
+  'feeTerms.record': async () => {
+    // The tenant comes from the transaction alone, so a write lands in A's own
+    // project whatever else is going on.
+    const written = await asA(async (tx) =>
+      feeTerms.record(tx, { network: TESTNET, rateBps: 0, minimum: usdc(0n), maximum: null }),
+    );
+    expect(await ownerOf('ujira.fee_terms', written.id)).toEqual(a.first.context);
+    for (const other of foreign()) {
+      const theirs = await db.tenant(other.context).transaction(async (tx) => feeTerms.list(tx));
+      expect(theirs.map((terms) => terms.id)).not.toContain(written.id);
+    }
+  },
+  'feeTerms.current': async () => {
+    const mine = await asA(async (tx) => feeTerms.current(tx, TESTNET, 'USDC'));
+    expect(mine).toBeDefined();
+    expect(await ownerOf('ujira.fee_terms', mine?.id ?? '')).toEqual(a.first.context);
+    for (const other of foreign()) expect(mine?.id).not.toBe(other.termsId);
+  },
+  'feeTerms.list': async () => {
+    const ids = (await asA(async (tx) => feeTerms.list(tx))).map((terms) => terms.id);
+    expect(ids).toContain(a.first.termsId);
+    for (const other of foreign()) expect(ids).not.toContain(other.termsId);
   },
   'payoutLegs.list': async () => {
     for (const other of foreign()) {
@@ -624,6 +671,30 @@ describe('payouts across tenants', () => {
     const run = cases[name];
     if (run === undefined) throw new Error(`no case named ${name}`);
     await run();
+  });
+
+  it("refuses a fee leg that names another tenant's terms, and shows each payout only its own", async () => {
+    for (const other of foreign()) {
+      const borrowed = asA(async (tx) =>
+        payouts.create(
+          tx,
+          newPayout(a.first.world, {
+            fee: usdc(0n),
+            feeLeg: {
+              termsId: other.termsId,
+              amount: usdc(0n),
+              bound: 'rate',
+              mandateMaxFeeBps: 100,
+            },
+          }),
+          unwiredJobQueue,
+        ),
+      );
+      expect(await codeOf(borrowed)).toBe('23503');
+      expect(await asA(async (tx) => payoutViews.get(tx, other.feePayoutId))).toBeUndefined();
+    }
+    const own = await asA(async (tx) => payoutViews.get(tx, a.first.feePayoutId));
+    expect(own?.feeLeg).toMatchObject({ termsId: a.first.termsId, termsVersion: 1, rateBps: 0 });
   });
 
   it('refuses a payout row written for another tenant, whatever the caller names', async () => {

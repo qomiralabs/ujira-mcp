@@ -32,7 +32,8 @@ import type {
 } from '../db/index.js';
 import { PayoutConflictError } from '../db/index.js';
 import { payoutIdFor } from '../ids.js';
-import type { TokenAmount } from '../money/index.js';
+import { tokenAmount, type TokenAmount } from '../money/index.js';
+import { feeCap, type FeeTerms } from './fees.js';
 import {
   createPayoutService,
   decide,
@@ -56,6 +57,7 @@ class MemoryStore implements PayoutStore {
   mandate: Mandate | undefined;
   recipient: Recipient | undefined;
   method: PayoutMethod | null = null;
+  feeTerms: FeeTerms | null = null;
   readonly written: NewPayout[] = [];
   readonly checks: StorableCheck[] = [];
   targetReads = 0;
@@ -66,7 +68,7 @@ class MemoryStore implements PayoutStore {
     const mandate = ours && this.mandate?.id === mandateId ? this.mandate : undefined;
     const recipient =
       mandate !== undefined && this.recipient?.id === recipientId ? this.recipient : undefined;
-    return Promise.resolve({ mandate, recipient, method: this.method });
+    return Promise.resolve({ mandate, recipient, method: this.method, feeTerms: this.feeTerms });
   }
 
   hasTask(_context: ProjectContext, mandateId: string, taskId: string): Promise<boolean> {
@@ -114,7 +116,7 @@ class MemoryStore implements PayoutStore {
         idempotencyKey: input.idempotencyKey,
         network: TESTNET,
         amount: input.amount,
-        fee: zero,
+        fee: input.fee ?? zero,
         status: input.blockedBy === undefined ? 'queued' : 'blocked',
         blockedBy: input.blockedBy ?? null,
         onchainPayoutId: input.onchainPayoutId,
@@ -132,7 +134,7 @@ class MemoryStore implements PayoutStore {
         method: 'stellar_wallet',
         destination: this.method?.destination ?? '',
         amount: leg.amount,
-        fee: zero,
+        fee: leg.fee ?? zero,
         legKey: 'b'.repeat(64),
         txHash: null,
         status: input.blockedBy === undefined ? 'planned' : 'cancelled',
@@ -542,5 +544,158 @@ describe('create', () => {
     expect(text).not.toContain(destination);
     expect(text).not.toContain(input.taskId);
     expect(text).not.toContain('private-note');
+  });
+});
+
+describe('the take rate fee', () => {
+  const token = (minor: bigint) => tokenAmount(minor, 'USDC', 'stellar');
+  function terms(over: Partial<FeeTerms> = {}): FeeTerms {
+    return {
+      id: randomUUID(),
+      version: 3,
+      network: TESTNET,
+      rateBps: 90,
+      minimum: token(0n),
+      maximum: null,
+      validFrom: CREATED,
+      ...over,
+    };
+  }
+  const simulations = () => rpc.calls.filter((c) => c === 'simulate:request_payout').length;
+
+  it('quotes the fee and the charge, and writes the payout with exactly that fee', async () => {
+    store.feeTerms = terms();
+    const input = createInput({ amount: usdc(10n * UNIT) });
+    const quote = await service().quote(CONTEXT, input, 'r');
+    // 10 USDC at 90 bps: 0.09 USDC, 900000 minor units.
+    expect(quote.fee.amount).toEqual(token(900_000n));
+    expect(quote.fee).toMatchObject({ bound: 'rate', mandateMaxFeeBps: 100 });
+    expect(quote.fee.terms?.version).toBe(3);
+    expect(quote.charged).toEqual(token(10n * UNIT + 900_000n));
+
+    const record = await service().create(CONTEXT, input, 'r');
+    expect(record.payout.fee).toEqual(quote.fee.amount);
+    const [written] = store.written;
+    expect(written?.fee).toEqual(quote.fee.amount);
+    expect(written?.feeLeg).toEqual({
+      termsId: store.feeTerms.id,
+      amount: quote.fee.amount,
+      bound: 'rate',
+      mandateMaxFeeBps: 100,
+    });
+    // One leg, so it shows the whole fee.
+    expect(written?.legs.map((leg) => leg.fee)).toEqual([quote.fee.amount]);
+  });
+
+  it('writes no fee and no fee leg when the project has no terms', async () => {
+    const quote = await service().quote(CONTEXT, createInput(), 'r');
+    expect(quote.fee).toMatchObject({ terms: null, bound: null });
+    expect(quote.fee.amount.amount).toBe(0n);
+    expect(quote.charged.amount).toBe(5n * UNIT);
+    await service().create(CONTEXT, createInput(), 'r');
+    expect(store.written[0]?.fee?.amount).toBe(0n);
+    expect(store.written[0]?.feeLeg).toBeUndefined();
+  });
+
+  it('writes a zero fee under zero terms, and still names the terms', async () => {
+    store.feeTerms = terms({ rateBps: 0 });
+    await service().create(CONTEXT, createInput(), 'r');
+    expect(store.written[0]?.fee?.amount).toBe(0n);
+    expect(store.written[0]?.feeLeg).toMatchObject({ termsId: store.feeTerms.id, bound: 'rate' });
+  });
+
+  it('raises a small fee to the minimum and lowers a large one to the maximum', async () => {
+    store.feeTerms = terms({ rateBps: 50, minimum: token(800_000n), maximum: token(1_500_000n) });
+    // 10 USDC at 50 bps is 500000, below the 800000 minimum and inside the
+    // mandate's 100 bps cap of 1000000.
+    const small = await service().quote(CONTEXT, createInput({ amount: usdc(10n * UNIT) }), 'r');
+    expect(small.fee).toMatchObject({ amount: token(800_000n), bound: 'minimum' });
+    // 40 USDC at 50 bps is 2000000, above the 1500000 maximum.
+    const large = await service().quote(CONTEXT, createInput({ amount: usdc(40n * UNIT) }), 'r');
+    expect(large.fee).toMatchObject({ amount: token(1_500_000n), bound: 'maximum' });
+  });
+
+  it("holds the fee to the mandate's cap, and asks the chain again only then", async () => {
+    store.feeTerms = terms();
+    rpc.maxFeeBps = 50;
+    const before = simulations();
+    const quote = await service().quote(CONTEXT, createInput({ amount: usdc(10n * UNIT) }), 'r');
+    expect(quote.fee).toMatchObject({ bound: 'mandate_cap', mandateMaxFeeBps: 50 });
+    expect(quote.fee.amount.amount).toBe(feeCap(10n * UNIT, 50));
+    expect(quote.decision).toBe('allowed');
+    expect(simulations() - before).toBe(2);
+
+    rpc.maxFeeBps = 100;
+    const again = simulations();
+    await service().quote(CONTEXT, createInput({ amount: usdc(10n * UNIT) }), 'r');
+    expect(simulations() - again).toBe(1);
+  });
+
+  it('takes no fee from a mandate whose cap is zero', async () => {
+    store.feeTerms = terms({ minimum: token(1n) });
+    rpc.maxFeeBps = 0;
+    const quote = await service().quote(CONTEXT, createInput(), 'r');
+    expect(quote.fee.amount.amount).toBe(0n);
+    expect(quote.decision).toBe('allowed');
+  });
+
+  it('never lets the fee carry a payout past the per payment cap', async () => {
+    // 50 USDC is exactly the cap: allowed on its own, refused with any fee.
+    const atCap = createInput({ amount: usdc(50n * UNIT) });
+    expect((await service().quote(CONTEXT, atCap, 'r')).decision).toBe('approval_required');
+    store.feeTerms = terms();
+    const quote = await service().quote(CONTEXT, atCap, 'r');
+    expect(quote).toMatchObject({ decision: 'blocked', blockedBy: 'PAYMENT_CAP_EXCEEDED' });
+    const record = await service().create(CONTEXT, atCap, 'r');
+    expect(record.payout).toMatchObject({ status: 'blocked', blockedBy: 'PAYMENT_CAP_EXCEEDED' });
+  });
+
+  it('never lets the fee carry a payout past the free funds', async () => {
+    store.feeTerms = terms();
+    rpc.balance = 10n * UNIT;
+    const exact = createInput({ amount: usdc(10n * UNIT) });
+    expect(await service().quote(CONTEXT, exact, 'r')).toMatchObject({
+      decision: 'blocked',
+      blockedBy: 'INSUFFICIENT_FUNDS',
+    });
+  });
+
+  it('refuses a charge over a limit even when a chain answers that it fits', async () => {
+    store.feeTerms = terms();
+    const adapter = new StellarChainAdapter({
+      gateway: rpc,
+      chain: network,
+      factory: 'CB4AYBA5NVQPVPNOWUCSZQK6ZIGOF7KSCS6SF6UV6D2OKPDXLHEPD4V7',
+      asset: { code: 'USDC', issuer: ISSUER, contract: ASSET },
+    });
+    const lenient = Object.assign(Object.create(adapter) as StellarChainAdapter, {
+      checkPayout: () => Promise.resolve({ ok: true as const }),
+    });
+    const quote = await createPayoutService({
+      store,
+      chain: lenient,
+      destinationAsset: () => USDC,
+      now: () => CHAIN_NOW,
+    }).quote(CONTEXT, createInput({ amount: usdc(50n * UNIT) }), 'r');
+    expect(quote).toMatchObject({ decision: 'blocked', blockedBy: 'PAYMENT_CAP_EXCEEDED' });
+  });
+
+  it('writes the fee from the terms alone when the chain does not answer, for the contract to hold', async () => {
+    store.feeTerms = terms();
+    rpc.down = true;
+    await service().create(CONTEXT, createInput({ amount: usdc(10n * UNIT) }), 'r');
+    expect(store.written[0]?.feeLeg).toMatchObject({ bound: 'rate', mandateMaxFeeBps: null });
+    expect(store.written[0]?.fee?.amount).toBe(900_000n);
+  });
+
+  it('keeps the fee a payout was written with when the terms change before a retry', async () => {
+    store.feeTerms = terms();
+    const input = createInput({ amount: usdc(10n * UNIT) });
+    const first = await service().create(CONTEXT, input, 'r');
+    store.feeTerms = terms({ version: 4, rateBps: 50 });
+    const again = await service().create(CONTEXT, input, 'r');
+    expect(again.created).toBe(false);
+    expect(again.payout.fee).toEqual(first.payout.fee);
+    expect(first.payout.fee.amount).toBe(900_000n);
   });
 });

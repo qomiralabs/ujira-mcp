@@ -169,6 +169,13 @@ export const createdEmbedSessionSchema = z.looseObject({
   token: z.string().check(z.regex(EMBED_TOKEN, 'a URL safe token')),
 });
 
+/** How a payout's fee was worked out: the terms version, the rate and the rule that set it. */
+export const feeTermsAppliedSchema = z.looseObject({
+  termsVersion: count,
+  rateBps: count,
+  bound: text,
+});
+
 export const payoutLegSchema = z.looseObject({
   index: count,
   method: text,
@@ -199,6 +206,9 @@ export const payoutSchema = z.looseObject({
   taskId: text,
   amount: tokenAmountSchema,
   fee: tokenAmountSchema,
+  // The amount and the fee; absent from a server before fees.
+  charged: z.optional(tokenAmountSchema),
+  feeTerms: z.optional(z.nullable(feeTermsAppliedSchema)),
   status: text,
   blockedBy: nullableText,
   legs: z.array(payoutLegSchema).check(z.minLength(1)),
@@ -226,6 +236,9 @@ export const receiptSchema = z.looseObject({
   taskId: text,
   amount: tokenAmountSchema,
   fee: tokenAmountSchema,
+  // The amount and the fee when paid, zero when not.
+  charged: z.optional(tokenAmountSchema),
+  feeTerms: z.optional(z.nullable(feeTermsAppliedSchema)),
   outcome: text,
   blockedBy: nullableText,
   txHash: nullableText,

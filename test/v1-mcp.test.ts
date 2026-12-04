@@ -29,6 +29,7 @@ import { TOOL_NAMES } from '../src/mcp/server.js';
 import { taskIdempotencyKey, V1_MCP_INSTRUCTIONS, v1McpRoutes } from '../src/mcp/v1.js';
 import type { McpReads, TaskPayout } from '../src/mcp/v1-reads.js';
 import { tokenAmount } from '../src/money/index.js';
+import { computeFee } from '../src/payouts/fees.js';
 import {
   PayoutServiceError,
   type CreatePayoutInput,
@@ -175,10 +176,13 @@ function harness(scopes: readonly ApiScope[] = BOTH, behaviour: Behaviour = {}) 
       contexts.push(context);
       quotes.push(input);
       if (behaviour.quote !== undefined) return behaviour.quote(input);
+      const amount = tokenAmount(input.amount.amount, 'USDC', 'stellar');
       return Promise.resolve({
         decision: 'approval_required',
         blockedBy: null,
-        amount: tokenAmount(input.amount.amount, 'USDC', 'stellar'),
+        amount,
+        fee: computeFee(amount, null, null),
+        charged: amount,
         network: NET,
       });
     },
@@ -366,7 +370,14 @@ describe('request_payout', () => {
     const quote = await call(client, 'quote_payout', payoutArgs());
     expect(quote.isError).toBe(false);
     expect(quote.json()).toEqual({
-      quote: { decision: 'approval_required', blockedBy: null, amount: usdc('25000000') },
+      quote: {
+        decision: 'approval_required',
+        blockedBy: null,
+        amount: usdc('25000000'),
+        fee: usdc('0'),
+        charged: usdc('25000000'),
+        feeTerms: null,
+      },
     });
     const status = await call(client, 'payout_status', { mandateId: MANDATE_ID, taskId: 'x' });
     expect(status.json()).toEqual({ payout: null, receipt: null });

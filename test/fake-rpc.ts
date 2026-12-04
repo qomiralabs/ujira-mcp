@@ -68,6 +68,7 @@ export class FakeMandateRpc implements SorobanGateway {
   approvers = [approver.publicKey];
   executors = [executor.publicKey];
   recipientMode = 1;
+  maxFeeBps = 100;
   balance = 500n * UNIT;
   spent = 0n;
   pending = 0n;
@@ -78,6 +79,8 @@ export class FakeMandateRpc implements SorobanGateway {
   daily = new Map<string, bigint>();
   payouts = new Map<string, Rec | { tombstone: number }>();
   paid: { destination: string; amount: bigint }[] = [];
+  /** Each fee an execute paid to the fee address, in order. */
+  feesPaid: bigint[] = [];
   txs = new Map<string, 'SUCCESS' | 'FAILED'>();
   calls: string[] = [];
   /** Who sent each cancel that landed, in order. */
@@ -127,7 +130,7 @@ export class FakeMandateRpc implements SorobanGateway {
         payout_ttl_seconds: u64(this.limits.payoutTtlSeconds),
         expires_at: u64(this.limits.expiresAt),
       }),
-      max_fee_bps: u32(100),
+      max_fee_bps: u32(this.maxFeeBps),
       fee_address: address(feeAddress),
       tenant_tag: xdr.ScVal.scvBytes(Buffer.alloc(32)),
     });
@@ -235,6 +238,8 @@ export class FakeMandateRpc implements SorobanGateway {
     const ref = hexOf(req['recipient_ref']);
     if (legs.some((l) => !this.allow.has(`${ref}|${l.destination}`))) return 50;
     const charge = total + fee;
+    // The contract's fee cap, floor(total * bps / 10000), before the per payment cap.
+    if (fee > (total * BigInt(this.maxFeeBps)) / 10_000n) return 46;
     if (charge > this.limits.perPaymentCap) return 41;
     if (charge > this.limits.totalBudget - (this.spent + this.pending + this.committed)) return 40;
     const used = this.daily.get(ref) ?? 0n;
@@ -351,6 +356,7 @@ export class FakeMandateRpc implements SorobanGateway {
         this.balance -= rec.total + rec.fee;
         this.daily.set(rec.recipientRef, used + rec.total);
         this.paid.push(...rec.legs);
+        if (rec.fee > 0n) this.feesPaid.push(rec.fee);
         this.payouts.set(id, { tombstone: 3 });
         return undefined;
       }

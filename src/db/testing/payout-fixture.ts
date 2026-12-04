@@ -41,6 +41,9 @@ export interface PayoutWorldOptions {
   readonly agentPublicKey?: string;
   readonly destination?: string;
   readonly recipientRef?: string;
+  // Testnet unless named; a test that charges a fee needs another network,
+  // since testnet takes none.
+  readonly network?: string;
 }
 
 export const usdc = (amount: bigint): TokenAmount => tokenAmount(amount, 'USDC', 'stellar');
@@ -50,15 +53,16 @@ export async function payoutWorld(
   context: ProjectContext,
   options: PayoutWorldOptions = {},
 ): Promise<PayoutWorld> {
+  const network = options.network ?? TESTNET;
   return db.tenant(context).transaction(async (tx) => {
     // A project holds one active key per network, so a second world in the
     // same project shares it.
     const key =
-      (await agentKeys.active(tx, TESTNET)) ??
+      (await agentKeys.active(tx, network)) ??
       (await agentKeys.create(
         tx,
         {
-          network: TESTNET,
+          network,
           publicKey: options.agentPublicKey ?? testAccount(),
           secretCiphertext: sealed(1),
           secretNonce: nonce(2),
@@ -69,7 +73,7 @@ export async function payoutWorld(
       tx,
       {
         name: 'Payroll',
-        network: TESTNET,
+        network,
         contractAddress: options.contractAddress ?? testContract(),
         asset: 'USDC',
         scale: 7,

@@ -118,6 +118,7 @@ describe('grants on ujira', () => {
         'relation fee_sponsor_days SELECT',
         'relation fee_sponsorships INSERT',
         'relation fee_sponsorships SELECT',
+        'relation fee_terms SELECT',
         'relation mandates INSERT',
         'relation mandates SELECT',
         'relation member_invitations INSERT',
@@ -128,6 +129,7 @@ describe('grants on ujira', () => {
         'relation payout_methods SELECT',
         'relation payout_batch_items SELECT',
         'relation payout_batches SELECT',
+        'relation payout_fee_legs SELECT',
         'relation payout_legs SELECT',
         'relation payouts SELECT',
         'relation receipt_log SELECT',
@@ -174,10 +176,12 @@ describe('grants on ujira', () => {
       ujira_worker: [
         ...REFERENCE,
         'relation agent_keys SELECT',
+        'relation fee_terms SELECT',
         'relation mandates SELECT',
         'relation outbox_events INSERT',
         'relation outbox_events SELECT',
         'relation payout_methods SELECT',
+        'relation payout_fee_legs SELECT',
         'relation payout_legs SELECT',
         'relation payouts SELECT',
         'relation receipt_seal_batches SELECT',
@@ -193,11 +197,13 @@ describe('grants on ujira', () => {
         ...REFERENCE,
         'relation fee_sponsor_days SELECT',
         'relation fee_sponsorships SELECT',
+        'relation fee_terms SELECT',
         'relation mandates SELECT',
         'relation member_projects SELECT',
         'relation payout_methods SELECT',
         'relation payout_batch_items SELECT',
         'relation payout_batches SELECT',
+        'relation payout_fee_legs SELECT',
         'relation payout_legs SELECT',
         'relation payouts SELECT',
         'relation receipt_seal_batches SELECT',
@@ -540,6 +546,50 @@ describe('grants on ujira', () => {
         ]),
         ...moves('ujira_app'),
         ...moves('ujira_worker'),
+      ].sort(),
+    );
+  });
+
+  it('lets the app write fee terms and fee legs, never their version, rate or times, and no one change either', async () => {
+    const columns = await client.query<{ grant: string }>(
+      `select format('%s %s %s.%s', grantee, privilege_type, table_name, column_name) as grant
+         from information_schema.column_privileges
+        where table_schema = 'ujira'
+          and table_name in ('fee_terms', 'payout_fee_legs')
+          and grantee in ('ujira_app', 'ujira_worker', 'ujira_reader')
+          and privilege_type in ('INSERT', 'UPDATE', 'DELETE')`,
+    );
+    const app = (table: string, names: string[]) =>
+      names.map((name) => `ujira_app INSERT ${table}.${name}`);
+    expect(columns.rows.map((row) => row.grant).sort()).toEqual(
+      [
+        ...app('fee_terms', [
+          'asset',
+          'chain',
+          'maximum_amount',
+          'minimum_amount',
+          'network',
+          'principal_id',
+          'project_id',
+          'rate_bps',
+          'reference',
+          'scale',
+          'valid_from',
+        ]),
+        ...app('payout_fee_legs', [
+          'amount',
+          'asset',
+          'bound',
+          'chain',
+          'fee_terms_id',
+          'mandate_max_fee_bps',
+          'network',
+          'payout_id',
+          'principal_id',
+          'project_id',
+          'recipient_id',
+          'scale',
+        ]),
       ].sort(),
     );
   });

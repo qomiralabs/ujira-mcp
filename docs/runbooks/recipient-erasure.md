@@ -1,6 +1,6 @@
 # Erasing a recipient, and replaying erasures after a restore
 
-Why it works this way: ADR 0005. What is erased and what is kept: `docs/privacy-review.md`.
+Why it works this way: ADR 0006. What is erased and what is kept: `docs/privacy-review.md`.
 
 ## A principal asks
 

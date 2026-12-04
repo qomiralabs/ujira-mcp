@@ -1,4 +1,4 @@
-# ADR 0005: erasing a recipient's personal data, and keeping it erased through a restore
+# ADR 0006: erasing a recipient's personal data, and keeping it erased through a restore
 
 - Status: accepted for the build. The legal review of what must be kept, and for how long, is open: counsel signs off on section 8 before mainnet.
 - Date: 2026-12-04

@@ -12,7 +12,10 @@
 #   3. restores the newest backup into a throwaway Postgres it starts itself,
 #      and checks the report passes, every table's rows match the source, the
 #      throwaway server is gone and nothing was left in the temporary
-#      directory.
+#      directory;
+#   4. restores a dump whose source carries a column option only Render's
+#      Postgres knows (pg_attver), beside one every Postgres knows, and checks
+#      the first is left out and named, and the second is kept.
 #
 # Usage: KEEP_BACKUP_DIR=<what the backup test kept> \
 #        UJIRA_BACKUP_TEST_ADMIN_URL=postgresql://postgres:...@127.0.0.1:5432/postgres \
@@ -45,6 +48,26 @@ ok() {
 }
 store() {
   node scripts/backup-store.ts "$@"
+}
+
+# sql URL STATEMENT prints the first column of each row; errors say the message only.
+sql() {
+  # shellcheck disable=SC2016 # JavaScript, with template literals of its own.
+  node --input-type=module -e '
+    import pg from "pg";
+    const client = new pg.Client({ connectionString: process.argv[1] });
+    try {
+      await client.connect();
+      const { rows, fields } = await client.query(process.argv[2]);
+      const first = fields[0]?.name;
+      for (const row of rows) process.stdout.write(`${String(row[first])}\n`);
+    } catch (error) {
+      process.stderr.write(`${error instanceof Error ? error.message : "the statement failed"}\n`);
+      process.exitCode = 1;
+    } finally {
+      await client.end().catch(() => {});
+    }
+  ' "$1" "$2"
 }
 
 key=$(cat "$kept/key")
@@ -119,4 +142,52 @@ ok 'restored the newest backup, every check passed and every table matches the s
 left=$(find "$sandbox/tmp" -mindepth 1 -maxdepth 1 ! -name 'tsx-*' -printf '%f ')
 [ -z "$left" ] || fail "the restore left files behind: $left"
 ok 'the throwaway server and the decrypted dump are gone'
+
+# 4. A column option a standard Postgres refuses. Render's server sets
+# pg_attver on the job queue's columns and pg_dump carries it into the dump,
+# where the first real drill stopped on it. A standard Postgres will not take
+# the option through ALTER TABLE, so it is written into the catalog here, as
+# a superuser, which is all pg_dump reads. n_distinct beside it is an option
+# every Postgres knows, and must survive.
+column="attrelid = 'graphile_worker._private_jobs'::regclass and attname = 'id'"
+sql "$source_db" "update pg_attribute set attoptions = array['n_distinct=-0.5', 'pg_attver=16242142472'] where $column" >/dev/null
+image=$(node --input-type=module --eval \
+  "import { POSTGRES_IMAGE } from './src/db/testing/image.ts'; console.log(POSTGRES_IMAGE);")
+docker run --rm --network host --log-driver none --entrypoint pg_dump "$image" \
+  --format=custom --no-password "--dbname=$source_db" >"$sandbox/render.dump"
+sql "$source_db" "update pg_attribute set attoptions = null where $column" >/dev/null
+docker run --rm --interactive --log-driver none --entrypoint pg_restore "$image" \
+  --section=pre-data --file=- <"$sandbox/render.dump" >"$sandbox/render.sql"
+grep -qx 'ALTER TABLE ONLY graphile_worker._private_jobs ALTER COLUMN id SET (n_distinct=-0.5, pg_attver=16242142472);' \
+  "$sandbox/render.sql" || fail 'the dump does not carry the column options as a Render dump does'
+ok 'made a dump that carries pg_attver, as a Render dump does'
+
+render_key="postgres/ujira-$(date -u -d '+1 day' +%Y%m%dT%H%M%SZ).dump.age"
+age --encrypt --recipient "$(age-keygen -y "$identity")" --output "$sandbox/render.age" "$sandbox/render.dump"
+rm "$sandbox/render.dump" "$sandbox/render.sql"
+(cd "$sandbox" && printf '%s  %s\n' "$(sha256sum render.age | cut -d' ' -f1)" "${render_key#postgres/}" >render.age.sha256)
+store put "$sandbox/render.age" "$render_key" >/dev/null
+store put "$sandbox/render.age.sha256" "$render_key.sha256" >/dev/null
+
+if ! RESTORE_KEEP=1 restore --identity "$identity" --key "$render_key"; then
+  kept_server=$(sed -n 's/^db-restore: kept the scratch server: docker exec -it \([^ ]*\) .*/\1/p' "$sandbox/out")
+  [ -z "$kept_server" ] || docker rm --force "$kept_server" >/dev/null
+  fail 'the restore of a dump carrying pg_attver failed'
+fi
+cat "$sandbox/out"
+kept_server=$(sed -n 's/^db-restore: kept the scratch server: docker exec -it \([^ ]*\) .*/\1/p' "$sandbox/out")
+kept_db=$(sed -n 's/^db-restore: kept the scratch server: docker exec -it [^ ]* psql -U postgres -d \([^ ]*\)$/\1/p' "$sandbox/out")
+[ -n "$kept_server" ] && [ -n "$kept_db" ] || fail 'the restore did not say which server it kept'
+restored=$(docker exec "$kept_server" psql -U postgres -d "$kept_db" --no-psqlrc --tuples-only --no-align \
+  --command "select attoptions from pg_attribute where $column")
+docker rm --force "$kept_server" >/dev/null
+store delete "$render_key" >/dev/null
+store delete "$render_key.sha256" >/dev/null
+grep -q '^RESULT: PASS$' "$sandbox/out" || fail 'no RESULT: PASS'
+grep -qx 'db-restore: left out column option pg_attver=16242142472 of graphile_worker._private_jobs.id, which a standard Postgres does not know' \
+  "$sandbox/out" || fail 'the option left out was not named'
+[ "$restored" = '{n_distinct=-0.5}' ] || fail "the restored column options are $restored, not {n_distinct=-0.5}"
+ok 'a dump carrying pg_attver restores, the option left out and named, n_distinct kept'
+
+[ -z "$(docker ps --all --quiet --filter name=ujira-restore-)" ] || fail 'a throwaway server was left running'
 echo 'db-restore.test: every check passed'

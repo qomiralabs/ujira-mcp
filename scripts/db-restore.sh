@@ -13,8 +13,9 @@
 #   2. download  the chosen backup (the newest by default) and its checksum;
 #   3. verify    the checksum;
 #   4. decrypt   with the age private key given at run time (--identity);
-#   5. restore   the roles the dump names, then pg_restore into a new database
-#                named ujira_restore_<time>;
+#   5. restore   the roles the dump names, then the dump into a new database
+#                named ujira_restore_<time>, leaving out column options a
+#                standard Postgres does not know (Render's pg_attver);
 #   6. checks    the migrations against this checkout, the tenant catalog
 #                rules, tenant integrity and the rows of every table; and the
 #                counts against a source when RESTORE_EXPECT_COUNTS is given.
@@ -208,10 +209,35 @@ pg() {
   fi
 }
 
+# As pg, with this script's standard input passed through.
+pg_in() {
+  local tool=$1
+  shift
+  if [ -n "$container" ]; then
+    docker exec --interactive --env PGHOST=127.0.0.1 --env PGPORT=5432 --env PGUSER --env PGPASSWORD \
+      --env PGSSLMODE --env PGAPPNAME "$container" "$tool" "$@"
+  else
+    docker run --rm --interactive --network host --log-driver none \
+      --env PGHOST --env PGPORT --env PGUSER --env PGPASSWORD \
+      --env PGSSLMODE --env PGSSLROOTCERT --env PGCONNECT_TIMEOUT --env PGAPPNAME \
+      --entrypoint "$tool" "$image" "$@"
+  fi
+}
+
 step=restore
 phase=$EPOCHREALTIME
 pg pg_restore --schema-only --file=- /work/backup.dump | checks prepare "$database"
-pg pg_restore --exit-on-error --no-password --dbname="$database" /work/backup.dump
+# The schema goes through psql rather than straight in, so one kind of
+# statement can be edited on the way: the column options a hosted server
+# keeps that a standard Postgres refuses, such as Render's pg_attver on the
+# job queue's columns. Each one left out is named. Every other statement goes
+# in as dumped, and the first error still stops the restore. The rows and the
+# indexes, constraints and triggers then go in with pg_restore as before.
+pg pg_restore --section=pre-data --file=- /work/backup.dump |
+  checks strip-column-options |
+  pg_in psql --no-psqlrc --quiet --no-password --set ON_ERROR_STOP=1 --dbname="$database" >/dev/null
+pg pg_restore --exit-on-error --no-password --section=data --section=post-data \
+  --dbname="$database" /work/backup.dump
 rm "$work/backup.dump"
 echo "db-restore: restored into $database"
 mark restore "$phase"

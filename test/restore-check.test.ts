@@ -16,6 +16,7 @@ import {
   RestoreRefusedError,
   restoreTarget,
   rolesInSchemaSql,
+  stripColumnOptions,
 } from '../src/db/index.js';
 
 describe('restoreTarget', () => {
@@ -196,5 +197,54 @@ describe('report', () => {
     expect(bad.text).toContain('ujira.x: 2 row(s)');
     expect(bad.text.trimEnd().endsWith('RESULT: FAIL')).toBe(true);
     expect(report({ ...base, checks: [] }).pass).toBe(false);
+  });
+});
+
+describe('stripColumnOptions', () => {
+  const statement = (options: string) =>
+    `ALTER TABLE ONLY graphile_worker._private_jobs ALTER COLUMN id SET (${options});`;
+
+  it('leaves out an option a standard Postgres does not know, and names it', () => {
+    expect(stripColumnOptions(statement('pg_attver=16242142472'))).toEqual({
+      line: null,
+      leftOut: ['pg_attver=16242142472 of graphile_worker._private_jobs.id'],
+    });
+  });
+
+  it('keeps the options every Postgres knows, beside one it leaves out', () => {
+    expect(stripColumnOptions(statement('n_distinct=-0.5, pg_attver=16242142472'))).toEqual({
+      line: statement('n_distinct=-0.5'),
+      leftOut: ['pg_attver=16242142472 of graphile_worker._private_jobs.id'],
+    });
+    const known = statement('n_distinct=100, n_distinct_inherited=-1');
+    expect(stripColumnOptions(known)).toEqual({ line: known, leftOut: [] });
+  });
+
+  it('reads quoted names and quoted values as pg_dump writes them', () => {
+    const quoted =
+      'ALTER TABLE ONLY "Odd schema"."my table" ALTER COLUMN "Some Col" SET (pg_attver=\'1, 2\', n_distinct=3);';
+    expect(stripColumnOptions(quoted)).toEqual({
+      line: 'ALTER TABLE ONLY "Odd schema"."my table" ALTER COLUMN "Some Col" SET (n_distinct=3);',
+      leftOut: ['pg_attver=\'1, 2\' of "Odd schema"."my table"."Some Col"'],
+    });
+  });
+
+  it('passes every other line through untouched, so any other error still stops the restore', () => {
+    for (const line of [
+      'CREATE TABLE graphile_worker._private_jobs (',
+      'ALTER TABLE ONLY ujira.payouts ALTER COLUMN id SET DEFAULT gen_random_uuid();',
+      'ALTER TABLE ONLY ujira.payouts ALTER COLUMN id SET STATISTICS 500;',
+      'ALTER TABLE ONLY ujira.payouts ALTER COLUMN note SET STORAGE EXTERNAL;',
+      'ALTER TABLE ONLY ujira.payouts ALTER COLUMN id RESET (n_distinct);',
+      'ALTER TABLE ujira.payouts SET (fillfactor=70);',
+      // Not the shape pg_dump writes, so it is not ours to change: the
+      // server says what is wrong with it.
+      'ALTER TABLE ONLY ujira.payouts ALTER COLUMN id SET (pg_attver);',
+      'ALTER TABLE ONLY ujira.payouts ALTER COLUMN id SET (pg_attver=1) ; -- trailing',
+      '',
+      '-- ALTER TABLE ONLY x ALTER COLUMN y SET (pg_attver=1);',
+    ]) {
+      expect(stripColumnOptions(line), line).toEqual({ line, leftOut: [] });
+    }
   });
 });

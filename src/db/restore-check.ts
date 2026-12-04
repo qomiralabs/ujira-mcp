@@ -150,6 +150,79 @@ export function rolesInSchemaSql(sql: string): string[] {
   return [...found].sort();
 }
 
+/**
+ * The column options a standard Postgres takes. A hosted server can keep its
+ * own beside them: Render's sets pg_attver on the job queue's columns, and
+ * pg_dump writes it into the dump like any other, where a standard Postgres
+ * refuses it and the restore stops.
+ */
+export const STANDARD_COLUMN_OPTIONS: ReadonlySet<string> = new Set([
+  'n_distinct',
+  'n_distinct_inherited',
+]);
+
+// The one statement pg_dump writes for a column's options, on a line of its
+// own, and one option in it: a name, and a plain or single quoted value.
+const COLUMN_OPTIONS = /^ALTER TABLE ONLY (.+) ALTER COLUMN (.+) SET \((.+)\);$/;
+const COLUMN_OPTION = /^[a-z_][a-z0-9_]*=(?:'(?:[^']|'')*'|[^',\s][^',]*)$/;
+
+// Splits on the commas outside quotes. Undefined when a quote is left open.
+function splitOptions(text: string): string[] | undefined {
+  const parts: string[] = [];
+  let current = '';
+  let quoted = false;
+  for (const ch of text) {
+    if (ch === "'") quoted = !quoted;
+    if (ch === ',' && !quoted) {
+      parts.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  if (quoted) return undefined;
+  parts.push(current.trim());
+  return parts;
+}
+
+export interface StrippedLine {
+  /** The line to restore, or null when nothing of it is left. */
+  readonly line: string | null;
+  /** Each option left out, with the column it was on. */
+  readonly leftOut: readonly string[];
+}
+
+/**
+ * One line of a schema restore, with the column options a standard Postgres
+ * does not know taken out of it. Only the exact statement pg_dump writes for
+ * column options is read; every other line, and any such statement that is
+ * not quite that shape, passes through untouched, so the server still stops
+ * the restore at anything else it refuses.
+ */
+export function stripColumnOptions(line: string): StrippedLine {
+  const unchanged = { line, leftOut: [] };
+  const match = COLUMN_OPTIONS.exec(line);
+  if (match === null) return unchanged;
+  const [, table, column, list] = match;
+  const options = splitOptions(list ?? '');
+  if (options === undefined || !options.every((option) => COLUMN_OPTION.test(option))) {
+    return unchanged;
+  }
+  const name = (option: string): string => option.slice(0, option.indexOf('='));
+  const kept = options.filter((option) => STANDARD_COLUMN_OPTIONS.has(name(option)));
+  if (kept.length === options.length) return unchanged;
+  const leftOut = options
+    .filter((option) => !STANDARD_COLUMN_OPTIONS.has(name(option)))
+    .map((option) => `${option} of ${table ?? ''}.${column ?? ''}`);
+  return {
+    line:
+      kept.length === 0
+        ? null
+        : `ALTER TABLE ONLY ${table ?? ''} ALTER COLUMN ${column ?? ''} SET (${kept.join(', ')});`,
+    leftOut,
+  };
+}
+
 export interface MigrationStatus {
   readonly latest: string | undefined;
   readonly applied: number;

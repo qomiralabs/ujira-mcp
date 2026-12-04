@@ -57,7 +57,7 @@ import { isAccountAddress, isContractAddress } from './addresses.js';
 import { address, bytes32, encodeAllowEntries, i128, nativeOf } from './codec.js';
 import type { SorobanGateway } from './gateway.js';
 import { MandateClient } from './mandate-client.js';
-import type { StellarNetworkPort, Submitted } from './network.js';
+import { RestoreNeededError, type StellarNetworkPort, type Submitted } from './network.js';
 import {
   MAX_ALLOW_ENTRIES,
   SIGN_WINDOW_SECONDS,
@@ -184,20 +184,53 @@ export const SHARED_RENEW_TO_LEDGERS = 38 * LEDGERS_PER_DAY;
 /** Above the base fee, so a busy network still takes the renewal. */
 const RENEWAL_INCLUSION_FEE = String(Number(BASE_FEE) * 100);
 
-/**
- * The entries a prepared transaction only reads that the contracts extend
- * on their own: contract instances and the Wasm they run.
- */
-function sharedKeysOf(tx: Transaction): xdr.LedgerKey[] {
-  const env = tx.toEnvelope();
-  if (env.type !== 'envelopeTypeTx') return [];
-  const ext = env.value.tx.ext;
-  if (ext.type !== 'sorobanData') return [];
-  return ext.sorobanData.resources.footprint.readOnly.filter(
-    (key) =>
-      key.type === 'contractCode' ||
-      (key.type === 'contractData' && key.contractData.key.type === 'scvLedgerKeyContractInstance'),
+/** Contract instances and the Wasm they run, the entries the contracts extend on their own. */
+function isSharedKey(key: xdr.LedgerKey): boolean {
+  return (
+    key.type === 'contractCode' ||
+    (key.type === 'contractData' && key.contractData.key.type === 'scvLedgerKeyContractInstance')
   );
+}
+
+/** Each key once, in the order first seen. */
+function distinct(keys: readonly xdr.LedgerKey[]): xdr.LedgerKey[] {
+  const seen = new Set<string>();
+  return keys.filter((key) => {
+    const id = key.toXdr('base64');
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
+
+/**
+ * The shared entries a prepared transaction touches: those it only reads,
+ * and those it would restore itself. A simulation that restores an archived
+ * entry moves it to the read-write footprint and lists its index there.
+ */
+function sharedKeysOf(tx: Transaction): { keys: xdr.LedgerKey[]; restoresShared: boolean } {
+  const env = tx.toEnvelope();
+  if (env.type !== 'envelopeTypeTx') return { keys: [], restoresShared: false };
+  const ext = env.value.tx.ext;
+  if (ext.type !== 'sorobanData') return { keys: [], restoresShared: false };
+  const data = ext.sorobanData;
+  const readWrite = data.resources.footprint.readWrite;
+  const archived =
+    data.ext.type === 'resourceExt'
+      ? data.ext.resourceExt.archivedSorobanEntries.flatMap((at) => {
+          const key = readWrite[at];
+          return key !== undefined && isSharedKey(key) ? [key] : [];
+        })
+      : [];
+  return {
+    keys: distinct([...data.resources.footprint.readOnly.filter(isSharedKey), ...archived]),
+    restoresShared: archived.length > 0,
+  };
+}
+
+interface SharedState {
+  readonly archived: xdr.LedgerKey[];
+  readonly lapsing: xdr.LedgerKey[];
 }
 
 /**
@@ -241,6 +274,9 @@ export class StellarChainAdapter implements ChainAdapter {
   readonly passphrase: string;
   private readonly o: StellarAdapterOptions;
   private readonly now: () => number;
+  private sponsorQueue: Promise<void> = Promise.resolve();
+  /** Counts the sponsor's own sends, so a prepare can tell one landed while it simulated. */
+  private sharedSends = 0;
 
   constructor(options: StellarAdapterOptions) {
     this.o = options;
@@ -459,10 +495,7 @@ export class StellarChainAdapter implements ChainAdapter {
           plan.args(signer),
           this.passphrase,
         );
-        let prepared = await this.o.chain.prepare(tx);
-        // The simulation priced the rent into the resource fee, so once the
-        // shared entries are renewed the call is simulated again without it.
-        if (await this.renewShared(prepared)) prepared = await this.o.chain.prepare(tx);
+        const prepared = await this.prepareSponsored(tx);
         return {
           network: this.network,
           xdr: prepared.toXdr(),
@@ -477,58 +510,150 @@ export class StellarChainAdapter implements ChainAdapter {
   }
 
   /**
-   * Has the sponsor extend the shared entries a prepared transaction reads
-   * when they are close to where the contracts would extend them inside it.
-   * Answers whether it sent anything. Without a sponsor the principal pays
-   * its own fee, rent included, as any Soroban caller does. An archived entry
-   * cannot be extended and is left to the transaction, which restores it.
-   * The renewal is not counted against any principal: it is rent for what
-   * every principal shares, and once paid it is not due again for a week,
-   * so no caller can make the sponsor pay it twice.
+   * Simulates the call so that what the principal signs, and what is
+   * reserved against its caps, covers its own work only. Without a sponsor
+   * the principal pays its own fee, rent and restores included, as any
+   * Soroban caller does, so the first simulation is the answer.
    */
-  private async renewShared(prepared: Transaction): Promise<boolean> {
-    const sponsor = this.o.feeSponsor;
+  private async prepareSponsored(tx: Transaction): Promise<Transaction> {
     const chain = this.o.chain;
-    if (sponsor === undefined || chain.ledgerEntries === undefined) return false;
-    const keys = sharedKeysOf(prepared);
-    if (keys.length === 0) return false;
-    const read = await chain.ledgerEntries(keys);
-    const lapsing = read.entries
-      .filter(
-        (e) =>
-          e.liveUntilLedgerSeq >= read.latestLedger &&
-          e.liveUntilLedgerSeq - read.latestLedger < SHARED_RENEW_BELOW_LEDGERS,
-      )
-      .map((e) => e.key);
-    if (lapsing.length === 0) return false;
+    if (this.o.feeSponsor === undefined || chain.ledgerEntries === undefined) {
+      return chain.prepare(tx);
+    }
+    let seen = this.sharedSends;
+    let prepared: Transaction;
+    try {
+      prepared = await chain.prepare(tx);
+    } catch (error) {
+      const shared = error instanceof RestoreNeededError ? error.keys.filter(isSharedKey) : [];
+      if (shared.length === 0) throw error;
+      // Re-simulated even when another prepare got there first; if the
+      // principal's own entries still need a restore, that answer stands.
+      await this.keepShared(shared);
+      seen = this.sharedSends;
+      prepared = await chain.prepare(tx);
+    }
+    const { keys, restoresShared } = sharedKeysOf(prepared);
+    const kept = await this.keepShared(keys);
+    // The simulation priced the rent or the restore into the resource fee.
+    // Once the sponsor has paid it, here or in a prepare running alongside
+    // this one, the call is simulated again without it.
+    return kept || restoresShared || this.sharedSends !== seen ? chain.prepare(tx) : prepared;
+  }
 
-    const renewal = new TransactionBuilder(await chain.loadAccount(sponsor.publicKey), {
+  /** Archived and soon to lapse, of the shared entries named, as the network has them now. */
+  private async sharedState(keys: readonly xdr.LedgerKey[]): Promise<SharedState> {
+    const read = await this.o.chain.ledgerEntries?.(keys);
+    if (read === undefined) return { archived: [], lapsing: [] };
+    const archived: xdr.LedgerKey[] = [];
+    const lapsing: xdr.LedgerKey[] = [];
+    for (const e of read.entries) {
+      if (e.liveUntilLedgerSeq < read.latestLedger) archived.push(e.key);
+      else if (e.liveUntilLedgerSeq - read.latestLedger < SHARED_RENEW_BELOW_LEDGERS) {
+        lapsing.push(e.key);
+      }
+    }
+    return { archived, lapsing };
+  }
+
+  /**
+   * Has the sponsor restore the shared entries named that are archived and
+   * extend those close to where the contracts would extend them inside the
+   * principal's transaction. Answers whether any needed it.
+   *
+   * None of it is counted against a principal: it is rent for what every
+   * principal shares, and once paid it is not due again for a week, so no
+   * caller can make the sponsor pay it twice. Prepares running together take
+   * turns and each reads again on its turn, so the one that comes second
+   * finds the work done and sends nothing.
+   */
+  private async keepShared(keys: readonly xdr.LedgerKey[]): Promise<boolean> {
+    if (keys.length === 0) return false;
+    const first = await this.sharedState(keys);
+    if (first.archived.length === 0 && first.lapsing.length === 0) return false;
+    await this.sponsorTurn(async () => {
+      let state = await this.sharedState(keys);
+      if (state.archived.length > 0) {
+        const sent = await this.sponsorSend(
+          Operation.restoreFootprint({}),
+          new SorobanDataBuilder().setReadWrite(state.archived).build(),
+          'Restoring archived shared contract entries',
+          'shared_restore_failed',
+        );
+        this.o.log?.(
+          logLine('shared_entries_restored', {
+            count: state.archived.length,
+            feeStroops: sent.feeCharged,
+            txHash: sent.hash,
+          }),
+        );
+        // A restored entry comes back with the network's minimum time to
+        // live, which may still be under the line.
+        state = await this.sharedState(keys);
+      }
+      if (state.lapsing.length > 0) {
+        const sent = await this.sponsorSend(
+          Operation.extendFootprintTtl({ extendTo: SHARED_RENEW_TO_LEDGERS }),
+          new SorobanDataBuilder().setReadOnly(state.lapsing).build(),
+          'Renewing shared contract entries',
+          'shared_renewal_failed',
+        );
+        this.o.log?.(
+          logLine('shared_entries_renewed', {
+            count: state.lapsing.length,
+            ledgers: SHARED_RENEW_TO_LEDGERS,
+            feeStroops: sent.feeCharged,
+            txHash: sent.hash,
+          }),
+        );
+      }
+    });
+    return true;
+  }
+
+  /**
+   * One sponsor send at a time: each one builds on the sponsor's sequence
+   * number, so two at once would have one refused.
+   */
+  private sponsorTurn(work: () => Promise<void>): Promise<void> {
+    const turn = this.sponsorQueue.then(work);
+    this.sponsorQueue = turn.catch(() => undefined);
+    return turn;
+  }
+
+  /** A transaction of the sponsor's own, paid by it as the source. */
+  private async sponsorSend(
+    op: xdr.Operation,
+    data: xdr.SorobanTransactionData,
+    what: string,
+    reason: string,
+  ): Promise<Submitted> {
+    const sponsor = this.o.feeSponsor;
+    if (sponsor === undefined) throw new ChainError('UNAVAILABLE', `${what} needs a fee sponsor`);
+    const chain = this.o.chain;
+    const tx = new TransactionBuilder(await chain.loadAccount(sponsor.publicKey), {
       fee: RENEWAL_INCLUSION_FEE,
       networkPassphrase: this.passphrase,
     })
-      .addOperation(Operation.extendFootprintTtl({ extendTo: SHARED_RENEW_TO_LEDGERS }))
-      .setSorobanData(new SorobanDataBuilder().setReadOnly(lapsing).build())
+      .addOperation(op)
+      .setSorobanData(data)
       .setTimeout(SIGN_WINDOW_SECONDS)
       .build();
-    const ready = await chain.prepare(renewal);
+    const ready = await chain.prepare(tx);
     sponsor.sign(ready);
     const sent = await chain.submit(ready);
     if (sent.status !== 'SUCCESS') {
       throw new ChainError(
         'TX_FAILED',
-        `Renewing shared contract entries failed on chain (${sent.hash}); try again shortly`,
-        { reason: 'shared_renewal_failed', txHash: sent.hash },
+        `${what} failed on chain (${sent.hash}); try again shortly`,
+        {
+          reason,
+          txHash: sent.hash,
+        },
       );
     }
-    this.o.log?.(
-      logLine('shared_entries_renewed', {
-        count: lapsing.length,
-        ledgers: SHARED_RENEW_TO_LEDGERS,
-        feeStroops: sent.feeCharged,
-        txHash: sent.hash,
-      }),
-    );
-    return true;
+    this.sharedSends += 1;
+    return sent;
   }
 
   async submitSigned(

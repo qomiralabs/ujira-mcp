@@ -896,6 +896,8 @@ describe('roles', () => {
     );
     expect(Object.fromEntries(definers.rows.map((row) => [row.fn, row.owner]))).toEqual({
       'ops.delete_expired_security_events(integer)': 'ujira_ops',
+      'ops.newest_backup_completion()': 'ujira_ops',
+      'ops.record_backup_completion(bigint)': 'ujira_ops',
       'ops.record_security_event(text,bytea,text,bytea)': 'ujira_ops',
       'ujira.add_member(text,text)': 'ujira_fn_principals',
       'ujira.audit_chain()': 'ujira_fn_audit',

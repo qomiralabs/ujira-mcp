@@ -10,7 +10,9 @@
 #      stream with age to the public key(s) in BACKUP_AGE_RECIPIENT, so the
 #      dump is never on disk unencrypted;
 #   3. uploads it and a checksum file to the bucket under a dated key, checks
-#      the stored sizes, then deletes backups older than 30 days.
+#      the stored sizes, then deletes backups older than 30 days;
+#   4. records the time and size in the database, for the service's deep
+#      health check. A failure here is logged and does not fail the run.
 #
 # Every line it logs about the run starts with event=, and a failure ends with
 # event=backup_failed and the step that failed. Nothing it prints carries a
@@ -252,6 +254,25 @@ say "backup_uploaded key=$key bytes=$bytes sha256=$sha256"
 
 step=prune
 node scripts/backup-store.ts prune "$key" | sed 's/^/db-backup: /'
+
+step=record
+# Tells the service when the newest backup was stored, for its deep health
+# check: one row with the server's time and the size, through the one
+# function this login may call. The login is read only by default, so this
+# one transaction asks for read write. A failure here leaves the backup
+# stored, so the run still succeeds; the deep check then turns stale after
+# 26 hours, which is the alert. Only the server's own error line is shown:
+# a connection error can name the host.
+if psql_rows "begin read write; select ops.record_backup_completion($bytes); commit;" \
+  >/dev/null 2>"$work/record.err"; then
+  say "backup_recorded bytes=$bytes"
+else
+  grep -E '^(psql:[^ ]* )?ERROR: ' "$work/record.err" | sed 's/^psql:[^ ]* //; s/^/db-backup: /' >&2 || true
+  say "backup_record_failed"
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    echo "::warning title=Backup not recorded::the backup is stored, but the service was not told; its deep health check will read stale in 26 hours"
+  fi
+fi
 
 step=finished
 say "backup_succeeded key=$key bytes=$bytes sha256=$sha256 seconds=$((SECONDS - started))"

@@ -7,6 +7,7 @@ How a run goes (`scripts/db-backup.sh`):
 1. It refuses to start unless the login is the read only backup login, and unless that login can read every row of every table. A table with row level security and no read policy for the backup would otherwise dump empty without an error, so the run fails and names it.
 2. `pg_dump` (custom format, from the Postgres image pinned in `src/db/testing/image.ts`) streams straight into `age`, which encrypts to the public keys in `BACKUP_AGE_RECIPIENT`. The unencrypted dump never touches a disk or a log. The connection uses TLS verified against the two roots in `db/certs` and the host name.
 3. It uploads `postgres/ujira-<UTC time>.dump.age`, then `postgres/ujira-<UTC time>.dump.age.sha256` beside it, checks both stored sizes, and deletes backups whose name says they are more than 30 days old. It never deletes the backup it just made, and deletes nothing when the run failed.
+4. It tells the service the backup is stored: `ops.record_backup_completion(bytes)` adds one row to `ops.backup_completions` with the server's time and the size, and drops rows older than 90 days. A failure here logs `event=backup_record_failed` with the server's error line and a warning on the run, and the run still succeeds, since the backup is stored; the deep health check then reads stale after 26 hours.
 
 Each step logs a line starting with `event=`. Success ends with `event=backup_succeeded key=... bytes=... sha256=... seconds=...`; a failure ends with `event=backup_failed step=<step>`. A run that does not succeed opens an issue titled "Nightly database backup failed" labelled `incident` (or comments on the open one), and the next one that succeeds closes it.
 
@@ -14,7 +15,7 @@ The job queue's tables (`graphile_worker`) allow their owner, the worker login, 
 
 ## The backup login
 
-`ujira_backup`, made by `db/migrations/1800000000049_backup_role.sql`. It holds SELECT on every table and sequence, a `backup_read` policy on every table with row level security, a read only default, at most 3 connections, and nothing else: no write, no membership, no BYPASSRLS. The migrator and Render's default user can read everything too, but they own the schema and can change or drop any of it, so their password in a CI secret would be worth far more than a backup. The tenant policy template gives every new tenant table the backup's policy; `src/db/backup-role.test.ts` fails for any table that lacks it.
+`ujira_backup`, made by `db/migrations/1800000000049_backup_role.sql`. It holds SELECT on every table and sequence, a `backup_read` policy on every table with row level security, a read only default, at most 3 connections, EXECUTE on `ops.record_backup_completion(bigint)` (`1800000000056_backup_completions.sql`), and nothing else: no table write, no membership, no BYPASSRLS. That function runs as `ujira_ops` and adds a row timed by the server, so the most a leaked backup password can do with it is make a missing backup look fresh for a day. The migrator and Render's default user can read everything too, but they own the schema and can change or drop any of it, so their password in a CI secret would be worth far more than a backup. The tenant policy template gives every new tenant table the backup's policy; `src/db/backup-role.test.ts` fails for any table that lacks it.
 
 ## Secrets
 
@@ -70,6 +71,18 @@ Read the line `event=backup_failed step=<step>` and the lines above it.
 | `upload` or `prune` | The R2 token, the bucket name or R2 itself. The message names the call and R2's error code.                                                                                         |
 
 Run the workflow again by hand once the cause is fixed; a success closes the incident.
+
+## Backup health
+
+`/healthz/deep` reports a `backup` part read from `ops.newest_backup_completion()` on the app login: `ok` while the newest recorded backup is under 26 hours old, `stale` after that, `not_configured` before the first one is recorded, and `failing` with a code when it cannot be read. A stale or failing backup makes the status `degraded`, never `down`, and the uptime check names it (`backup stale`) in its incident issue. The part carries the time and the age only, never the bucket, a key or a credential.
+
+When it reads stale:
+
+- The backup workflow failed: its own incident issue says at which step; see the table above.
+- The backup ran but logged `event=backup_record_failed`: the backup is in the bucket, and the line above it is the server's error. Usually the migration is not on that database yet, or the grant was lost. Once fixed, the next run records itself; run the workflow by hand to clear it sooner.
+- Neither ran: the schedule is paused, or the `backups` environment lost a secret.
+
+A restore drill leaves `ops.backup_completions` out of its count comparison: the backup records itself after its dump, so the source always holds a row the copy does not.
 
 ## Rotation
 

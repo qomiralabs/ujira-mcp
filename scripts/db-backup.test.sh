@@ -157,6 +157,8 @@ fi
 sql "$admin_db" "drop table public.backup_hidden_probe" >/dev/null
 [ "$(store list | wc -l)" = 4 ] || fail 'a refused backup stored something'
 ok 'a table that would hide rows is named and refused'
+[ "$(sql "$admin_db" "select count(*) from ops.backup_completions")" = 0 ] ||
+  fail 'a refused backup was recorded'
 
 # 4. The backup.
 backup "$backup_url" || {
@@ -169,6 +171,13 @@ key=$(sed -n 's/^event=backup_succeeded key=\([^ ]*\) .*/\1/p' "$sandbox/out")
 grep -Eq "^event=backup_uploaded key=$key bytes=[0-9]+ sha256=[0-9a-f]{64}$" "$sandbox/out" ||
   fail 'the upload was not logged with its size and checksum'
 ok "stored $key"
+
+# The service learns of it: one row, the server's time, the stored size.
+bytes=$(sed -n 's/^event=backup_uploaded key=[^ ]* bytes=\([0-9]*\) .*/\1/p' "$sandbox/out")
+grep -qx "event=backup_recorded bytes=$bytes" "$sandbox/out" || fail 'the backup was not recorded'
+recorded=$(sql "$admin_db" "select count(*) || ' ' || max(bytes) || ' ' || (now() - max(completed_at) < interval '10 minutes') from ops.backup_completions")
+[ "$recorded" = "1 $bytes true" ] || fail "expected one fresh row of $bytes bytes, found: $recorded"
+ok 'the backup was recorded for the deep health check'
 
 listing=$(store list | cut -f1)
 expected=$(printf '%s\n' "postgres/ujira-$recent.dump.age" "postgres/ujira-$recent.dump.age.sha256" "$key" "$key.sha256" | sort)
@@ -202,6 +211,34 @@ ok "the dump holds the tenant tables, the ledgers and $(grep -c ' TABLE DATA ' "
 
 [ -z "$(ls -A "$sandbox/tmp")" ] || fail "the backup left files behind: $(ls -A "$sandbox/tmp")"
 ok 'nothing was left in the temporary directory'
+
+# 5. A backup the database cannot be told about is still a stored backup.
+sql "$admin_db" "revoke execute on function ops.record_backup_completion(bigint) from ujira_backup" >/dev/null
+sleep 1 # a new key: the stamp has whole seconds
+backup "$backup_url" || {
+  cat "$sandbox/out" >&2
+  fail 'the backup failed when only the record failed'
+}
+grep -qx 'event=backup_record_failed' "$sandbox/out" || fail 'the failed record was not logged'
+grep -q '^event=backup_succeeded ' "$sandbox/out" || fail 'no event=backup_succeeded line'
+grep -q 'permission denied for function record_backup_completion' "$sandbox/out" ||
+  fail 'the server error line was not shown'
+if grep -q "$(node -e 'process.stdout.write(new URL(process.argv[1]).host)' "$admin")" "$sandbox/out"; then
+  fail 'the output names the database host'
+fi
+[ "$(sql "$admin_db" "select count(*) from ops.backup_completions")" = 1 ] ||
+  fail 'a row was recorded without the right to'
+sql "$admin_db" "grant execute on function ops.record_backup_completion(bigint) to ujira_backup" >/dev/null
+[ -z "$(ls -A "$sandbox/tmp")" ] || fail "the backup left files behind: $(ls -A "$sandbox/tmp")"
+# Stored, then taken out again, so the backup above stays the newest for the
+# restore test that follows.
+second=$(sed -n 's/^event=backup_succeeded key=\([^ ]*\) .*/\1/p' "$sandbox/out")
+[ -n "$second" ] && [ "$second" != "$key" ] || fail 'the second backup has no key of its own'
+[ "$(store latest)" = "$second" ] || fail 'the second backup was not stored'
+store delete "$second" >/dev/null
+store delete "$second.sha256" >/dev/null
+[ "$(store latest)" = "$key" ] || fail 'the first backup is not the newest again'
+ok 'a backup that could not be recorded is stored, logged and still succeeds'
 
 if [ -n "${KEEP_BACKUP_DIR:-}" ]; then
   mkdir -p "$KEEP_BACKUP_DIR"

@@ -448,7 +448,7 @@ UJIRA_E2E_PORT=18080 scripts/v1-e2e-run.sh   # writes evidence/v1-e2e.json
 What is checked, each within 15 seconds:
 
 - `GET /healthz` must answer 200 with `{"status":"ok"}`. Anything else, or no answer, is **down**.
-- `GET /healthz/deep` must answer 200 with `status` `ok`, and no part may be `failing` or `stale`: the database, the chain RPC, the worker, the reconcile sweep and each retention prune. A 503 or `status` `down` (the database fails) is **down**; anything else that fails, such as a stale reconcile or prune, a failing RPC or no answer from the deep check alone, is **degraded**. A part the service does not run reads `not_configured` and is fine; the worker does in production today.
+- `GET /healthz/deep` must answer 200 with `status` `ok`, and no part may be `failing` or `stale`: the database, the chain RPC, the worker, the reconcile sweep, each retention prune and the newest off site backup (stale after 26 hours, `not_configured` before the first one is recorded; see `docs/runbooks/backups.md`). A 503 or `status` `down` (the database fails) is **down**; anything else that fails, such as a stale reconcile, prune or backup, a failing RPC or no answer from the deep check alone, is **degraded**. A part the service does not run reads `not_configured` and is fine; the worker does in production today.
 
 How alerts arrive:
 

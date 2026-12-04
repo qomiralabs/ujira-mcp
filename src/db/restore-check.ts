@@ -253,6 +253,12 @@ export function isQueueJobTable(table: string): boolean {
   return table.startsWith('graphile_worker.') && table !== 'graphile_worker.migrations';
 }
 
+/**
+ * The record of stored backups, which the backup job writes after its dump,
+ * so the source always holds the backup being restored and the copy does not.
+ */
+export const BACKUP_RECORD_TABLE = 'ops.backup_completions';
+
 export function compareCounts(
   expected: Readonly<Record<string, number>>,
   actual: Readonly<Record<string, number>>,
@@ -261,7 +267,7 @@ export function compareCounts(
   const tables = new Set([...Object.keys(expected), ...Object.keys(actual)]);
   const shown = (n: number | undefined): string => (n === undefined ? 'absent' : String(n));
   for (const table of [...tables].sort()) {
-    if (isQueueJobTable(table)) continue;
+    if (isQueueJobTable(table) || table === BACKUP_RECORD_TABLE) continue;
     const want = expected[table];
     const got = actual[table];
     if (want !== got) {
@@ -405,7 +411,7 @@ export async function runRestoreChecks(
     checks.push({
       name: 'counts match the source',
       pass: differences.length === 0,
-      detail: `${String(differences.length)} table(s) differ; the queue's job tables are not compared`,
+      detail: `${String(differences.length)} table(s) differ; the queue's job tables and the backup record are not compared`,
       lines: differences,
     });
   }

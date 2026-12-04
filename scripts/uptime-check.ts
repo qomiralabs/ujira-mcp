@@ -147,6 +147,9 @@ export function judgeDeep(answer: Answer): { reasons: string[]; down: boolean } 
         reasons.push(...partReasons(word(name), part));
       }
     } else reasons.push('prunes missing');
+    // The newest off site backup, stale after 26 hours. Absent from a server
+    // older than the part, which is not a failure of that server.
+    if (checks['backup'] !== undefined) reasons.push(...partReasons('backup', checks['backup']));
   } else if (reasons.length === 0) reasons.push('the answer has no checks');
   return { reasons, down: status === 'down' || answer.status === 503 };
 }

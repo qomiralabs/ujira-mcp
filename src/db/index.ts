@@ -444,6 +444,7 @@ export {
   type NewSecurityEvent,
   type SecurityEventKind,
 } from './repositories/security-events.js';
+export { backupCompletions } from './repositories/backups.js';
 // Restoring an off site backup into a scratch server, and checking it.
 export {
   checkRestore,

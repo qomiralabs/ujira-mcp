@@ -140,7 +140,7 @@ describe('migrationStatus', () => {
 });
 
 describe('compareCounts', () => {
-  it('reports every table that differs, and leaves the queue jobs out', () => {
+  it('reports every table that differs, and leaves the queue jobs and the backup record out', () => {
     expect(
       compareCounts(
         {
@@ -148,6 +148,8 @@ describe('compareCounts', () => {
           'ujira.receipts': 2,
           'graphile_worker._private_jobs': 5,
           'graphile_worker.migrations': 19,
+          // Written by the backup after its dump, so always one ahead.
+          'ops.backup_completions': 1,
         },
         {
           'ujira.payouts': 3,
@@ -155,6 +157,7 @@ describe('compareCounts', () => {
           'graphile_worker._private_jobs': 0,
           'graphile_worker.migrations': 19,
           'ujira.extra': 0,
+          'ops.backup_completions': 0,
         },
       ),
     ).toEqual([

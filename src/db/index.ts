@@ -126,6 +126,17 @@ export {
   type Project,
 } from './repositories/tenancy.js';
 export {
+  invitationAcceptance,
+  memberAccess,
+  memberInvitations,
+  MEMBERSHIP_LIST_LIMIT,
+  type InvitationAcceptance,
+  type InvitationOutcome,
+  type MemberInvitation,
+  type MemberProjectGrant,
+  type NewMemberInvitation,
+} from './repositories/memberships.js';
+export {
   entryPoints,
   type CreatedPrincipal,
   type NewPrincipal,

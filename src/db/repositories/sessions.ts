@@ -214,6 +214,24 @@ export const sessions = {
     `.execute(db);
     return result.rows[0]?.revoked === true;
   },
+
+  // Records that the holder just signed a fresh step up challenge. False when
+  // the session is not live.
+  stepUp: async (db: Tx, tokenSha256: Buffer): Promise<boolean> => {
+    const result = await sql<{ stepped: boolean }>`
+      select ujira.session_step_up(${tokenSha256}) as stepped
+    `.execute(db);
+    return result.rows[0]?.stepped === true;
+  },
+
+  // Whether the live session stepped up within the last so many seconds, by
+  // the database clock. From 1 to 3600; the database refuses others, 22023.
+  steppedUpWithin: async (db: Tx, tokenSha256: Buffer, seconds: number): Promise<boolean> => {
+    const result = await sql<{ fresh: boolean }>`
+      select ujira.session_stepped_up(${tokenSha256}, ${seconds}::integer) as fresh
+    `.execute(db);
+    return result.rows[0]?.fresh === true;
+  },
 };
 
 // The hourly prune, as the worker. Each call removes one batch and says how

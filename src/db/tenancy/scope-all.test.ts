@@ -36,6 +36,7 @@ import { feeSponsorships } from '../repositories/fee-sponsorships.js';
 import { idempotencyKeys } from '../repositories/idempotency.js';
 import { jobs, payoutJobQueue } from '../repositories/jobs.js';
 import { mandates } from '../repositories/mandates.js';
+import { memberAccess, memberInvitations } from '../repositories/memberships.js';
 import { outbox, webhookDeliveries, webhookEndpoints } from '../repositories/outbox.js';
 import { payoutJob, unwiredJobQueue } from '../repositories/payout-jobs.js';
 import { payoutStats } from '../repositories/payout-stats.js';
@@ -130,6 +131,8 @@ interface Rows {
 
 interface Tenant {
   readonly memberId: string;
+  readonly ownerMemberId: string;
+  readonly invitationId: string;
   readonly first: Rows;
   readonly second: Rows;
 }
@@ -340,8 +343,27 @@ async function tenant(name: string): Promise<Tenant> {
     .transaction(async (tx) =>
       members.add(tx, { walletAddress: testAccount(), role: 'developer' }),
     );
+  // The developer may open both projects, and someone is invited.
+  const invitationId = await db.tenant(first).transaction(async (tx) => {
+    await memberAccess.replace(tx, {
+      memberId: member.memberId,
+      projectIds: [first.projectId, secondId],
+      grantedBy: created.memberId,
+    });
+    const invitation = await memberInvitations.create(tx, {
+      walletAddress: testAccount(),
+      role: 'viewer',
+      projectIds: [secondId],
+      tokenSha256: Buffer.from(txHash(), 'hex'),
+      invitedBy: created.memberId,
+      expiresAt: new Date(Date.now() + 3_600_000),
+    });
+    return invitation.id;
+  });
   return {
     memberId: member.memberId,
+    ownerMemberId: created.memberId,
+    invitationId,
     first: await rows(first, ownerWallet),
     second: await rows(second, ownerWallet),
   };
@@ -1485,6 +1507,61 @@ const cases: Record<string, () => Promise<void>> = {
       async (tx, id) => (await identityProviderEvents.forIdentity(tx, id))[0],
       (r) => r.identityId,
     );
+  },
+
+  // Memberships.
+  'memberAccess.list': async () => {
+    const grants = await acrossA(async (tx) => memberAccess.list(tx));
+    const projectsSeen = grants.map((g) => g.projectId);
+    expect(projectsSeen).toEqual(
+      expect.arrayContaining([a.first.context.projectId, a.second.context.projectId]),
+    );
+    expect(projectsSeen).not.toContain(b.first.context.projectId);
+    expect(projectsSeen).not.toContain(b.second.context.projectId);
+  },
+  'memberAccess.replace': async () => {
+    // The definer function refuses scope all itself, before the transaction would.
+    await refused(
+      async (tx) =>
+        memberAccess.replace(tx, {
+          memberId: a.memberId,
+          projectIds: [],
+          grantedBy: a.ownerMemberId,
+        }),
+      '42501',
+    );
+  },
+  'memberInvitations.lockWallet': async () => {
+    await expect(
+      acrossA(async (tx) => memberInvitations.lockWallet(tx, testAccount())),
+    ).resolves.toBeUndefined();
+  },
+  'memberInvitations.create': async () => {
+    await refused(async (tx) =>
+      memberInvitations.create(tx, {
+        walletAddress: testAccount(),
+        role: 'viewer',
+        projectIds: [],
+        tokenSha256: Buffer.from(txHash(), 'hex'),
+        invitedBy: a.ownerMemberId,
+        expiresAt: new Date(Date.now() + 3_600_000),
+      }),
+    );
+  },
+  'memberInvitations.get': async () => {
+    expect(await acrossA(async (tx) => memberInvitations.get(tx, a.invitationId))).toBeDefined();
+    expect(await acrossA(async (tx) => memberInvitations.get(tx, b.invitationId))).toBeUndefined();
+  },
+  'memberInvitations.listOpen': async () => {
+    const ids = (await acrossA(async (tx) => memberInvitations.listOpen(tx))).map((i) => i.id);
+    expect(ids).toContain(a.invitationId);
+    expect(ids).not.toContain(b.invitationId);
+  },
+  'memberInvitations.revokeOpenFor': async () => {
+    await refused(async (tx) => memberInvitations.revokeOpenFor(tx, testAccount()));
+  },
+  'memberInvitations.revoke': async () => {
+    await refused(async (tx) => memberInvitations.revoke(tx, a.invitationId));
   },
 
   // Jobs. A job belongs to one project, so the database refuses scope all

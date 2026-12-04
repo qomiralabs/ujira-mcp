@@ -7,15 +7,17 @@ import { Shell } from '../components/Shell';
 import { ErrorNotice, Skeleton } from '../components/ui';
 import type { ConsoleApi } from '../lib/api';
 import type { AuthApi } from '../lib/auth';
+import type { TeamApi } from '../lib/team';
 import type { V1Api } from '../lib/v1';
 import { rememberWallet, rememberedWallet, restoreWallet, type Wallet } from '../lib/wallet';
-import { ActivityPage, LocalCurrencyPage, NotFoundPage, TeamPage } from '../screens/Coming';
+import { ActivityPage, LocalCurrencyPage, NotFoundPage } from '../screens/Coming';
 import { CreateMandate } from '../screens/CreateMandate';
 import { DevelopersPage } from '../screens/Developers';
 import { MandatePage } from '../screens/MandatePage';
 import { Overview } from '../screens/Overview';
 import { ApprovalsPage, MandatesPage, PayoutsPage, ReceiptsPage } from '../screens/Pages';
 import { RecipientsPage } from '../screens/Recipients';
+import { TeamScreen } from '../screens/TeamV1';
 import { ApprovalsQueueContext, useApprovalsQueue } from './approvalsQueue';
 import { AppContext, useApp, type AppState } from './context';
 import { useResource, useRoute } from './hooks';
@@ -69,7 +71,7 @@ function Page({ route }: { route: Route }) {
     case 'local-currency':
       return <LocalCurrencyPage />;
     case 'team':
-      return <TeamPage />;
+      return <TeamScreen />;
     case 'activity':
       return <ActivityPage />;
     case 'not-found':
@@ -121,6 +123,7 @@ export function App({
   auth,
   v1 = null,
   v1Screens = NO_SCREENS,
+  team = null,
   mock,
 }: {
   api: ConsoleApi;
@@ -128,6 +131,8 @@ export function App({
   /** The /v1 client the screens named in `v1Screens` use once signed in; every screen on a live server with sign in on. */
   v1?: V1Api | null;
   v1Screens?: ReadonlySet<V1Screen>;
+  /** People, invitations and wallet confirmation on /v1; null shows the team plan instead. */
+  team?: TeamApi | null;
   mock: boolean;
 }) {
   const config = useResource('config', () => api.config());
@@ -180,8 +185,18 @@ export function App({
     () =>
       config.data === undefined
         ? null
-        : { api, v1, v1Screens: screens, config: config.data, mock, wallet, setWallet, notify },
-    [api, v1, screens, config.data, mock, wallet, notify],
+        : {
+            api,
+            v1,
+            v1Screens: screens,
+            team,
+            config: config.data,
+            mock,
+            wallet,
+            setWallet,
+            notify,
+          },
+    [api, v1, screens, team, config.data, mock, wallet, notify],
   );
 
   if (state === null) {
@@ -212,7 +227,13 @@ export function App({
 
   return (
     <AppContext.Provider value={state}>
-      {gated ? <SessionGate auth={auth}>{dashboard}</SessionGate> : dashboard}
+      {gated ? (
+        <SessionGate auth={auth} {...(team === null ? {} : { team })}>
+          {dashboard}
+        </SessionGate>
+      ) : (
+        dashboard
+      )}
       <Toast message={toast?.message ?? null} />
     </AppContext.Provider>
   );

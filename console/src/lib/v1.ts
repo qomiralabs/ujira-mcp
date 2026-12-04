@@ -97,6 +97,10 @@ const V1_ERRORS: Record<string, string> = {
   TOKEN_INVALID: 'Your session has ended. Sign in again.',
   CHALLENGE_EXPIRED: 'The sign in message ran out of time. Sign in again.',
   FORBIDDEN: 'Your role cannot do that here.',
+  STEP_UP_REQUIRED: 'Confirm with your wallet to make this change.',
+  STEP_UP_FAILED: 'Your wallet did not confirm it. Try again.',
+  MEMBER_EXISTS: 'That wallet is already in this organisation.',
+  LAST_OWNER: 'An organisation keeps at least one owner. Make someone else owner first.',
   ORIGIN_NOT_ALLOWED: 'Open UJIRA from ujira.co to do this.',
   NOT_FOUND: 'We could not find that. Reload the page and try again.',
   PAYLOAD_TOO_LARGE: 'That request is too large to send.',
@@ -205,7 +209,7 @@ export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 export type Query = Readonly<Record<string, string | number | undefined>>;
 
 export interface V1Request {
-  readonly method: 'GET' | 'POST' | 'DELETE';
+  readonly method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   readonly path: string;
   readonly query?: Query | undefined;
   readonly body?: unknown;

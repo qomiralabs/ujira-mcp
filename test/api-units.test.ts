@@ -41,6 +41,7 @@ describe('error codes', () => {
       FORBIDDEN: 403,
       ORIGIN_NOT_ALLOWED: 403,
       MANDATE_PRINCIPAL_MISMATCH: 403,
+      STEP_UP_REQUIRED: 403,
       NOT_FOUND: 404,
       IDEMPOTENCY_IN_PROGRESS: 409,
       TASK_ID_REUSED: 409,
@@ -53,6 +54,8 @@ describe('error codes', () => {
       AGENT_KEY_MISSING: 409,
       MANDATE_TAKEN: 409,
       SIGNING_REQUEST_USED: 409,
+      MEMBER_EXISTS: 409,
+      LAST_OWNER: 409,
       SIGNING_REQUEST_EXPIRED: 410,
       PAYLOAD_TOO_LARGE: 413,
       UNSUPPORTED_MEDIA_TYPE: 415,
@@ -67,12 +70,14 @@ describe('error codes', () => {
       DESTINATION_NOT_RECEIVABLE: 422,
       WALLET_PROOF_INVALID: 422,
       WALLET_PROOF_EXPIRED: 422,
+      INVITATION_INVALID: 422,
+      STEP_UP_FAILED: 422,
       RATE_LIMITED: 429,
       INTERNAL: 500,
       CHAIN_UNAVAILABLE: 503,
       DB_UNAVAILABLE: 503,
     });
-    expect(API_ERROR_CODES).toHaveLength(43);
+    expect(API_ERROR_CODES).toHaveLength(48);
     expect(new ApiError('RATE_LIMITED', 'slow down').status).toBe(429);
   });
 

@@ -25,9 +25,10 @@
 //   Expires At: <YYYY-MM-DDTHH:mm:ss.sssZ>
 //
 // For the purpose recipient_wallet the first line reads "<host> asks you to
-// prove you hold this wallet to receive payouts." Wallets sign the text with
-// SEP-53; checking that signature is the chain adapter's job, so nothing here
-// knows which chain the address is on.
+// prove you hold this wallet to receive payouts.", and for step_up "<host>
+// asks you to confirm a sensitive change with your wallet." Wallets sign the
+// text with SEP-53; checking that signature is the chain adapter's job, so
+// nothing here knows which chain the address is on.
 
 import { randomBytes } from 'node:crypto';
 
@@ -44,12 +45,13 @@ export const WALLET_MESSAGE_CLOCK_SKEW_MS = 60 * 1000;
 /** Far longer than any valid message, and short enough to refuse junk before parsing. */
 const MAX_MESSAGE_LENGTH = 1024;
 
-export const WALLET_MESSAGE_PURPOSES = ['sign_in', 'recipient_wallet'] as const;
+export const WALLET_MESSAGE_PURPOSES = ['sign_in', 'recipient_wallet', 'step_up'] as const;
 export type WalletMessagePurpose = (typeof WALLET_MESSAGE_PURPOSES)[number];
 
 const HEADLINES: Readonly<Record<WalletMessagePurpose, (host: string) => string>> = {
   sign_in: (host) => `${host} asks you to sign in with your wallet.`,
   recipient_wallet: (host) => `${host} asks you to prove you hold this wallet to receive payouts.`,
+  step_up: (host) => `${host} asks you to confirm a sensitive change with your wallet.`,
 };
 
 const NOTICE = 'Signing proves you hold this wallet. It moves no money and approves nothing.';

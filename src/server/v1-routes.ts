@@ -35,6 +35,7 @@ import {
   embedWidgetRoutes,
 } from '../api/routes/embed-widget.js';
 import { mandateRoutes } from '../api/routes/mandates.js';
+import { memberRoutes } from '../api/routes/members.js';
 import { payoutReadRoutes } from '../api/routes/payout-reads.js';
 import { payoutRoutes } from '../api/routes/payouts.js';
 import { receiptRoutes } from '../api/routes/receipts.js';
@@ -46,10 +47,11 @@ import { createApiKeyService } from '../auth/api-key-service.js';
 import { databaseApiKeyRecords, databaseTokenStore } from '../auth/api-key-store.js';
 import { createEmbedAuthenticator } from '../auth/embed-auth.js';
 import { databaseEmbedTokenStore } from '../auth/embed-store.js';
-import { postgresSignInStore } from '../auth/postgres-store.js';
+import { postgresSignInStore, postgresStepUpStore } from '../auth/postgres-store.js';
 import { createRateLimiter, type RateLimitSettings } from '../auth/rate-limit.js';
 import { databaseBucketStore } from '../auth/rate-limit-store.js';
 import { SignIn } from '../auth/sign-in.js';
+import { StepUp } from '../auth/step-up.js';
 import { createTokenAuthenticator } from '../auth/token-auth.js';
 import { tokenEnvironmentFor } from '../auth/token.js';
 import type { WalletProofVerifier } from '../auth/wallet-message.js';
@@ -86,6 +88,8 @@ import { postgresMandateStore } from '../payouts/postgres-mandate-store.js';
 import { createRecipientService } from '../payouts/recipients.js';
 import type { ReceiptKey } from '../receipts/seal.js';
 import { createReceiptService } from '../receipts/service.js';
+import { Members } from '../tenancy/members.js';
+import { postgresMembersStore } from '../tenancy/members-postgres-store.js';
 import { postgresTenancyStore } from '../tenancy/postgres-store.js';
 import { Tenancy, type TenancyLimits } from '../tenancy/tenancy.js';
 
@@ -174,6 +178,20 @@ export function v1Routes(o: V1RoutesOptions): V1Routes {
     ...(o.tenancyLimits === undefined ? {} : { limits: o.tenancyLimits }),
   });
   const session = { signIn, origin: o.origin };
+  // Member changes ask the signed in wallet to sign again first, on the same
+  // challenges and sessions sign in uses.
+  const stepUp = new StepUp({
+    store: postgresStepUpStore(db),
+    verifier: o.adapter,
+    origin: o.origin,
+    log,
+  });
+  const members = new Members({
+    store: postgresMembersStore(db),
+    stepUp,
+    accounts: o.adapter,
+    log,
+  });
   const environment = tokenEnvironmentFor(o.network);
   const tokens = createTokenAuthenticator({ store: databaseTokenStore(db), environment, log });
   const keys = createApiKeyService({
@@ -206,6 +224,7 @@ export function v1Routes(o: V1RoutesOptions): V1Routes {
   const routes: Route[] = [
     ...authRoutes(session),
     ...tenancyRoutes({ signIn, tenancy, origin: o.origin }),
+    ...memberRoutes({ signIn, members, stepUp, origin: o.origin }),
     ...apiKeyRoutes({ keys, authenticate }),
     // A payout is written with its first job, which the worker role runs.
     ...payoutRoutes({

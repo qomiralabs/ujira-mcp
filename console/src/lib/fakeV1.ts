@@ -39,12 +39,16 @@ import {
   recipientSchema,
   signingRequestSchema,
   submittedSchema,
+  webhookAttemptSchema,
+  webhookDeliverySchema,
+  webhookEndpointSchema,
   type Page,
   type SigningRequest,
   type Submitted,
   type TokenAmount,
   type TokenAmountWire,
 } from './v1Schemas';
+import { checkWebhookUrl, WEBHOOK_EVENT_TYPES, WEBHOOK_LIMIT } from './webhooks';
 
 // Every receipt the fake issues is sealed and its batch is on chain.
 const SEALED = {
@@ -107,6 +111,8 @@ export interface FakeV1Api extends V1Api {
   readonly suspendRecipient: (id: string) => void;
   /** Calls the routes as an API key would instead of a session; for tests. */
   readonly useApiKey: (on: boolean) => void;
+  /** Plants a delivery that failed every attempt, as a receiver that was down leaves; for tests. */
+  readonly failWebhookDelivery: (endpointId: string, eventType: string) => string;
   /**
    * The next submit reaches the chain but its answer is lost, as when the
    * server cannot read a new mandate back: a 503, not kept for a replay.
@@ -219,6 +225,35 @@ interface ApiKeyRow {
   revokedAt: string | null;
 }
 
+interface WebhookRow {
+  readonly id: string;
+  readonly url: string;
+  eventTypes: readonly string[];
+  status: 'enabled' | 'disabled';
+  previousSecretExpiresAt: string | null;
+  readonly createdAt: string;
+  updatedAt: string;
+}
+
+interface WebhookAttemptRow {
+  readonly attempt: number;
+  readonly status: 'succeeded' | 'failed' | 'dead_letter';
+  readonly responseStatus: number | null;
+  readonly errorCode: string | null;
+  readonly durationMs: number;
+  readonly createdAt: string;
+}
+
+interface WebhookDeliveryRow {
+  readonly id: string;
+  readonly endpointId: string;
+  readonly eventId: string;
+  readonly eventType: string;
+  status: string;
+  readonly log: WebhookAttemptRow[];
+  readonly createdAt: string;
+}
+
 type Pending =
   | { readonly kind: 'create'; readonly input: PrepareMandateInput; readonly principal: string }
   | { readonly kind: 'action'; readonly mandateId: string; readonly action: MandateActionInput };
@@ -228,6 +263,8 @@ interface ProjectData {
   readonly recipients: Map<string, RecipientRow>;
   readonly payouts: Map<string, PayoutRow>;
   readonly keys: Map<string, ApiKeyRow>;
+  readonly webhooks: Map<string, WebhookRow>;
+  readonly deliveries: Map<string, WebhookDeliveryRow>;
   readonly invites: Map<string, InviteRow>;
   readonly idempotency: Map<string, { readonly body: string; readonly payoutId: string }>;
 }
@@ -349,6 +386,8 @@ export function createFakeV1Api(auth: FakeAuthApi, options: FakeV1Options = {}):
         recipients: new Map(),
         payouts: new Map(),
         keys: new Map(),
+        webhooks: new Map(),
+        deliveries: new Map(),
         invites: new Map(),
         idempotency: new Map(),
       };
@@ -563,6 +602,62 @@ export function createFakeV1Api(auth: FakeAuthApi, options: FakeV1Options = {}):
   // Only owners and admins reach the key routes, listing included.
   function keyManager(t: FakeTenant): void {
     if (t.role !== 'owner' && t.role !== 'admin') throw fail('FORBIDDEN', 403);
+  }
+
+  function webhookWire(w: WebhookRow) {
+    return parse(webhookEndpointSchema, { ...w, eventTypes: [...w.eventTypes] });
+  }
+
+  function deliveryWire(x: WebhookDeliveryRow) {
+    const last = x.log.at(-1);
+    return parse(webhookDeliverySchema, {
+      id: x.id,
+      endpointId: x.endpointId,
+      eventId: x.eventId,
+      eventType: x.eventType,
+      status: x.status,
+      attempts: x.log.length,
+      lastResponseStatus: last?.responseStatus ?? null,
+      lastErrorCode: last?.errorCode ?? null,
+      lastAttemptAt: last?.createdAt ?? null,
+      createdAt: x.createdAt,
+    });
+  }
+
+  // As the server does, an endpoint another project holds reads as none at all.
+  function webhookOf(d: ProjectData, id: string): WebhookRow {
+    if (!UUID.test(id)) throw fail('INVALID_REQUEST', 400);
+    const w = d.webhooks.get(id);
+    if (w === undefined) throw fail('NOT_FOUND', 404);
+    return w;
+  }
+
+  function webhookEvents(types: readonly string[]): readonly string[] {
+    const known = new Set(WEBHOOK_EVENT_TYPES);
+    if (
+      types.length === 0 ||
+      types.some((x) => !known.has(x)) ||
+      new Set(types).size !== types.length
+    ) {
+      throw fail('INVALID_REQUEST', 400, 'Choose each event at most once, from the list.');
+    }
+    return [...types];
+  }
+
+  // The worker's part, done when the log is next read: a waiting delivery goes out once.
+  function sendWaiting(d: ProjectData): void {
+    for (const x of d.deliveries.values()) {
+      if (x.status !== 'pending') continue;
+      x.log.push({
+        attempt: x.log.length + 1,
+        status: 'succeeded',
+        responseStatus: 200,
+        errorCode: null,
+        durationMs: 42,
+        createdAt: iso(),
+      });
+      x.status = 'succeeded';
+    }
   }
 
   function page<T>(
@@ -1300,6 +1395,144 @@ export function createFakeV1Api(auth: FakeAuthApi, options: FakeV1Options = {}):
         k.revokedAt ??= iso();
         return keyWire(t, k);
       }),
+    webhookEndpoints: (q) =>
+      step((t, d) => {
+        keyManager(t);
+        const rows = [...d.webhooks.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
+        const listed = page(rows, q, SMALL_PAGE_MAX);
+        return { items: listed.items.map(webhookWire), nextCursor: listed.nextCursor };
+      }),
+    createWebhookEndpoint: (input) =>
+      step((t, d) => {
+        const url = checkWebhookUrl(input.url);
+        if ('error' in url) throw fail('WEBHOOK_URL_REFUSED', 422);
+        const eventTypes = webhookEvents(input.eventTypes);
+        keyManager(t);
+        if (d.webhooks.size >= WEBHOOK_LIMIT) throw fail('WEBHOOK_ENDPOINT_LIMIT_REACHED', 409);
+        if ([...d.webhooks.values()].some((w) => w.url === url.url)) {
+          throw fail('WEBHOOK_URL_TAKEN', 409);
+        }
+        const at = iso();
+        const w: WebhookRow = {
+          id: crypto.randomUUID(),
+          url: url.url,
+          eventTypes,
+          status: 'enabled',
+          previousSecretExpiresAt: null,
+          createdAt: at,
+          updatedAt: at,
+        };
+        d.webhooks.set(w.id, w);
+        // The secret leaves in this answer only; the fake keeps nothing of it.
+        return { endpoint: webhookWire(w), secret: `whsec_${base32(43)}` };
+      }),
+    updateWebhookEndpoint: (id, change) =>
+      step((t, d) => {
+        if (change.status === undefined && change.eventTypes === undefined) {
+          throw fail('INVALID_REQUEST', 400);
+        }
+        const eventTypes =
+          change.eventTypes === undefined ? undefined : webhookEvents(change.eventTypes);
+        keyManager(t);
+        const w = webhookOf(d, id);
+        if (change.status !== undefined) w.status = change.status;
+        if (eventTypes !== undefined) w.eventTypes = eventTypes;
+        w.updatedAt = iso();
+        return webhookWire(w);
+      }),
+    rotateWebhookSecret: (id) =>
+      step((t, d) => {
+        keyManager(t);
+        const w = webhookOf(d, id);
+        w.previousSecretExpiresAt = iso(now() + DAY_MS);
+        w.updatedAt = iso();
+        return { endpoint: webhookWire(w), secret: `whsec_${base32(43)}` };
+      }),
+    deleteWebhookEndpoint: (id) =>
+      step((t, d) => {
+        keyManager(t);
+        webhookOf(d, id);
+        d.webhooks.delete(id);
+        for (const x of d.deliveries.values()) {
+          if (x.endpointId === id && (x.status === 'pending' || x.status === 'queued')) {
+            x.status = 'cancelled';
+          }
+        }
+      }),
+    webhookDeliveries: (endpointId, q) =>
+      step((t, d) => {
+        keyManager(t);
+        webhookOf(d, endpointId);
+        sendWaiting(d);
+        const rows = [...d.deliveries.values()]
+          .filter((x) => x.endpointId === endpointId)
+          .filter((x) => q?.status === undefined || x.status === q.status)
+          .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+        const listed = page(rows, q, SMALL_PAGE_MAX);
+        return { items: listed.items.map(deliveryWire), nextCursor: listed.nextCursor };
+      }),
+    webhookDelivery: (endpointId, id) =>
+      step((t, d) => {
+        keyManager(t);
+        const x = d.deliveries.get(id);
+        if (x?.endpointId !== endpointId) throw fail('NOT_FOUND', 404);
+        return {
+          delivery: deliveryWire(x),
+          attempts: x.log.map((a) => parse(webhookAttemptSchema, a)),
+        };
+      }),
+    replayWebhookDelivery: (endpointId, id) =>
+      step((t, d) => {
+        keyManager(t);
+        const w = webhookOf(d, endpointId);
+        if (w.status !== 'enabled') throw fail('WEBHOOK_ENDPOINT_DISABLED', 409);
+        const x = d.deliveries.get(id);
+        if (x?.endpointId !== endpointId) throw fail('NOT_FOUND', 404);
+        if (x.status === 'pending' || x.status === 'queued') {
+          throw fail('WEBHOOK_REPLAY_IN_FLIGHT', 409);
+        }
+        // The same row and event id: a replay is the same event sent again.
+        x.status = 'pending';
+        return deliveryWire(x);
+      }),
+    sendWebhookTest: (endpointId) =>
+      step((t, d) => {
+        keyManager(t);
+        const w = webhookOf(d, endpointId);
+        if (w.status !== 'enabled') throw fail('WEBHOOK_ENDPOINT_DISABLED', 409);
+        const x: WebhookDeliveryRow = {
+          id: crypto.randomUUID(),
+          endpointId,
+          eventId: crypto.randomUUID(),
+          eventType: 'webhook.test',
+          status: 'pending',
+          log: [],
+          createdAt: iso(),
+        };
+        d.deliveries.set(x.id, x);
+        return deliveryWire(x);
+      }),
+    failWebhookDelivery: (endpointId, eventType) => {
+      const d = project(auth.tenant());
+      const x: WebhookDeliveryRow = {
+        id: crypto.randomUUID(),
+        endpointId,
+        eventId: crypto.randomUUID(),
+        eventType,
+        status: 'dead_letter',
+        log: Array.from({ length: 3 }, (_, i) => ({
+          attempt: i + 1,
+          status: i === 2 ? ('dead_letter' as const) : ('failed' as const),
+          responseStatus: 503,
+          errorCode: 'HTTP_ERROR',
+          durationMs: 120,
+          createdAt: iso(),
+        })),
+        createdAt: iso(),
+      };
+      d.deliveries.set(x.id, x);
+      return x.id;
+    },
     // Like the server: the last 7 days of the principal's zone (UTC here), today
     // included, from inclusive and to exclusive; balances for the first 50 mandates.
     overview: (q) =>

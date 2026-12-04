@@ -124,6 +124,8 @@ describe('grants on ujira', () => {
         'relation member_projects SELECT',
         'relation payout_methods INSERT',
         'relation payout_methods SELECT',
+        'relation payout_batch_items SELECT',
+        'relation payout_batches SELECT',
         'relation payout_legs SELECT',
         'relation payouts SELECT',
         'relation receipt_log SELECT',
@@ -185,6 +187,8 @@ describe('grants on ujira', () => {
         'relation mandates SELECT',
         'relation member_projects SELECT',
         'relation payout_methods SELECT',
+        'relation payout_batch_items SELECT',
+        'relation payout_batches SELECT',
         'relation payout_legs SELECT',
         'relation payouts SELECT',
         'relation receipt_seal_batches SELECT',
@@ -587,6 +591,44 @@ describe('grants on ujira', () => {
       'receipt_seals.principal_id',
       'receipt_seals.project_id',
     ]);
+  });
+
+  it('lets the app write a batch and its items once, and no one change them', async () => {
+    const columns = await client.query<{ grant: string }>(
+      `select format('%s %s %s.%s', grantee, privilege_type, table_name, column_name) as grant
+         from information_schema.column_privileges
+        where table_schema = 'ujira'
+          and table_name in ('payout_batches', 'payout_batch_items')
+          and grantee in ('ujira_app', 'ujira_worker', 'ujira_reader')
+          and privilege_type in ('INSERT', 'UPDATE')`,
+    );
+    const inserts = (table: string, names: string[]) =>
+      names.map((name) => `ujira_app INSERT ${table}.${name}`);
+    // The id and the time are the database's own; nothing is ever updated.
+    expect(columns.rows.map((row) => row.grant).sort()).toEqual(
+      [
+        ...inserts('payout_batches', [
+          'asset',
+          'chain',
+          'idempotency_key',
+          'item_count',
+          'mandate_id',
+          'network',
+          'principal_id',
+          'project_id',
+          'request_hash',
+          'scale',
+          'total_amount',
+        ]),
+        ...inserts('payout_batch_items', [
+          'batch_id',
+          'item_index',
+          'payout_id',
+          'principal_id',
+          'project_id',
+        ]),
+      ].sort(),
+    );
   });
 
   it('lets only the worker read an agent secret, and the reader no personal data', async () => {

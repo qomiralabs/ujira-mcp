@@ -38,6 +38,7 @@ import { jobs, payoutJobQueue } from '../repositories/jobs.js';
 import { mandates } from '../repositories/mandates.js';
 import { memberAccess, memberInvitations } from '../repositories/memberships.js';
 import { outbox, webhookDeliveries, webhookEndpoints } from '../repositories/outbox.js';
+import { payoutBatches } from '../repositories/payout-batches.js';
 import { payoutJob, unwiredJobQueue } from '../repositories/payout-jobs.js';
 import { payoutStats } from '../repositories/payout-stats.js';
 import { payoutViews } from '../repositories/payout-views.js';
@@ -71,7 +72,13 @@ import {
   roleUrl,
   type TestDatabase,
 } from '../testing/harness.js';
-import { newPayout, payoutWorld, TESTNET, type PayoutWorld } from '../testing/payout-fixture.js';
+import {
+  newBatch,
+  newPayout,
+  payoutWorld,
+  TESTNET,
+  type PayoutWorld,
+} from '../testing/payout-fixture.js';
 import { TENANT_REPOSITORIES } from './registry.js';
 
 const adminUrl = inject('dbAdminUrl');
@@ -117,6 +124,9 @@ interface Rows {
   readonly batchId: string;
   readonly failedPayoutId: string;
   readonly waitingPayoutId: string;
+  // A batch of one payout, under a key no other project uses.
+  readonly batchKey: string;
+  readonly batchTaskId: string;
   readonly idempotencyKey: string;
   readonly leaseId: string;
   readonly innerTxHash: string;
@@ -308,6 +318,11 @@ async function rows(context: ProjectContext, wallet: string): Promise<Rows> {
   );
   const batchId = batch.rows[0]?.id;
   if (batchId === undefined) throw new Error('no batch written');
+  const payoutBatch = await db
+    .tenant(context)
+    .transaction(async (tx) => payoutBatches.create(tx, newBatch(world, 1), unwiredJobQueue));
+  const batchTask = payoutBatch.items[0]?.payout.taskId;
+  if (batchTask === undefined) throw new Error('no batch item written');
   return {
     batchId,
     context,
@@ -320,6 +335,8 @@ async function rows(context: ProjectContext, wallet: string): Promise<Rows> {
     receiptId: receipt.receipt.id,
     failedPayoutId: failed.payout.id,
     waitingPayoutId: waiting.payout.id,
+    batchKey: payoutBatch.batch.idempotencyKey,
+    batchTaskId: batchTask,
     origin,
   };
 }
@@ -1067,6 +1084,15 @@ const cases: Record<string, () => Promise<void>> = {
   'recipients.setStatus': async () => {
     await refused(async (tx) => recipients.setStatus(tx, a.first.world.recipientId, 'suspended'));
   },
+  'recipients.getMany': async () => {
+    const found = await acrossA(async (tx) =>
+      recipients.getMany(
+        tx,
+        [a.first, a.second, b.first, b.second].map((r) => r.world.recipientId),
+      ),
+    );
+    spans(ids(found), (r) => r.world.recipientId);
+  },
   'recipientPii.setEmail': async () => {
     await refused(async (tx) =>
       recipientPii.setEmail(tx, a.first.world.recipientId, {
@@ -1162,6 +1188,33 @@ const cases: Record<string, () => Promise<void>> = {
     await refused(async (tx) =>
       signingRequests.markSubmitted(tx, a.first.signingRequestId, testHex32()),
     );
+  },
+
+  // Batches.
+  'payoutBatches.create': async () => {
+    await refused(async (tx) =>
+      payoutBatches.create(tx, newBatch(a.first.world, 1), unwiredJobQueue),
+    );
+  },
+  'payoutBatches.findByKey': async () => {
+    await reaches(
+      async (tx, key) => payoutBatches.findByKey(tx, key),
+      (r) => r.batchKey,
+    );
+  },
+  'payoutBatches.takenTasks': async () => {
+    expect(
+      await acrossA(async (tx) =>
+        payoutBatches.takenTasks(tx, a.second.world.mandateId, [a.second.batchTaskId]),
+      ),
+    ).toEqual([a.second.batchTaskId]);
+    for (const other of [b.first, b.second]) {
+      expect(
+        await acrossA(async (tx) =>
+          payoutBatches.takenTasks(tx, other.world.mandateId, [other.batchTaskId]),
+        ),
+      ).toEqual([]);
+    }
   },
 
   // Payouts.

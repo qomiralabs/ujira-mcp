@@ -62,7 +62,9 @@ function found<T>(value: T | undefined, what: string): T {
   return value;
 }
 
-async function viewsOf(db: Tx, rows: readonly PayoutRow[]): Promise<PayoutView[]> {
+// Payout rows the caller already read, as views in the same order. Exported
+// for the batch repository, which reads its payouts by batch.
+export async function viewsOf(db: Tx, rows: readonly PayoutRow[]): Promise<PayoutView[]> {
   if (rows.length === 0) return [];
   const ids = rows.map((row) => row.id);
   const mandates = byId(

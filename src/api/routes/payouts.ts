@@ -48,12 +48,12 @@ export const tokenAmountWireSchema = z
   })
   .strict();
 
-const lowerUuid = z.uuid().transform((value) => value.toLowerCase());
+export const lowerUuid = z.uuid().transform((value) => value.toLowerCase());
 
 // JSON.parse keeps a __proto__ key as an own property, but a record schema
 // builds its output by assignment and would drop it without a word, so it is
 // refused on the raw object first. Nothing downstream then has to wonder.
-const metadataSchema = z
+export const metadataSchema = z
   .unknown()
   .refine((raw) => typeof raw !== 'object' || raw === null || !Object.hasOwn(raw, '__proto__'), {
     message: 'reserved key',
@@ -269,7 +269,7 @@ async function answering<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
-const AUTH_ERRORS = [
+export const AUTH_ERRORS = [
   'TOKEN_MALFORMED',
   'TOKEN_INVALID',
   'TOKEN_ENVIRONMENT_MISMATCH',

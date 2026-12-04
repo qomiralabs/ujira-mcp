@@ -20,11 +20,14 @@ import { databaseAsServiceRoles } from '../testing/databases.js';
 import { createTestDatabase, type TestDatabase } from '../testing/harness.js';
 import {
   TESTNET,
+  newBatch,
+  newBatchItem,
   newPayout,
   payoutWorld,
   usdc,
   type PayoutWorld,
 } from '../testing/payout-fixture.js';
+import { payoutBatches } from '../repositories/payout-batches.js';
 import { unwiredJobQueue } from '../repositories/payout-jobs.js';
 import { payoutStats, type PayoutPeriodStats } from '../repositories/payout-stats.js';
 import { payoutViews } from '../repositories/payout-views.js';
@@ -49,10 +52,15 @@ interface Rows {
   readonly batchId: string;
   // In pending_approval, for the approvals queue.
   readonly waitingPayoutId: string;
+  // A batch under SHARED_BATCH_KEY, which every project uses.
+  readonly payoutBatchId: string;
+  readonly batchTaskId: string;
 }
 
 const SEAL_FORMAT = 'ujira.receipt.v1';
 const SIGNATURE = Buffer.alloc(64, 9).toString('base64');
+const SHARED_BATCH_KEY = 'shared-batch-key';
+const SHARED_BATCH_HASH = testHex32();
 
 interface Tenant {
   readonly first: Rows;
@@ -139,6 +147,17 @@ async function rows(context: ProjectContext): Promise<Rows> {
       requestTxHash: testHex32(),
     });
   });
+  const payoutBatch = await db
+    .tenant(context)
+    .transaction(async (tx) =>
+      payoutBatches.create(
+        tx,
+        newBatch(world, 1, { idempotencyKey: SHARED_BATCH_KEY, requestHash: SHARED_BATCH_HASH }),
+        unwiredJobQueue,
+      ),
+    );
+  const batchTask = payoutBatch.items[0]?.payout.taskId;
+  if (batchTask === undefined) throw new Error('no batch item written');
   return {
     context,
     world,
@@ -149,6 +168,8 @@ async function rows(context: ProjectContext): Promise<Rows> {
     receiptId: receipt.receipt.id,
     batchId,
     waitingPayoutId: waiting.payout.id,
+    payoutBatchId: payoutBatch.batch.id,
+    batchTaskId: batchTask,
   };
 }
 
@@ -503,6 +524,80 @@ const cases: Record<string, () => Promise<void>> = {
       'cannot be read',
     );
   },
+  'payoutBatches.create': async () => {
+    for (const other of foreign()) {
+      // Another tenant's mandate reads as nothing, so the batch has no network.
+      const planted = asA(async (tx) =>
+        payoutBatches.create(tx, newBatch(other.world), unwiredJobQueue),
+      );
+      expect(await codeOf(planted)).toBe('23502');
+      // A's own mandate with another tenant's recipient fails the payout's key,
+      // and the batch goes with it.
+      const borrowed = asA(async (tx) =>
+        payoutBatches.create(
+          tx,
+          newBatch(a.first.world, 1, {
+            items: [
+              newBatchItem(a.first.world),
+              newBatchItem(a.first.world, {
+                recipientId: other.world.recipientId,
+                legs: [{ payoutMethodId: other.world.methodId, amount: usdc(25_000_000n) }],
+              }),
+            ],
+          }),
+          unwiredJobQueue,
+        ),
+      );
+      expect(await codeOf(borrowed)).toBe('23503');
+    }
+    const own = await asA(async (tx) =>
+      payoutBatches.create(tx, newBatch(a.first.world), unwiredJobQueue),
+    );
+    expect(await ownerOf('ujira.payout_batches', own.batch.id)).toEqual(a.first.context);
+    for (const item of own.items) {
+      expect(await ownerOf('ujira.payouts', item.payout.id)).toEqual(a.first.context);
+    }
+    // Every project keeps its own batch under the same key and request.
+    const shared = { idempotencyKey: SHARED_BATCH_KEY, requestHash: SHARED_BATCH_HASH };
+    const replay = await asA(async (tx) =>
+      payoutBatches.create(tx, newBatch(a.first.world, 1, shared), unwiredJobQueue),
+    );
+    expect(replay.created).toBe(false);
+    expect(replay.batch.id).toBe(a.first.payoutBatchId);
+    const reused = asA(async (tx) =>
+      payoutBatches.create(
+        tx,
+        newBatch(a.first.world, 1, { idempotencyKey: SHARED_BATCH_KEY }),
+        unwiredJobQueue,
+      ),
+    );
+    expect(await codeOf(reused)).toBe('IDEMPOTENCY_KEY_REUSED');
+  },
+  'payoutBatches.findByKey': async () => {
+    // Every project holds a batch under the same key; A only ever finds its own.
+    const own = await asA(async (tx) => payoutBatches.findByKey(tx, SHARED_BATCH_KEY));
+    expect(own?.batch.id).toBe(a.first.payoutBatchId);
+    expect(own?.items.map((item) => item.payout.taskId)).toEqual([a.first.batchTaskId]);
+    for (const other of foreign()) {
+      expect(own?.batch.id).not.toBe(other.payoutBatchId);
+    }
+    const across = await acrossA(async (tx) => payoutBatches.findByKey(tx, 'never-used-key'));
+    expect(across).toBeUndefined();
+  },
+  'payoutBatches.takenTasks': async () => {
+    for (const other of foreign()) {
+      expect(
+        await asA(async (tx) =>
+          payoutBatches.takenTasks(tx, other.world.mandateId, [other.batchTaskId, other.taskId]),
+        ),
+      ).toEqual([]);
+    }
+    expect(
+      await asA(async (tx) =>
+        payoutBatches.takenTasks(tx, a.first.world.mandateId, [a.first.batchTaskId]),
+      ),
+    ).toEqual([a.first.batchTaskId]);
+  },
 };
 
 beforeAll(async () => {
@@ -554,5 +649,41 @@ describe('payouts across tenants', () => {
         .execute(),
     );
     expect(await codeOf(planted)).toBe('42501');
+  });
+
+  it('refuses a batch or a batch item written for another tenant, whatever the caller names', async () => {
+    const other = b.first;
+    const batch = asA(async (tx) =>
+      tx
+        .insertInto('ujira.payout_batches')
+        .values({
+          principal_id: other.context.principalId,
+          project_id: other.context.projectId,
+          idempotency_key: 'planted',
+          request_hash: Buffer.alloc(32, 1),
+          mandate_id: other.world.mandateId,
+          network: TESTNET,
+          chain: 'stellar',
+          asset: 'USDC',
+          scale: 7,
+          item_count: 1,
+          total_amount: '100',
+        })
+        .execute(),
+    );
+    expect(await codeOf(batch)).toBe('42501');
+    const item = asA(async (tx) =>
+      tx
+        .insertInto('ujira.payout_batch_items')
+        .values({
+          principal_id: other.context.principalId,
+          project_id: other.context.projectId,
+          batch_id: other.payoutBatchId,
+          item_index: 1,
+          payout_id: other.payoutId,
+        })
+        .execute(),
+    );
+    expect(await codeOf(item)).toBe('42501');
   });
 });

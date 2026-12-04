@@ -74,6 +74,9 @@ function toRecipient(row: {
   };
 }
 
+// The most a single read asks for by id, the size of the largest page.
+const MAX_RECIPIENTS_PER_READ = 100;
+
 export const recipients = {
   // A label already on the mandate, in any case, is refused, 23505, and so is
   // a recipient ref already on it. A mandate outside the transaction's project
@@ -100,6 +103,23 @@ export const recipients = {
       .where('id', '=', id)
       .executeTakeFirst();
     return row === undefined ? undefined : toRecipient(row);
+  },
+
+  // Several at once, in no particular order, so a batch of payouts reads its
+  // recipients in one query. An id the transaction cannot see is left out.
+  getMany: async (db: Tx, ids: readonly string[]): Promise<Recipient[]> => {
+    if (ids.length === 0) return [];
+    if (ids.length > MAX_RECIPIENTS_PER_READ) {
+      throw new PageRequestError(
+        `ask for at most ${String(MAX_RECIPIENTS_PER_READ)} recipients at a time`,
+      );
+    }
+    const rows = await db
+      .selectFrom('ujira.recipients')
+      .select(recipientColumns)
+      .where('id', 'in', [...ids])
+      .execute();
+    return rows.map(toRecipient);
   },
 
   // Every recipient of the transaction's project, whichever mandate, in key order.
@@ -354,9 +374,6 @@ function toPayoutMethod(row: {
     createdAt: row.created_at,
   };
 }
-
-// The most a single read asks for by id, the size of the largest page.
-const MAX_RECIPIENTS_PER_READ = 100;
 
 export const payoutMethods = {
   // A destination that needs a memo is refused here, before any row, because

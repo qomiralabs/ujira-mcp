@@ -326,6 +326,12 @@ const cases: Record<string, () => Promise<void>> = {
       expect(await asA(async (tx) => recipients.get(tx, other.recipientId))).toBeUndefined();
     }
   },
+  'recipients.getMany': async () => {
+    const found = await asA(async (tx) =>
+      recipients.getMany(tx, [a.first.recipientId, ...foreign().map((other) => other.recipientId)]),
+    );
+    expect(found.map((recipient) => recipient.id)).toEqual([a.first.recipientId]);
+  },
   'recipients.listInProject': async () => {
     const own = await asA(async (tx) => recipients.listInProject(tx, { limit: 100 }));
     const ids = own.items.map((recipient) => recipient.id);

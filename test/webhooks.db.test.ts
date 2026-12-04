@@ -77,7 +77,13 @@ beforeAll(async () => {
   database = await createTestDatabase(adminUrl, import.meta.url);
   fixture = await queueFixture(database);
   db = databaseAsServiceRoles(roleUrls, database, 4);
-  service = createWebhookService({ store: postgresWebhookStore(db), sealer, resolver: publicHost });
+  service = createWebhookService({
+    store: postgresWebhookStore(db),
+    sealer,
+    resolver: publicHost,
+    // Every test here adds endpoints to the one project, past the cap a project has.
+    maxEndpoints: 1000,
+  });
   const tenant = await fixture.tenant('Webhooks');
   world = await payoutWorld(db, tenant);
   caller = { ...tenant, actor: { kind: 'token', id: randomUUID() } };
@@ -317,7 +323,8 @@ describe('deliveries', () => {
         'webhook.deliver': webhookDeliveryHandler({
           store: postgresDeliveryStore(db),
           sealer,
-          sender: scriptedSender([down]).sender,
+          // Every answer fails, whichever waiting dispatch the runner takes first.
+          sender: { send: () => Promise.resolve(down) },
           log: () => undefined,
         }),
       },

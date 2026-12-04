@@ -338,20 +338,32 @@ describe('roles on Postgres', () => {
       for (const [method, path, status] of checks) {
         const answer = await call(method, path, {
           cookie: someone.cookie,
-          project: org.second.projectId,
+          project: org.first.projectId,
         });
         expect(answer.status, `${role} ${path}`).toBe(status);
       }
+      // Added from the first project, a member below admin opens that one
+      // alone; an admin opens every project of the principal.
+      const below = role !== 'admin';
+      const other = await call('GET', '/v1/probe', {
+        cookie: someone.cookie,
+        project: org.second.projectId,
+      });
+      expect(other.status, `${role} other project`).toBe(below ? 404 : 200);
       const created = await call('POST', '/v1/projects', {
         cookie: someone.cookie,
         body: { principalId: org.principalId, name: `${role} project` },
       });
       expect(created.status, `${role} createProject`).toBe(expected.createProject);
-      // Every member sees every project of the principal, whatever the role.
       const listed = projectsOf(await call('GET', '/v1/projects', { cookie: someone.cookie }));
-      expect(listed.map((p) => p.id)).toEqual(
-        expect.arrayContaining([org.first.projectId, org.second.projectId]),
-      );
+      if (below) {
+        expect(listed.map((p) => p.id)).toEqual([org.first.projectId]);
+      } else {
+        // The admin also sees the project it just made.
+        expect(listed.map((p) => p.id)).toEqual(
+          expect.arrayContaining([org.first.projectId, org.second.projectId]),
+        );
+      }
     },
   );
 

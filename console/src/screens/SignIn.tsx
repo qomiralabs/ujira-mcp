@@ -483,6 +483,47 @@ export function NameOrganisation({
   );
 }
 
+/** Signed in with an invitation link open: join that organisation, or go on without it. */
+export function JoinTeam({
+  onJoin,
+  onSkip,
+  onSignOut,
+}: {
+  onJoin: () => Promise<void>;
+  onSkip: () => void;
+  onSignOut: () => Promise<void>;
+}) {
+  const join = useAction(onJoin);
+  return (
+    <AuthFrame
+      title="Join a team"
+      lede="Someone invited this wallet into their organisation on UJIRA. The link works once."
+      focusKey="invited"
+    >
+      <div className="actions">
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => void join.run()}
+          disabled={join.busy}
+        >
+          {join.busy ? <Spinner /> : null}
+          Join
+        </button>
+        <button type="button" className="btn" onClick={onSkip} disabled={join.busy}>
+          Not now
+        </button>
+      </div>
+      {join.error === null ? null : (
+        <p className="error-text" role="alert">
+          {join.error}
+        </p>
+      )}
+      <SignOutLink onSignOut={onSignOut} />
+    </AuthFrame>
+  );
+}
+
 /** Signed in, with an organisation but no project: one to make, and nothing else. */
 export function FirstProject({
   principalName,

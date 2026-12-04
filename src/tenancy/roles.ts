@@ -26,6 +26,19 @@ const ROLE_PERMISSIONS: Readonly<Record<MemberRole, ReadonlySet<Permission>>> = 
   viewer: new Set<Permission>(['read']),
 };
 
+/** Every role, highest first, as screens list them. */
+export const MEMBER_ROLES: readonly MemberRole[] = ['owner', 'admin', 'developer', 'viewer'];
+
+// How far up a role sits. Someone may only hand out a role at or below their
+// own, and only change or remove someone at or below their own, so an admin
+// can never make an owner or touch one.
+const ROLE_RANK: Readonly<Record<MemberRole, number>> = {
+  owner: 4,
+  admin: 3,
+  developer: 2,
+  viewer: 1,
+};
+
 function knownRole(role: string): role is MemberRole {
   return Object.hasOwn(ROLE_PERMISSIONS, role);
 }
@@ -33,4 +46,22 @@ function knownRole(role: string): role is MemberRole {
 /** Whether a member with this role may do this. False for a role this code does not know. */
 export function can(role: string, permission: Permission): boolean {
   return knownRole(role) && ROLE_PERMISSIONS[role].has(permission);
+}
+
+/** The role as this code knows it, or undefined. */
+export function memberRoleOf(role: string): MemberRole | undefined {
+  return knownRole(role) ? role : undefined;
+}
+
+/**
+ * Whether someone holding `actor` may give `target` to a person, or act on a
+ * person who holds it. False whenever either role is unknown.
+ */
+export function reaches(actor: string, target: string): boolean {
+  return knownRole(actor) && knownRole(target) && ROLE_RANK[actor] >= ROLE_RANK[target];
+}
+
+/** Owners and admins open every project; anyone below opens only the ones listed for them. */
+export function seesEveryProject(role: string): boolean {
+  return role === 'owner' || role === 'admin';
 }

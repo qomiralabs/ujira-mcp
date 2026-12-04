@@ -132,6 +132,31 @@ export interface SessionsTable {
   readonly revoked_at: Date | null;
   readonly revoked_reason: string | null;
   readonly created_at: Generated<Date>;
+  readonly stepped_up_at: Date | null;
+}
+
+export interface MemberProjectsTable {
+  readonly principal_id: string;
+  readonly project_id: string;
+  readonly member_id: string;
+  readonly granted_by: string | null;
+  readonly created_at: Generated<Date>;
+}
+
+export interface MemberInvitationsTable {
+  readonly principal_id: string;
+  readonly id: Generated<string>;
+  readonly project_id: string;
+  readonly wallet_address: string;
+  readonly role: string;
+  readonly project_ids: ColumnType<string[], string[] | undefined, string[]>;
+  readonly token_sha256: Buffer;
+  readonly invited_by: string;
+  readonly expires_at: Timestamp;
+  readonly accepted_at: NullableTimestamp;
+  readonly accepted_member_id: string | null;
+  readonly revoked_at: NullableTimestamp;
+  readonly created_at: DefaultTimestamp;
 }
 
 export interface AuditMetadataKeysTable {
@@ -592,6 +617,8 @@ export interface Schema {
   'ujira.rate_limit_buckets': RateLimitBucketsTable;
   'ujira.auth_challenges': AuthChallengesTable;
   'ujira.sessions': SessionsTable;
+  'ujira.member_projects': MemberProjectsTable;
+  'ujira.member_invitations': MemberInvitationsTable;
   'ujira.audit_metadata_keys': AuditMetadataKeysTable;
   'ujira.audit_heads': AuditHeadsTable;
   'ujira.audit_log': AuditLogTable;
@@ -689,6 +716,29 @@ export const SCHEMA_COLUMNS = {
     absolute_expires_at: true,
     revoked_at: true,
     revoked_reason: true,
+    created_at: true,
+    stepped_up_at: true,
+  },
+  'ujira.member_projects': {
+    principal_id: true,
+    project_id: true,
+    member_id: true,
+    granted_by: true,
+    created_at: true,
+  },
+  'ujira.member_invitations': {
+    principal_id: true,
+    id: true,
+    project_id: true,
+    wallet_address: true,
+    role: true,
+    project_ids: true,
+    token_sha256: true,
+    invited_by: true,
+    expires_at: true,
+    accepted_at: true,
+    accepted_member_id: true,
+    revoked_at: true,
     created_at: true,
   },
   'ujira.audit_metadata_keys': { key: true },

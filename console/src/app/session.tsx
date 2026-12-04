@@ -27,10 +27,12 @@ import {
   type Project,
   type SessionInfo,
 } from '../lib/auth';
+import { inviteTokenFromHash, type TeamApi } from '../lib/team';
 import { rememberWallet, type Wallet } from '../lib/wallet';
 import {
   AuthFrame,
   FirstProject,
+  JoinTeam,
   NameOrganisation,
   SessionProblem,
   SignInScreen,
@@ -62,6 +64,7 @@ type Phase =
   | { readonly kind: 'checking' }
   | { readonly kind: 'check-failed'; readonly error: string }
   | { readonly kind: 'signed-out'; readonly notice: string | null }
+  | { readonly kind: 'invited'; readonly info: SessionInfo; readonly token: string }
   | { readonly kind: 'naming'; readonly info: SessionInfo }
   | { readonly kind: 'loading-projects'; readonly info: SessionInfo }
   | { readonly kind: 'projects-failed'; readonly info: SessionInfo; readonly error: string }
@@ -75,7 +78,21 @@ type Phase =
 
 const ENDED = 'Your session has ended. Sign in again.';
 
-export function SessionGate({ auth, children }: { auth: AuthApi; children: ReactNode }) {
+/** Takes the invitation secret out of the address bar, so it is not kept or shared. */
+function forgetInviteLink(): void {
+  history.replaceState(null, '', `${location.pathname}${location.search}`);
+}
+
+export function SessionGate({
+  auth,
+  team,
+  children,
+}: {
+  auth: AuthApi;
+  /** Accepts an invitation link the person opened; without it the link is ignored. */
+  team?: TeamApi;
+  children: ReactNode;
+}) {
   const { setWallet, notify } = useApp();
   const [phase, setPhase] = useState<Phase>({ kind: 'checking' });
   // A new session gets a fresh tree, so nothing loaded for the last one survives.
@@ -139,10 +156,14 @@ export function SessionGate({ auth, children }: { auth: AuthApi; children: React
 
   const enter = useCallback(
     (info: SessionInfo) => {
-      if (info.principals.length === 0) set({ kind: 'naming', info });
+      // An invitation comes first: joining may be how this wallet gets its
+      // first organisation at all.
+      const token = team === undefined ? null : inviteTokenFromHash(location.hash);
+      if (token !== null) set({ kind: 'invited', info, token });
+      else if (info.principals.length === 0) set({ kind: 'naming', info });
       else void loadProjects(info);
     },
-    [loadProjects, set],
+    [loadProjects, set, team],
   );
 
   const check = useCallback(async () => {
@@ -290,6 +311,28 @@ export function SessionGate({ auth, children }: { auth: AuthApi; children: React
       );
     case 'signed-out':
       return <SignInScreen auth={auth} notice={phase.notice} onSignedIn={signedIn} />;
+    case 'invited':
+      return (
+        <JoinTeam
+          onJoin={async () => {
+            if (team === undefined) return;
+            try {
+              const joined = await team.accept(phase.token);
+              forgetInviteLink();
+              notify(`You joined ${joined.name === '' ? 'the organisation' : joined.name}`);
+              void check();
+            } catch (error) {
+              if (isSessionInvalid(error)) set({ kind: 'signed-out', notice: ENDED });
+              throw error;
+            }
+          }}
+          onSkip={() => {
+            forgetInviteLink();
+            enter(phase.info);
+          }}
+          onSignOut={signOut}
+        />
+      );
     case 'naming':
       return (
         <NameOrganisation

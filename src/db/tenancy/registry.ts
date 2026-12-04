@@ -17,6 +17,7 @@ import { feeSponsorships } from '../repositories/fee-sponsorships.js';
 import { idempotencyKeys } from '../repositories/idempotency.js';
 import { jobs, payoutJobQueue } from '../repositories/jobs.js';
 import { mandates } from '../repositories/mandates.js';
+import { memberAccess, memberInvitations } from '../repositories/memberships.js';
 import { outbox, webhookDeliveries, webhookEndpoints } from '../repositories/outbox.js';
 import { unwiredJobQueue } from '../repositories/payout-jobs.js';
 import { payoutStats } from '../repositories/payout-stats.js';
@@ -37,6 +38,7 @@ import type { Repositories } from '../testing/cross-tenant.js';
 // Each matrix by the file it runs in, src/db/tenancy/<name>.test.ts.
 export const CROSS_TENANT_SUITES = {
   tenancy: { principals, projects, members, apiTokens },
+  memberships: { memberAccess, memberInvitations },
   records: { audit, feeSponsorships, idempotencyKeys, outbox, webhookEndpoints, webhookDeliveries },
   domain: { agentKeys, mandates, recipients, recipientPii, payoutMethods, signingRequests },
   payouts: { payouts, payoutLegs, receipts, receiptSeals, payoutViews, payoutStats },
@@ -75,6 +77,8 @@ export const OUTSIDE_TENANCY: Readonly<Record<string, string>> = {
   'sessions#authChallenges':
     'the sealed table ujira.auth_challenges, issued before anyone is known',
   'sessions#sessions': 'the sealed table ujira.sessions, which resolves to a tenant',
+  'memberships#invitationAcceptance':
+    'accepts an invitation for a person who is not a member yet, in db.unscoped(), through one definer function bound to their live session',
   'sessions#authRetention': 'prunes the two sealed sign in tables, which hold no tenant rows',
   'console-store#consoleTenants':
     'finds or makes the tenant of a console wallet or mandate, in db.unscoped(), through definer functions, before any tenant is known',

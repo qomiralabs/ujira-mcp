@@ -15,6 +15,7 @@ import {
   type Database,
 } from '../db/index.js';
 import type { SignInStore } from './sign-in.js';
+import type { StepUpStore } from './step-up.js';
 
 export function postgresSignInStore(db: Database): SignInStore {
   return {
@@ -39,5 +40,20 @@ export function postgresSignInStore(db: Database): SignInStore {
     revokeSession: (tokenSha256, reason) =>
       db.unscoped((tx) => sessions.revoke(tx, tokenSha256, reason)),
     recordSecurityEvent: (kind) => db.unscoped((tx) => securityEvents.record(tx, { kind })),
+  };
+}
+
+/** Step up on the same challenge table and sessions as sign in. */
+export function postgresStepUpStore(db: Database): StepUpStore {
+  const signIn = postgresSignInStore(db);
+  return {
+    takeTokens: (buckets) => signIn.takeTokens(buckets),
+    createChallenge: (input) => signIn.createChallenge(input),
+    consumeChallenge: (challengeId, walletAddress) =>
+      signIn.consumeChallenge(challengeId, walletAddress),
+    markSteppedUp: (tokenSha256) => db.unscoped((tx) => sessions.stepUp(tx, tokenSha256)),
+    steppedUpWithin: (tokenSha256, seconds) =>
+      db.unscoped((tx) => sessions.steppedUpWithin(tx, tokenSha256, seconds)),
+    recordSecurityEvent: (kind) => signIn.recordSecurityEvent(kind),
   };
 }

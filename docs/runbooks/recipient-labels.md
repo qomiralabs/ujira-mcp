@@ -1,6 +1,6 @@
 # Runbook: sealed recipient labels
 
-A recipient's label, the name the principal gave the person, is personal data. Since migration `1800000000051_recipient_label_sealed.sql` it is stored the way a recipient email is:
+A recipient's label, the name the principal gave the person, is personal data. Since migration `1800000000052_recipient_label_sealed.sql` it is stored the way a recipient email is:
 
 - `label_ciphertext` and `label_nonce`: the label sealed with AES-256-GCM under `UJIRA_KEY_ENCRYPTION_KEY`, bound to the recipient's principal, project and id, so a value copied to another row does not open.
 - `label_hash`: HMAC-SHA256 of the mandate id and the lower case label, under a key derived for each project from `UJIRA_LABEL_HASH_KEY`. Lookup by name and the rule that a name is used once per mandate, ignoring case, run on it (`recipients_label_hash_per_mandate`). The same name in two projects hashes to unrelated values.

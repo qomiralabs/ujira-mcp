@@ -318,6 +318,24 @@ export {
   type WalletChallenge,
 } from './repositories/wallet-challenges.js';
 export {
+  IDENTITY_FAILURE_REASONS,
+  identityProviderEvents,
+  identityTenants,
+  MAX_IDENTITY_RECIPIENTS_PER_READ,
+  recipientIdentities,
+  type IdentityAssurance,
+  type IdentityFailureReason,
+  type IdentityProvider,
+  type IdentityProviderEvent,
+  type IdentityStatus,
+  type IdentityTenant,
+  type NewIdentityProviderEvent,
+  type PendingIdentitySession,
+  type ProviderResultStatus,
+  type RecipientIdentity,
+  type RecipientIdentityUpdate,
+} from './repositories/recipient-identities.js';
+export {
   SECURITY_EVENT_KINDS,
   securityEventRetention,
   securityEvents,

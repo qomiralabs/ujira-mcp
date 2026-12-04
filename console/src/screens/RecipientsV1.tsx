@@ -33,6 +33,7 @@ import { ApiError, errorMessage, errorRequestId } from '../lib/api';
 import { mandateName, showsAction, statusOf } from '../lib/mandateV1';
 import {
   DEFAULT_INVITE_SECONDS,
+  identityWord,
   INVITE_LIFETIMES,
   inviteLink,
   inviteState,
@@ -107,13 +108,14 @@ function RecipientRow({
   onOpen: (id: string) => void;
 }) {
   const word = recipientWord(r);
+  const verified = identityWord(r).verified;
   return (
     <li>
       <button
         type="button"
         className="rrow"
         data-recipient={r.id}
-        aria-label={`Open ${r.label}, ${word.label}`}
+        aria-label={`Open ${r.label}, ${word.label}${verified ? ', identity verified' : ''}`}
         onClick={() => {
           onOpen(r.id);
         }}
@@ -121,7 +123,14 @@ function RecipientRow({
         <span className="avatar" aria-hidden="true">
           {initial(r.label)}
         </span>
-        <strong className="rrow-name">{r.label}</strong>
+        <strong className="rrow-name">
+          {r.label}
+          {verified ? (
+            <span className="rrow-verified" title="Identity verified with Self">
+              <Icon name="check" size={14} />
+            </span>
+          ) : null}
+        </strong>
         <span className={r.address === null ? 'rrow-address muted' : 'rrow-address mono'}>
           {r.address ?? 'No wallet'}
         </span>
@@ -543,6 +552,7 @@ function SheetBody({
   onCheck: () => void;
 }) {
   const word = recipientWord(r);
+  const identity = identityWord(r);
   return (
     <>
       <div className="sheet-hero">
@@ -569,6 +579,21 @@ function SheetBody({
         <div>
           <dt>Wallet</dt>
           <dd className={r.address === null ? 'muted' : 'mono'}>{r.address ?? 'None yet'}</dd>
+        </div>
+        <div>
+          <dt>Identity</dt>
+          <dd>
+            {identity.soon ? (
+              <span className="soon-inline">
+                {identity.text} <SoonTag />
+              </span>
+            ) : (
+              <span className={identity.verified ? 'identity-verified' : 'muted'}>
+                {identity.verified ? <Icon name="check" size={14} /> : null}
+                {identity.text}
+              </span>
+            )}
+          </dd>
         </div>
         <div>
           <dt>Mandate</dt>

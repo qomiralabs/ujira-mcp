@@ -7,6 +7,7 @@ import {
   DEFAULT_INVITE_SECONDS,
   INVITE_LIFETIMES,
   emailProblem,
+  identityWord,
   inviteLink,
   inviteState,
   recipientLabelProblem,
@@ -22,6 +23,42 @@ const STATUSES = [
   'no_trustline',
   'unchecked',
 ] as const;
+
+describe('identity words', () => {
+  const id = (status: string, reason: string | null = null, expiresAt: string | null = null) => ({
+    identity: { status, reason, expiresAt },
+  });
+
+  it('says Self is coming while it is off, and on an older server that sends nothing', () => {
+    expect(identityWord(id('off'))).toEqual({
+      text: 'Identity check with Self',
+      verified: false,
+      soon: true,
+    });
+    expect(identityWord({ identity: undefined }).soon).toBe(true);
+  });
+
+  it('marks only a verification that counts, with the day it ends', () => {
+    const verified = identityWord(id('verified', null, '2027-12-04T10:00:00.000Z'));
+    expect(verified.verified).toBe(true);
+    expect(verified.text).toMatch(/^Verified with Self until .*2027/);
+    expect(identityWord(id('verified')).text).toBe('Verified with Self');
+    for (const status of ['none', 'pending', 'expired', 'rejected', 'later']) {
+      expect(identityWord(id(status)).verified, status).toBe(false);
+    }
+  });
+
+  it('says why a person was not accepted, and an honest word for a status it does not know', () => {
+    expect(identityWord(id('rejected', 'duplicate_person')).text).toBe(
+      'Already verified as another recipient',
+    );
+    expect(identityWord(id('rejected', 'invalid')).text).toBe('Self could not verify them');
+    expect(identityWord(id('pending')).text).toBe('Checking with Self');
+    expect(identityWord(id('expired')).text).toBe('Self check expired');
+    expect(identityWord(id('none')).text).toBe('Not verified');
+    expect(identityWord(id('later')).text).toBe('Unknown');
+  });
+});
 
 describe('recipient words', () => {
   it('gives every status a word, and every one that cannot be paid a reason and a fix', () => {

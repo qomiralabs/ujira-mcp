@@ -31,6 +31,9 @@ describe('error codes', () => {
       INVALID_REQUEST: 400,
       IDEMPOTENCY_KEY_REQUIRED: 400,
       IDEMPOTENCY_KEY_INVALID: 400,
+      WEBHOOK_SIGNATURE_INVALID: 400,
+      WEBHOOK_PAYLOAD_INVALID: 400,
+      WEBHOOK_REJECTED: 400,
       TOKEN_MALFORMED: 401,
       TOKEN_INVALID: 401,
       TOKEN_ENVIRONMENT_MISMATCH: 401,
@@ -69,7 +72,7 @@ describe('error codes', () => {
       CHAIN_UNAVAILABLE: 503,
       DB_UNAVAILABLE: 503,
     });
-    expect(API_ERROR_CODES).toHaveLength(40);
+    expect(API_ERROR_CODES).toHaveLength(43);
     expect(new ApiError('RATE_LIMITED', 'slow down').status).toBe(429);
   });
 

@@ -23,7 +23,7 @@ import {
   type RecipientService,
   type RecipientView,
 } from '../../payouts/recipients.js';
-import type { StoredSigningRequest } from '../../db/index.js';
+import type { RecipientIdentity, StoredSigningRequest } from '../../db/index.js';
 import type { V1Context } from '../context.js';
 import { decodeCursor, encodeCursor } from '../cursor.js';
 import { ApiError } from '../errors.js';
@@ -42,6 +42,9 @@ export interface RecipientRouteOptions {
   // Throws the matching ApiError (TOKEN_INVALID, SESSION_INVALID, FORBIDDEN,
   // ORIGIN_NOT_ALLOWED) when the caller may not do this.
   readonly authenticate: (c: V1Context, access: RecipientAccess) => Promise<ProjectContext>;
+  /** Whether Self verification runs here; off until its account exists. */
+  readonly selfVerification?: boolean;
+  readonly now?: () => Date;
 }
 
 export const DEFAULT_PAGE_SIZE = 50;
@@ -92,6 +95,19 @@ const payStatusSchema = z.enum([
   'unchecked',
 ]);
 
+// Who the person is, as Self proved it, never what it proved. off: Self does
+// not run here yet. none: no verification was started. rejected carries why:
+// Self refused the proof, or the person is already verified as another of
+// the principal's recipients.
+const identitySchema = z
+  .object({
+    provider: z.literal('self'),
+    status: z.enum(['off', 'none', 'pending', 'verified', 'expired', 'rejected']),
+    reason: z.enum(['invalid', 'duplicate_person']).nullable(),
+    expiresAt: z.iso.datetime().nullable(),
+  })
+  .strict();
+
 const recipientShape = {
   id: z.uuid(),
   mandateId: z.uuid(),
@@ -101,6 +117,7 @@ const recipientShape = {
   // active means a payout can go to this recipient now; anything else says why not.
   status: payStatusSchema,
   payable: z.boolean(),
+  identity: identitySchema,
   createdAt: z.iso.datetime(),
 };
 
@@ -121,7 +138,36 @@ const signingRequestSchema = z
   })
   .strict();
 
-function recipientWire(view: RecipientView): z.input<typeof recipientSchema> {
+export function identityWire(
+  row: RecipientIdentity | undefined,
+  selfOn: boolean,
+  now: Date,
+): z.input<typeof identitySchema> {
+  const none = { provider: 'self', reason: null, expiresAt: null } as const;
+  if (row === undefined) return { ...none, status: selfOn ? 'none' : 'off' };
+  switch (row.status) {
+    case 'verified':
+      return {
+        ...none,
+        status: row.expiresAt !== null && row.expiresAt > now ? 'verified' : 'expired',
+        expiresAt: row.expiresAt?.toISOString() ?? null,
+      };
+    case 'rejected':
+      return {
+        ...none,
+        status: 'rejected',
+        reason: row.failureReason === 'duplicate_person' ? 'duplicate_person' : 'invalid',
+      };
+    case 'pending':
+      return { ...none, status: 'pending' };
+  }
+}
+
+function recipientWire(
+  view: RecipientView,
+  selfOn: boolean,
+  now: Date,
+): z.input<typeof recipientSchema> {
   return {
     id: view.recipient.id,
     mandateId: view.recipient.mandateId,
@@ -129,6 +175,7 @@ function recipientWire(view: RecipientView): z.input<typeof recipientSchema> {
     address: view.method === null ? null : maskAddress(view.method.destination),
     status: payStatus(view),
     payable: isPayable(view),
+    identity: identityWire(view.identity, selfOn, now),
     createdAt: view.recipient.createdAt.toISOString(),
   };
 }
@@ -199,6 +246,9 @@ async function answering<T>(work: () => Promise<T>): Promise<T> {
 }
 
 export function recipientRoutes(o: RecipientRouteOptions): Route[] {
+  const selfOn = o.selfVerification ?? false;
+  const now = o.now ?? (() => new Date());
+  const wire = (view: RecipientView) => recipientWire(view, selfOn, now());
   const create = defineRoute({
     method: 'post',
     path: '/v1/recipients',
@@ -228,7 +278,7 @@ export function recipientRoutes(o: RecipientRouteOptions): Route[] {
       const caller = await o.authenticate(c, { scope: 'recipients:write', write: true });
       const created = await answering(() => o.service.create(caller, body, c.get('requestId')));
       return {
-        recipient: recipientWire(created.view),
+        recipient: wire(created.view),
         signingRequest:
           created.signingRequest === null ? null : signingRequestWire(created.signingRequest),
       };
@@ -260,7 +310,7 @@ export function recipientRoutes(o: RecipientRouteOptions): Route[] {
         }),
       );
       return {
-        items: page.items.map(recipientWire),
+        items: page.items.map(wire),
         nextCursor: page.next === null ? null : encodeCursor({ after: page.next }),
       };
     },
@@ -280,7 +330,7 @@ export function recipientRoutes(o: RecipientRouteOptions): Route[] {
     handler: async ({ params }, c) => {
       const caller = await o.authenticate(c, { scope: 'recipients:read', write: false });
       const detail = await answering(() => o.service.get(caller, params.id, c.get('requestId')));
-      return { recipient: { ...recipientWire(detail), email: detail.email } };
+      return { recipient: { ...wire(detail), email: detail.email } };
     },
   });
 

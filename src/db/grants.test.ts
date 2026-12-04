@@ -134,6 +134,10 @@ describe('grants on ujira', () => {
         'relation signing_requests SELECT',
         'relation wallet_challenges INSERT',
         'relation wallet_challenges SELECT',
+        'relation recipient_identities INSERT',
+        'relation recipient_identities SELECT',
+        'relation identity_provider_events INSERT',
+        'relation identity_provider_events SELECT',
         'relation audit_heads SELECT',
         'relation audit_log INSERT',
         'relation audit_log SELECT',
@@ -300,6 +304,61 @@ describe('grants on ujira', () => {
       'ujira_app UPDATE wallet_challenges.consumed_at',
       'ujira_app UPDATE wallet_challenges.proof_sha256',
       'ujira_app UPDATE wallet_challenges.proven_at',
+    ]);
+  });
+
+  it('lets the app change only the result on a recipient identity, and never a provider delivery', async () => {
+    const columns = await client.query<{ grant: string }>(
+      `select format('%s %s %s.%s', grantee, privilege_type, table_name, column_name) as grant
+         from information_schema.column_privileges
+        where table_schema = 'ujira'
+          and table_name in ('recipient_identities', 'identity_provider_events')
+          and grantee in ('ujira_app', 'ujira_worker', 'ujira_reader')
+          and privilege_type = 'UPDATE'`,
+    );
+    expect(columns.rows.map((row) => row.grant).sort()).toEqual(
+      [
+        'assurance',
+        'expires_at',
+        'failure_reason',
+        'flow_ref',
+        'last_checked_at',
+        'nullifier_hmac',
+        'pending_session_expires_at',
+        'pending_session_id',
+        'pending_session_url',
+        'provider_ref',
+        'provider_status',
+        'raw_sha256',
+        'status',
+      ].map((column) => `ujira_app UPDATE recipient_identities.${column}`),
+    );
+  });
+
+  // The lookup a Self result needs before any tenant is known runs as the
+  // token role, which must learn no more of a row than whose it is.
+  it('lets the token role read only the id, the tenant and the provider of a recipient identity', async () => {
+    const all = await grants();
+    expect(
+      all.filter(
+        (grant) =>
+          grant.grantee === 'ujira_fn_tokens' &&
+          (grant.object === 'relation recipient_identities' ||
+            grant.object === 'relation identity_provider_events'),
+      ),
+    ).toEqual([]);
+    const columns = await client.query<{ grant: string }>(
+      `select format('%s %s %s.%s', grantee, privilege_type, table_name, column_name) as grant
+         from information_schema.column_privileges
+        where table_schema = 'ujira'
+          and table_name in ('recipient_identities', 'identity_provider_events')
+          and grantee = 'ujira_fn_tokens'`,
+    );
+    expect(columns.rows.map((row) => row.grant).sort()).toEqual([
+      'ujira_fn_tokens SELECT recipient_identities.id',
+      'ujira_fn_tokens SELECT recipient_identities.principal_id',
+      'ujira_fn_tokens SELECT recipient_identities.project_id',
+      'ujira_fn_tokens SELECT recipient_identities.provider',
     ]);
   });
 
@@ -520,6 +579,7 @@ describe('grants on ujira', () => {
         'function ujira.embed_session_resolve(bytea)',
         'function ujira.fee_sponsor_shared_lock(text,date)',
         'function ujira.principal_project_count()',
+        'function ujira.recipient_identity_resolve(uuid)',
         'function ujira.session_create(bytea,text,integer,integer)',
         'function ujira.session_principals(bytea)',
         'function ujira.session_projects(bytea)',
@@ -687,6 +747,7 @@ describe('roles', () => {
       'ujira.idempotency_keys_delete_expired(integer)': 'ujira_retention',
       'ujira.principal_project_count()': 'ujira_fn_caps',
       'ujira.rate_limit_buckets_delete_refilled(integer)': 'ujira_retention',
+      'ujira.recipient_identity_resolve(uuid)': 'ujira_fn_tokens',
       'ujira.reconcile_targets(integer,timestamp with time zone,uuid,integer)':
         'ujira_fn_reconcile',
       'ujira.session_create(bytea,text,integer,integer)': 'ujira_fn_sessions',

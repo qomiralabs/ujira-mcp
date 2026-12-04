@@ -361,6 +361,20 @@ Each principal may use the sponsor up to a daily cap, counted across all of its 
 
 `UJIRA_TESTNET=1 UJIRA_FEE_SPONSOR_KEY_FILE=... npx vitest run test/fee-sponsorship.testnet.test.ts` makes a principal that holds only its reserve and has it sign a mandate create, sent with the sponsor paying.
 
+#### Self verification
+
+A recipient can prove who they are with Self Pre-KYC: an adult, OFAC screened, with nothing revealed to UJIRA. Self posts each result to `POST /v1/identity/self-webhook`, signed over the exact bytes it sent in the `self-signature` header (`t=<time>,v1=<HMAC-SHA256 of "<time>.<body>">`, refused more than 5 minutes either side of now). A genuine result is answered 200 with what it changed (`applied`, `duplicate`, `stale` or `ignored`); a bad signature, a body that is not a result, or a result for another environment or flow is answered 400 `WEBHOOK_SIGNATURE_INVALID`, `WEBHOOK_PAYLOAD_INVALID` or `WEBHOOK_REJECTED`. A replay changes nothing. Only references, statuses, a SHA-256 of the body and an HMAC of the nullifier are kept; the proof and any personal value are discarded. One person verified as a second recipient of the same principal, in any of its projects, is rejected as `duplicate_person`, written to the audit log and logged as `event=identity_duplicate_person`. Self out of credits logs `event=self_credits_exhausted`. Recipients carry `identity` on `/v1/recipients`, and the dashboard marks a verified one.
+
+Self is off until all of these are set; with none set the webhook answers 404 and the dashboard says Self is coming. Half a configuration stops the server at start. The signature scheme and the payload fields are provisional until deliveries recorded from the Self account confirm them; Self's own verifier plugs in behind the same interface if they differ. Starting a session (the recipient's step in the widget) is built but not served until Self's session API can be called.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `UJIRA_SELF_FLOW_ID`, `UJIRA_SELF_FLOW_VERSION` | none | The Self Pre-KYC flow results must name. |
+| `UJIRA_SELF_WEBHOOK_SECRET` | none | Self's webhook secret, at least 32 bytes in base64. Two, separated by a comma, while one is rotated. |
+| `UJIRA_SELF_NULLIFIER_KEY` | none | At least 32 random bytes in base64 (`openssl rand -base64 32`). Keys the HMAC of each nullifier. Its own secret, so rotating the key encryption key does not make a verified person look new; never change it once results are stored. |
+| `UJIRA_SELF_ENVIRONMENT` | `test` | `test` on testnet, `live` only on pubnet; anything else stops the server. |
+| `UJIRA_SELF_EXCLUDED_COUNTRIES` | none | Comma separated ISO country codes the flow excludes. |
+
 Every page of the product is served from this one server:
 
 | Path | Serves |

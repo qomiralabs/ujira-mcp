@@ -352,6 +352,75 @@ export function defineIdempotentRoute<
   return buildRoute(d, d.idempotency, (input, c) => d.handler(input as Input, c));
 }
 
+/** What a raw body route's handler gets: the bytes as sent, and the headers. */
+export interface RawRequest {
+  readonly rawBody: Buffer;
+  /** Header names in lower case. */
+  readonly headers: Readonly<Record<string, string>>;
+}
+
+export interface RawRouteDefinition<R extends z.ZodType> {
+  readonly path: string;
+  readonly operationId: string;
+  readonly summary: string;
+  readonly description?: string;
+  readonly tags?: readonly string[];
+  /** What the body is, for the OpenAPI document only. Nothing parses it before the handler. */
+  readonly body: z.ZodType;
+  readonly response: R;
+  readonly responseDescription?: string;
+  readonly errors?: readonly ApiErrorCode[];
+  readonly handler: (input: RawRequest, c: V1Context) => Promise<z.input<R>>;
+}
+
+/**
+ * A POST whose handler reads the body as the exact bytes the caller sent,
+ * within the body limit, with the headers: a signed webhook, whose signature
+ * covers those bytes and not any JSON that parses the same. The route itself
+ * neither parses nor validates the body, so nothing can reformat it first.
+ * The answer is still checked against the response schema.
+ */
+export function defineRawRoute<R extends z.ZodType = z.ZodType>(d: RawRouteDefinition<R>): Route {
+  checkDefinition({
+    path: d.path,
+    operationId: d.operationId,
+    params: undefined,
+    method: 'post',
+    body: d.body,
+    idempotent: false,
+  });
+
+  async function run(c: V1Context): Promise<Response> {
+    const rawBody = await readBodyBytes(c.req.raw);
+    const headers: Record<string, string> = {};
+    c.req.raw.headers.forEach((value, name) => {
+      headers[name.toLowerCase()] = value;
+    });
+    const out = await d.handler({ rawBody, headers }, c);
+    const checked = d.response.safeParse(out);
+    if (!checked.success) throw new ResponseSchemaError(d.operationId);
+    return send(c, { status: 200, body: JSON.stringify(checked.data) }, false);
+  }
+
+  return {
+    method: 'post',
+    path: d.path,
+    operationId: d.operationId,
+    summary: d.summary,
+    description: d.description,
+    tags: d.tags ?? [],
+    status: 200,
+    errors: d.errors ?? [],
+    body: d.body,
+    query: undefined,
+    params: undefined,
+    response: d.response,
+    responseDescription: d.responseDescription ?? 'OK',
+    idempotent: false,
+    run,
+  };
+}
+
 export interface TextRouteDefinition<Q extends AnyObject, P extends AnyObject> {
   readonly path: string;
   readonly operationId: string;

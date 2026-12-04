@@ -334,6 +334,41 @@ export interface WalletChallengesTable {
   readonly created_at: Generated<Date>;
 }
 
+export interface RecipientIdentitiesTable {
+  readonly principal_id: string;
+  readonly project_id: string;
+  readonly id: Generated<string>;
+  readonly recipient_id: string;
+  readonly provider: string;
+  readonly status: Generated<string>;
+  readonly assurance: Generated<string>;
+  readonly expires_at: NullableTimestamp;
+  readonly provider_ref: string | null;
+  readonly provider_status: string | null;
+  readonly flow_ref: string | null;
+  readonly nullifier_hmac: Buffer | null;
+  readonly pending_session_id: string | null;
+  readonly pending_session_url: string | null;
+  readonly pending_session_expires_at: NullableTimestamp;
+  readonly failure_reason: string | null;
+  readonly raw_sha256: Buffer | null;
+  readonly last_checked_at: NullableTimestamp;
+  readonly created_at: Generated<Date>;
+  readonly updated_at: Generated<Date>;
+}
+
+export interface IdentityProviderEventsTable {
+  readonly principal_id: string;
+  readonly project_id: string;
+  readonly id: Generated<string>;
+  readonly identity_id: string;
+  readonly provider: string;
+  readonly provider_account: string;
+  readonly event_key: string;
+  readonly raw_sha256: Buffer;
+  readonly received_at: Generated<Date>;
+}
+
 // A date reads back as a Date at local midnight, so the repository casts the
 // day to text in its queries and never reads this column raw.
 type Day = ColumnType<Date, string, string>;
@@ -542,6 +577,8 @@ export interface Schema {
   'ujira.embed_sessions': EmbedSessionsTable;
   'ujira.embed_settings': EmbedSettingsTable;
   'ujira.wallet_challenges': WalletChallengesTable;
+  'ujira.recipient_identities': RecipientIdentitiesTable;
+  'ujira.identity_provider_events': IdentityProviderEventsTable;
   'ujira.payouts': PayoutsTable;
   'ujira.payout_legs': PayoutLegsTable;
   'ujira.receipts': ReceiptsTable;
@@ -793,6 +830,39 @@ export const SCHEMA_COLUMNS = {
     proven_at: true,
     accepted_at: true,
     created_at: true,
+  },
+  'ujira.recipient_identities': {
+    principal_id: true,
+    project_id: true,
+    id: true,
+    recipient_id: true,
+    provider: true,
+    status: true,
+    assurance: true,
+    expires_at: true,
+    provider_ref: true,
+    provider_status: true,
+    flow_ref: true,
+    nullifier_hmac: true,
+    pending_session_id: true,
+    pending_session_url: true,
+    pending_session_expires_at: true,
+    failure_reason: true,
+    raw_sha256: true,
+    last_checked_at: true,
+    created_at: true,
+    updated_at: true,
+  },
+  'ujira.identity_provider_events': {
+    principal_id: true,
+    project_id: true,
+    id: true,
+    identity_id: true,
+    provider: true,
+    provider_account: true,
+    event_key: true,
+    raw_sha256: true,
+    received_at: true,
   },
   'ujira.fee_sponsor_days': { principal_id: true, day: true, used_stroops: true },
   'ujira.fee_sponsorships': {

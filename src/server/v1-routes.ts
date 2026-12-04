@@ -39,6 +39,7 @@ import { payoutReadRoutes } from '../api/routes/payout-reads.js';
 import { payoutRoutes } from '../api/routes/payouts.js';
 import { receiptRoutes } from '../api/routes/receipts.js';
 import { recipientRoutes } from '../api/routes/recipients.js';
+import { selfWebhookRoutes } from '../api/routes/self-webhook.js';
 import { statsRoutes } from '../api/routes/stats.js';
 import { tenancyRoutes } from '../api/routes/tenancy.js';
 import { createApiKeyService } from '../auth/api-key-service.js';
@@ -57,6 +58,11 @@ import type { AgentAccounts } from '../chain/agent-accounts.js';
 import { TESTNET_USDC_CONTRACT } from '../chain/stellar/testnet.js';
 import { payoutJobQueue, type Database } from '../db/index.js';
 import { createEmbedOnboardingService, createEmbedSessionService } from '../identity/embed.js';
+import { loggedSelfAlerts } from '../identity/self/alerts.js';
+import type { SelfConfig } from '../identity/self/config.js';
+import { hmacSelfWebhookVerifier } from '../identity/self/signature.js';
+import { databaseSelfStore } from '../identity/self/store.js';
+import { createSelfWebhook } from '../identity/self/webhook.js';
 import { createWalletProofService } from '../identity/wallet-proof.js';
 import { databaseWalletProofStore } from '../identity/wallet-proof-store.js';
 import { createAgentKeyService, type AgentKeyService } from '../keys/agent-keys.js';
@@ -119,6 +125,15 @@ export interface V1RoutesOptions {
   readonly addressKey: Uint8Array;
   /** The budgets per key and per address; the defaults when left out. */
   readonly rateLimits?: RateLimitSettings;
+  /** Self verification, once its account exists; off when left out. */
+  readonly self?: SelfWiring;
+}
+
+export interface SelfWiring {
+  readonly config: SelfConfig;
+  readonly webhookSecrets: readonly Uint8Array[];
+  /** Keys the HMAC of each nullifier. The same on every instance, or one person would read as two. */
+  readonly nullifierKey: Uint8Array;
 }
 
 export interface V1Routes {
@@ -244,6 +259,27 @@ export function v1Routes(o: V1RoutesOptions): V1Routes {
         const caller = await authenticate({ scope: access.scope })(c);
         return { principalId: caller.principalId, projectId: caller.projectId };
       },
+      selfVerification: o.self !== undefined,
+    }),
+  );
+  // Served while Self is off too, answering 404, so the published contract
+  // does not change with a setting.
+  routes.push(
+    ...selfWebhookRoutes({
+      webhook:
+        o.self === undefined
+          ? undefined
+          : createSelfWebhook({
+              store: databaseSelfStore(db),
+              verifier: hmacSelfWebhookVerifier(
+                o.self.webhookSecrets,
+                o.self.config.webhookToleranceSeconds,
+              ),
+              alerts: loggedSelfAlerts(log),
+              config: o.self.config,
+              nullifierKey: o.self.nullifierKey,
+              log,
+            }),
     }),
   );
   routes.push(

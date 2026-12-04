@@ -125,6 +125,16 @@ export const recipientSchema = z.looseObject({
   status: text,
   // True only when a payout can go to this recipient now.
   payable: z.boolean(),
+  // Who the person is as Self proved it. Optional, so an older server still parses.
+  identity: z.optional(
+    z.looseObject({
+      // off, none, pending, verified, expired or rejected.
+      status: text,
+      // invalid or duplicate_person when rejected.
+      reason: nullableText,
+      expiresAt: z.nullable(timestamp),
+    }),
+  ),
   // Only in the answer for one recipient, never in a list.
   email: z.optional(nullableText),
   createdAt: timestamp,

@@ -6,7 +6,7 @@
 // container itself starts in this package's global setup, which a test project
 // names in the root vitest config.
 
-export { testAccount, testContract } from './accounts.js';
+export { testAccount, testAccounts, testContract, testHex32 } from './accounts.js';
 export { createTestDatabase, roleUrl, type TestDatabase } from './harness.js';
 export { databaseAsServiceRoles } from './databases.js';
 export { ownerQuery } from './owner.js';

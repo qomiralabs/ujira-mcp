@@ -4000,6 +4000,20 @@ input.mono {
   font-weight: 500;
 }
 
+/* Self proved who they are: a quiet mark by the name, with the words in the sheet. */
+.rrow-verified,
+.identity-verified {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--paid-fg);
+}
+
+.rrow-verified {
+  margin-left: 6px;
+  vertical-align: -2px;
+}
+
 .rrow-name,
 .rrow-address,
 .rrow-mandate {

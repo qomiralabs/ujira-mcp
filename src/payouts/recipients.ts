@@ -27,6 +27,7 @@ import {
   mandates,
   payoutMethodOf,
   payoutMethods,
+  recipientIdentities,
   recipientPii,
   recipients,
   signingRequests,
@@ -37,6 +38,7 @@ import {
   type PayoutMethod,
   type ProjectContext,
   type Recipient,
+  type RecipientIdentity,
   type StorableCheck,
   type StoredSigningRequest,
 } from '../db/index.js';
@@ -83,6 +85,8 @@ export interface RecipientView {
   // The wallet a payout goes to, the oldest one proven or added by the owner.
   // Without one, the oldest wallet saved, which is still waiting for its proof.
   readonly method: PayoutMethod | null;
+  // What Self said about the person, when a verification was ever started.
+  readonly identity?: RecipientIdentity | undefined;
 }
 
 export interface RecipientDetail extends RecipientView {
@@ -386,6 +390,7 @@ export function createRecipientService(o: RecipientServiceOptions): RecipientSer
         return {
           recipient,
           method: method ?? null,
+          identity: await recipientIdentities.forRecipient(tx, recipient.id, 'self'),
           sealed: await recipientPii.email(tx, recipient.id),
           // Only needed to ask the chain about a wallet that cannot receive yet.
           mandate:
@@ -405,7 +410,7 @@ export function createRecipientService(o: RecipientServiceOptions): RecipientSer
         found.method === null || found.mandate === undefined
           ? found.method
           : await refreshed(context, found.mandate, found.method, correlationId);
-      return { recipient: found.recipient, method, email };
+      return { recipient: found.recipient, method, identity: found.identity, email };
     },
 
     async list(context, query) {
@@ -418,16 +423,16 @@ export function createRecipientService(o: RecipientServiceOptions): RecipientSer
           query.mandateId === undefined
             ? await recipients.listInProject(tx, page)
             : await recipients.list(tx, query.mandateId, page);
-        const shown = shownByRecipient(
-          await payoutMethods.forRecipients(
-            tx,
-            found.items.map((recipient) => recipient.id),
-          ),
+        const ids = found.items.map((recipient) => recipient.id);
+        const shown = shownByRecipient(await payoutMethods.forRecipients(tx, ids));
+        const identities = new Map(
+          (await recipientIdentities.forRecipients(tx, ids)).map((row) => [row.recipientId, row]),
         );
         return {
           items: found.items.map((recipient) => ({
             recipient,
             method: shown.get(recipient.id) ?? null,
+            identity: identities.get(recipient.id),
           })),
           next: found.next,
         };

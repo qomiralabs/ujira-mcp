@@ -6,14 +6,48 @@
 
 import { describe, expect, it } from 'vitest';
 
+import { CONNECTION_BUDGET } from './config.js';
 import {
+  CONNECT_SAMPLES,
+  connectSamplesFor,
   DEFAULT_SAMPLES,
+  formatConnections,
   formatSummary,
   main,
   parseSamples,
   percentile,
   summarise,
 } from './spike-cli.js';
+
+describe('connectSamplesFor', () => {
+  it('opens no more fresh connections than samples, and never more than the cap', () => {
+    expect(connectSamplesFor(5)).toBe(5);
+    expect(connectSamplesFor(CONNECT_SAMPLES)).toBe(CONNECT_SAMPLES);
+    expect(connectSamplesFor(DEFAULT_SAMPLES)).toBe(CONNECT_SAMPLES);
+    expect(CONNECT_SAMPLES).toBeLessThan(DEFAULT_SAMPLES);
+  });
+});
+
+describe('formatConnections', () => {
+  it('names our logins in order, sums every other login, and states the budget', () => {
+    const line = formatConnections(103, [
+      { login: 'ujira_worker', connections: 7 },
+      { login: 'render_monitor', connections: 2 },
+      { login: 'ujira_app', connections: 3 },
+      { login: '', connections: 1 },
+    ]);
+    expect(line).toBe(
+      `spike: connections max_connections=103 budget=${String(CONNECTION_BUDGET.reservedForUs)} in_use=13 ujira_app=3 ujira_worker=7 other=3`,
+    );
+    expect(line).not.toContain('render_monitor');
+  });
+
+  it('never names a login that only looks like ours', () => {
+    const line = formatConnections(100, [{ login: 'ujira_app; drop', connections: 1 }]);
+    expect(line).toContain('other=1');
+    expect(line).not.toContain('drop');
+  });
+});
 
 describe('percentile', () => {
   it('takes the nearest rank, never an interpolated value', () => {

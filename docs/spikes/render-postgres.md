@@ -2,7 +2,7 @@
 
 - Issue: #89. Date: 2026-11-27.
 - Question: can the Railway service reach a Render Postgres through the three connection paths the database module uses, and what does a tenant transaction cost?
-- Answer, so far: the database is up, migrated and reachable on all three paths with verified TLS, and LISTEN is delivered on the worker's direct connection. The tenant transaction costs three round trips. It is measured only from the provisioning workstation, outside the region. The number from the Railway host, which decides the 20 ms revisit signal, is still to be measured (see "Still to do").
+- Answer: the database is up, migrated and reachable on all three paths with verified TLS, and LISTEN is delivered on the worker's direct connection. The tenant transaction costs three round trips. From the Railway host it is about 18 ms p50, derived from the service's own deep health probe, under the 20 ms revisit signal. The decision that follows, with the 2026-12-04 numbers, is [ADR 0002](../adr/0002-database-connections.md).
 
 ## The instance
 
@@ -63,7 +63,7 @@ The tenant transaction (`begin` with the tenant context in one statement, one re
 
 ## Still to do
 
-1. Measure from Railway. On the Railway host, with the variables below set, run `node dist/db/spike-cli.js --samples 200` and record the tenant transaction p50 and p95 here. If the p50 is above 20 ms, the ADR's revisit signal applies: move the database or the app so they share a region. Two things block it today: the Railway CLI needs an SSH key registered to open a shell on the service, and the allow list must admit the service's egress address.
+1. Measure from Railway: partly done on 2026-12-04, see [ADR 0002](../adr/0002-database-connections.md) section 9. The Railway number is derived from `/healthz/deep`, because `railway ssh` needs an SSH key registered with Railway and none is. Running `node dist/db/spike-cli.js --samples 300` in the container would replace it with a measured one. The allow list no longer blocks it: it is open today (`0.0.0.0/0`).
 2. Inbound access for Railway. Railway's egress addresses are not static unless static outbound IPs are enabled on the service. With them, the allow list holds exactly those addresses. Without them, the allow list has to be opened (`0.0.0.0/0`), and the database is then protected by TLS and strong per role passwords only.
 3. Backups beyond Render. Render keeps 3 or 7 days of point in time recovery and keeps exports for 7 days. The 30 day retention and the off site copy come from the backup job (`UJIRA_BACKUP_S3_*`), which is not built yet, and a restore drill.
 

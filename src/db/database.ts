@@ -184,7 +184,42 @@ function connectionsClosed(pool: pg.Pool): () => Promise<void> {
   };
 }
 
+// How long a pool keeps a connection nobody is using. pg's own default is
+// 10 s, after which the next transaction pays for a new connection: from
+// the app's host that was 233 ms p50 for an empty transaction against 12 ms
+// on a kept one (docs/adr/0002-database-connections.md). A minute covers
+// the gaps between the requests of one visit, and the app's pool, which
+// every request uses and which costs the server nothing behind PgBouncer,
+// keeps one connection however quiet it gets. The other pools let theirs go
+// after the minute, since on the direct path each one holds a server
+// backend.
+export const IDLE_TIMEOUT_MS = 60_000;
+// TCP keepalive on every connection, so a network device between the hosts
+// does not forget a quiet one and leave the next query to find it dead.
+export const KEEP_ALIVE_DELAY_MS = 30_000;
+const KEPT_WARM: ReadonlySet<DatabaseRole> = new Set<DatabaseRole>(['app']);
+
+export interface PoolSettings {
+  readonly max: number;
+  readonly min: number;
+  readonly idleTimeoutMillis: number;
+  readonly keepAlive: true;
+  readonly keepAliveInitialDelayMillis: number;
+}
+
+/** The sizing and idle rules of one role's pool. Exported for its own tests. */
+export function poolSettings(role: DatabaseRole, connection: RoleConnection): PoolSettings {
+  return {
+    max: connection.poolSize,
+    min: KEPT_WARM.has(role) ? 1 : 0,
+    idleTimeoutMillis: IDLE_TIMEOUT_MS,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: KEEP_ALIVE_DELAY_MS,
+  };
+}
+
 function poolFor(
+  name: DatabaseRole,
   role: RoleConnection,
   config: DatabaseConfig,
   onLost: (error: Error) => void,
@@ -193,7 +228,7 @@ function poolFor(
     // pg keeps its own copy, which it hides from logs but not from an
     // own property walk, so a pool must never be attached to an error.
     connectionString: role.url.reveal(),
-    max: role.poolSize,
+    ...poolSettings(name, role),
     connectionTimeoutMillis: config.acquireTimeoutMs,
     // The pinned trust from tls.ts, or nothing at all for a loopback host
     // with UJIRA_DB_TLS=off. Passing the object here is what makes the
@@ -228,12 +263,12 @@ export function createDatabase(config: DatabaseConfig, hooks: DatabaseHooks = {}
   };
   // No migration pool in a service: its config carries no migrator login.
   const pools: Partial<Record<DatabaseRole, pg.Pool>> = {
-    app: poolFor(config.app, config, onLost),
-    worker: poolFor(config.worker, config, onLost),
-    reader: poolFor(config.reader, config, onLost),
+    app: poolFor('app', config.app, config, onLost),
+    worker: poolFor('worker', config.worker, config, onLost),
+    reader: poolFor('reader', config.reader, config, onLost),
     ...(config.migration === undefined
       ? {}
-      : { migration: poolFor(config.migration, config, onLost) }),
+      : { migration: poolFor('migration', config.migration, config, onLost) }),
   };
   const allClosed = Object.values(pools).map((pool) => ({
     pool,

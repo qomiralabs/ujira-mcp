@@ -60,6 +60,7 @@ export { ConnectionUrl } from './connection-url.js';
 // without importing the driver.
 export { PINNED_ROOT_FINGERPRINTS, PINNED_TLS } from './tls.js';
 export {
+  MIGRATIONS_DIR,
   MIGRATIONS_TABLE,
   runMigrations,
   runMigrationsByFile,
@@ -343,3 +344,21 @@ export {
   type NewSecurityEvent,
   type SecurityEventKind,
 } from './repositories/security-events.js';
+// Restoring an off site backup into a scratch server, and checking it.
+export {
+  checkRestore,
+  compareCounts,
+  dropRestore,
+  LIVE_DATABASE_KEYS,
+  migrationStatus,
+  prepareRestore,
+  RestoreRefusedError,
+  restoreReport,
+  restoreTarget,
+  rolesInSchemaSql,
+  rowCountsAt,
+  runRestoreChecks,
+  type MigrationStatus,
+  type RestoreCheck,
+  type RestoreTarget,
+} from './restore-check.js';

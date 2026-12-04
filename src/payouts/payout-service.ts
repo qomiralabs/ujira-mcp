@@ -147,8 +147,10 @@ export interface PayoutService {
   ): Promise<PayoutRecord>;
 }
 
-export interface PayoutServiceOptions {
-  readonly store: PayoutStore;
+/** What asking the chain about a payout needs. */
+export interface PayoutCheckOptions {
+  // Where a fresh destination check is kept.
+  readonly store: Pick<PayoutStore, 'recordCheck'>;
   readonly chain: ChainAdapter;
   // The asset a mandate pays, as the adapter's destination check takes it.
   readonly destinationAsset: (mandate: Mandate) => string;
@@ -157,6 +159,10 @@ export interface PayoutServiceOptions {
   // How long the simulated request stays acceptable, as the engine sends it.
   readonly requestTtlSeconds?: number;
   readonly now?: () => Date;
+}
+
+export interface PayoutServiceOptions extends PayoutCheckOptions {
+  readonly store: PayoutStore;
   readonly log?: Log;
 }
 
@@ -184,7 +190,7 @@ export function decide(
  * payout is told apart from a retry. Metadata keys are sorted, since their
  * order carries no meaning.
  */
-export function payoutRequestHash(input: CreatePayoutInput): string {
+export function payoutRequestHash(input: Omit<CreatePayoutInput, 'idempotencyKey'>): string {
   // Keys of one object are distinct, so no two compare equal.
   const metadata = Object.entries(input.metadata ?? {}).sort(([a], [b]) => (a < b ? -1 : 1));
   const canonical = JSON.stringify([
@@ -227,7 +233,8 @@ function amountFor(mandate: Mandate, wire: WireAmount): TokenAmount {
   }
 }
 
-type Assessment =
+/** What the checks before a payout found. */
+export type Assessment =
   | { readonly kind: 'blocked'; readonly blockedBy: string }
   | {
       readonly kind: 'decided';
@@ -237,12 +244,16 @@ type Assessment =
   // The chain did not answer in time.
   | { readonly kind: 'unknown' };
 
-interface Resolved {
+/** A payout's mandate, recipient, wallet and amount, read and checked. */
+export interface ResolvedPayout {
   readonly mandate: Mandate;
   readonly recipient: Recipient;
   readonly method: PayoutMethod | null;
   readonly amount: TokenAmount;
 }
+
+/** The mandate's config and state as the chain reports them. */
+export type MandateView = Awaited<ReturnType<ChainAdapter['readMandate']>>;
 
 type DestinationAnswer = Awaited<ReturnType<ChainAdapter['checkDestination']>>;
 
@@ -250,45 +261,64 @@ function destinationBlock(answer: DestinationAnswer): string | null {
   return answer.receivable ? null : LOCAL_BLOCKS.notReceivable;
 }
 
-function isUnavailable(error: unknown): error is ChainError {
+/** The chain did not answer, as opposed to answering no. */
+export function isChainUnavailable(error: unknown): error is ChainError {
   return error instanceof ChainError && (error.code === 'TIMEOUT' || error.code === 'UNAVAILABLE');
 }
+/**
+ * Checks what the store found for a payout, in a fixed order, so a payout
+ * asked for alone and one in a batch are refused for the same reasons.
+ * `served` is the network this server's adapter serves.
+ */
+export function resolveTarget(
+  target: PayoutTarget,
+  wire: WireAmount,
+  served: string,
+): ResolvedPayout {
+  if (target.mandate === undefined) {
+    throw new PayoutServiceError('MANDATE_NOT_FOUND', 'no such mandate in this project');
+  }
+  if (target.recipient?.mandateId !== target.mandate.id) {
+    throw new PayoutServiceError('RECIPIENT_NOT_FOUND', 'no such recipient on this mandate');
+  }
+  const amount = amountFor(target.mandate, wire);
+  if (target.mandate.network !== served) {
+    throw new PayoutServiceError(
+      'MANDATE_NOT_SERVED',
+      'the mandate is on a network not served here',
+    );
+  }
+  // Checked here as well as by the store, so no store can hand this an
+  // unproven wallet the recipient saved and have it paid.
+  const method = target.method !== null && isTrustedMethod(target.method) ? target.method : null;
+  return { mandate: target.mandate, recipient: target.recipient, method, amount };
+}
 
-export function createPayoutService(o: PayoutServiceOptions): PayoutService {
-  const log = o.log ?? (() => undefined);
+export interface PayoutChecks {
+  /**
+   * Everything a payout is checked against before it is written: the
+   * recipient, the wallet, and the mandate's own simulation. `readMandate`
+   * lets a batch read the mandate once for all of its items.
+   */
+  assess(
+    context: ProjectContext,
+    r: ResolvedPayout,
+    taskId: string,
+    correlationId: string,
+    readMandate?: () => Promise<MandateView>,
+  ): Promise<Assessment>;
+}
+
+export function payoutChecks(o: PayoutCheckOptions): PayoutChecks {
   const now = o.now ?? (() => new Date());
   const ttl = BigInt(o.requestTtlSeconds ?? DEFAULT_REQUEST_TTL_SECONDS);
   const call = (correlationId: string) => callOptions(correlationId, o.chainTimeoutMs);
-
-  async function resolve(
-    context: ProjectContext,
-    input: { mandateId: string; recipientId: string; amount: WireAmount },
-  ): Promise<Resolved> {
-    const target = await o.store.target(context, input.mandateId, input.recipientId);
-    if (target.mandate === undefined) {
-      throw new PayoutServiceError('MANDATE_NOT_FOUND', 'no such mandate in this project');
-    }
-    if (target.recipient?.mandateId !== target.mandate.id) {
-      throw new PayoutServiceError('RECIPIENT_NOT_FOUND', 'no such recipient on this mandate');
-    }
-    const amount = amountFor(target.mandate, input.amount);
-    if (target.mandate.network !== o.chain.network) {
-      throw new PayoutServiceError(
-        'MANDATE_NOT_SERVED',
-        'the mandate is on a network not served here',
-      );
-    }
-    // Checked here as well as by the store, so no store can hand this an
-    // unproven wallet the recipient saved and have it paid.
-    const method = target.method !== null && isTrustedMethod(target.method) ? target.method : null;
-    return { mandate: target.mandate, recipient: target.recipient, method, amount };
-  }
 
   // A destination that could not receive when it was last read is read
   // again, so a wallet fixed since then is paid without anyone re-entering it.
   async function destination(
     context: ProjectContext,
-    r: Resolved,
+    r: ResolvedPayout,
     method: PayoutMethod,
     correlationId: string,
   ): Promise<string | null | typeof NO_ANSWER> {
@@ -301,7 +331,7 @@ export function createPayoutService(o: PayoutServiceOptions): PayoutService {
         call(correlationId),
       );
     } catch (error) {
-      if (isUnavailable(error)) return NO_ANSWER;
+      if (isChainUnavailable(error)) return NO_ANSWER;
       throw error;
     }
     // A destination that wants a memo is never stored as payable or otherwise.
@@ -314,44 +344,90 @@ export function createPayoutService(o: PayoutServiceOptions): PayoutService {
     return destinationBlock(check);
   }
 
-  async function assess(
-    context: ProjectContext,
-    r: Resolved,
-    taskId: string,
-    correlationId: string,
-  ): Promise<Assessment> {
-    if (r.recipient.status === 'suspended') {
-      return { kind: 'blocked', blockedBy: LOCAL_BLOCKS.recipientSuspended };
-    }
-    const method = r.method;
-    if (method === null) return { kind: 'blocked', blockedBy: LOCAL_BLOCKS.noMethod };
-    const destinationBlocked = await destination(context, r, method, correlationId);
-    if (destinationBlocked === NO_ANSWER) return { kind: 'unknown' };
-    if (destinationBlocked !== null) return { kind: 'blocked', blockedBy: destinationBlocked };
+  return {
+    async assess(context, r, taskId, correlationId, readMandate) {
+      if (r.recipient.status === 'suspended') {
+        return { kind: 'blocked', blockedBy: LOCAL_BLOCKS.recipientSuspended };
+      }
+      const method = r.method;
+      if (method === null) return { kind: 'blocked', blockedBy: LOCAL_BLOCKS.noMethod };
+      const destinationBlocked = await destination(context, r, method, correlationId);
+      if (destinationBlocked === NO_ANSWER) return { kind: 'unknown' };
+      if (destinationBlocked !== null) return { kind: 'blocked', blockedBy: destinationBlocked };
 
-    const legs = allocateLegs(r.amount, [1n]);
-    const intent: PayoutIntent = {
-      mandate: r.mandate.contractAddress,
-      payoutId: payoutIdFor(r.mandate.contractAddress, taskId),
-      taskRef: taskRefFor(taskId),
-      recipientRef: r.recipient.recipientRef,
-      legs: legs.map((leg) => ({ destination: method.destination, amount: leg.amount.amount })),
-      fee: 0n,
-      deadline: BigInt(Math.floor(now().getTime() / 1000)) + ttl,
-    };
-    try {
-      const [mandate, check] = await Promise.all([
-        o.chain.readMandate(r.mandate.contractAddress, call(correlationId)),
-        o.chain.checkPayout(intent, r.mandate.agentAddress, call(correlationId)),
-      ]);
-      return {
-        kind: 'decided',
-        ...decide(check, r.amount.amount + intent.fee, mandate.config.limits.approvalThreshold),
+      const legs = allocateLegs(r.amount, [1n]);
+      const intent: PayoutIntent = {
+        mandate: r.mandate.contractAddress,
+        payoutId: payoutIdFor(r.mandate.contractAddress, taskId),
+        taskRef: taskRefFor(taskId),
+        recipientRef: r.recipient.recipientRef,
+        legs: legs.map((leg) => ({ destination: method.destination, amount: leg.amount.amount })),
+        fee: 0n,
+        deadline: BigInt(Math.floor(now().getTime() / 1000)) + ttl,
       };
-    } catch (error) {
-      if (isUnavailable(error)) return { kind: 'unknown' };
-      throw error;
-    }
+      const read =
+        readMandate ?? (() => o.chain.readMandate(r.mandate.contractAddress, call(correlationId)));
+      try {
+        const [mandate, check] = await Promise.all([
+          read(),
+          o.chain.checkPayout(intent, r.mandate.agentAddress, call(correlationId)),
+        ]);
+        return {
+          kind: 'decided',
+          ...decide(check, r.amount.amount + intent.fee, mandate.config.limits.approvalThreshold),
+        };
+      } catch (error) {
+        if (isChainUnavailable(error)) return { kind: 'unknown' };
+        throw error;
+      }
+    },
+  };
+}
+
+/**
+ * The refusal a payout is written with, if any. An unanswered chain refuses
+ * nothing, and a request the chain already holds under this id is not a
+ * refusal either: the worker reads the chain first and resumes it.
+ */
+export function blockedByOf(outcome: Assessment): string | undefined {
+  if (outcome.kind === 'unknown') return undefined;
+  if (outcome.blockedBy === null || outcome.blockedBy === ALREADY_ON_CHAIN) return undefined;
+  return outcome.blockedBy;
+}
+
+/** A payout row as the store writes it, less the key, which the caller owns. */
+export function payoutRow(
+  input: Omit<CreatePayoutInput, 'idempotencyKey'>,
+  r: ResolvedPayout,
+  method: PayoutMethod,
+  blockedBy: string | undefined,
+): Omit<NewPayout, 'idempotencyKey'> {
+  return {
+    requestHash: payoutRequestHash(input),
+    mandateId: r.mandate.id,
+    recipientId: r.recipient.id,
+    taskId: input.taskId,
+    onchainPayoutId: payoutIdFor(r.mandate.contractAddress, input.taskId),
+    amount: r.amount,
+    ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
+    legs: allocateLegs(r.amount, [1n]).map((leg) => ({
+      payoutMethodId: method.id,
+      amount: leg.amount,
+    })),
+    ...(blockedBy === undefined ? {} : { blockedBy }),
+  };
+}
+
+export function createPayoutService(o: PayoutServiceOptions): PayoutService {
+  const log = o.log ?? (() => undefined);
+  const checks = payoutChecks(o);
+
+  async function resolve(
+    context: ProjectContext,
+    input: { mandateId: string; recipientId: string; amount: WireAmount },
+  ): Promise<ResolvedPayout> {
+    const target = await o.store.target(context, input.mandateId, input.recipientId);
+    return resolveTarget(target, input.amount, o.chain.network);
   }
 
   function unavailableLog(correlationId: string): void {
@@ -364,7 +440,7 @@ export function createPayoutService(o: PayoutServiceOptions): PayoutService {
       // Without a task the simulation uses one nobody has, so it judges the
       // payout itself and not an earlier one.
       const taskId = input.taskId ?? `quote:${randomUUID()}`;
-      const outcome = await assess(context, r, taskId, correlationId);
+      const outcome = await checks.assess(context, r, taskId, correlationId);
       if (outcome.kind === 'unknown') {
         unavailableLog(correlationId);
         throw new PayoutServiceError('CHAIN_UNAVAILABLE', 'the chain did not answer in time');
@@ -392,26 +468,13 @@ export function createPayoutService(o: PayoutServiceOptions): PayoutService {
       const retry = await o.store.hasTask(context, r.mandate.id, input.taskId);
       let blockedBy: string | undefined;
       if (!retry) {
-        const outcome = await assess(context, r, input.taskId, correlationId);
+        const outcome = await checks.assess(context, r, input.taskId, correlationId);
         if (outcome.kind === 'unknown') unavailableLog(correlationId);
-        else if (outcome.blockedBy !== null && outcome.blockedBy !== ALREADY_ON_CHAIN) {
-          blockedBy = outcome.blockedBy;
-        }
+        blockedBy = blockedByOf(outcome);
       }
       const created = await o.store.create(context, {
         idempotencyKey: input.idempotencyKey,
-        requestHash: payoutRequestHash(input),
-        mandateId: r.mandate.id,
-        recipientId: r.recipient.id,
-        taskId: input.taskId,
-        onchainPayoutId: payoutIdFor(r.mandate.contractAddress, input.taskId),
-        amount: r.amount,
-        ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
-        legs: allocateLegs(r.amount, [1n]).map((leg) => ({
-          payoutMethodId: method.id,
-          amount: leg.amount,
-        })),
-        ...(blockedBy === undefined ? {} : { blockedBy }),
+        ...payoutRow(input, r, method, blockedBy),
       });
       log(
         logLine(created.created ? 'payout_created' : 'payout_create_retried', {

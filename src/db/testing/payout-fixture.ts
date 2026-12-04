@@ -12,6 +12,7 @@ import { tokenAmount, type TokenAmount } from '../../money/index.js';
 import type { Database, ProjectContext } from '../database.js';
 import { agentKeys } from '../repositories/agent-keys.js';
 import { mandates } from '../repositories/mandates.js';
+import type { NewBatchItem, NewPayoutBatch } from '../repositories/payout-batches.js';
 import type { PayoutJob, PayoutJobQueue } from '../repositories/payout-jobs.js';
 import type { NewPayout } from '../repositories/payouts.js';
 import { payoutMethods, recipients } from '../repositories/recipients.js';
@@ -128,6 +129,37 @@ export function newPayout(world: PayoutWorld, overrides: Partial<NewPayout> = {}
     onchainPayoutId: testHex32(),
     amount,
     legs: [{ payoutMethodId: world.methodId, amount }],
+    ...overrides,
+  };
+}
+
+// One item of a batch: a payout as newPayout makes it, less the key and the
+// mandate, which come from the batch.
+export function newBatchItem(world: PayoutWorld, overrides: Partial<NewPayout> = {}): NewBatchItem {
+  const payout = newPayout(world, overrides);
+  return {
+    requestHash: payout.requestHash,
+    recipientId: payout.recipientId,
+    taskId: payout.taskId,
+    onchainPayoutId: payout.onchainPayoutId,
+    amount: payout.amount,
+    legs: payout.legs,
+    ...(payout.blockedBy === undefined ? {} : { blockedBy: payout.blockedBy }),
+    ...(payout.metadata === undefined ? {} : { metadata: payout.metadata }),
+  };
+}
+
+// A batch of `count` items on the world's mandate, under a fresh key.
+export function newBatch(
+  world: PayoutWorld,
+  count = 2,
+  overrides: Partial<NewPayoutBatch> = {},
+): NewPayoutBatch {
+  return {
+    idempotencyKey: `batch-${randomUUID()}`,
+    requestHash: testHex32(),
+    mandateId: world.mandateId,
+    items: Array.from({ length: count }, () => newBatchItem(world)),
     ...overrides,
   };
 }

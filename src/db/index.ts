@@ -275,6 +275,16 @@ export {
   type PayoutViewFilter,
 } from './repositories/payout-views.js';
 export {
+  MAX_BATCH_ITEMS,
+  batchItemKey,
+  payoutBatches,
+  type CreatedPayoutBatch,
+  type NewBatchItem,
+  type NewPayoutBatch,
+  type PayoutBatch,
+  type PayoutBatchView,
+} from './repositories/payout-batches.js';
+export {
   receipts,
   type IssuedReceipt,
   type Receipt,

@@ -45,13 +45,21 @@ export interface Quote {
 
 const max0 = (v: bigint) => (v < 0n ? 0n : v);
 
+/** What the total budget still allows: spent, pending and committed money all count against it. */
+export function budgetLeftOf(
+  limits: Pick<MandateConfigView['limits'], 'totalBudget'>,
+  state: Pick<MandateStateView, 'spent' | 'pending' | 'committed'>,
+): bigint {
+  return max0(limits.totalBudget - (state.spent + state.pending + state.committed));
+}
+
 export function headroomOf(facts: QuoteFacts): Headroom {
   const { limits } = facts.config;
   const { state } = facts;
   return {
     perPaymentCap: limits.perPaymentCap,
     approvalThreshold: limits.approvalThreshold,
-    budgetLeft: max0(limits.totalBudget - (state.spent + state.pending + state.committed)),
+    budgetLeft: budgetLeftOf(limits, state),
     dailyLeft: max0(limits.perRecipientDailyCap - facts.dailyUsed),
     free: state.free,
   };

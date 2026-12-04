@@ -36,6 +36,7 @@ import {
 } from '../api/routes/embed-widget.js';
 import { mandateRoutes } from '../api/routes/mandates.js';
 import { memberRoutes } from '../api/routes/members.js';
+import { payoutBatchRoutes } from '../api/routes/payout-batches.js';
 import { payoutReadRoutes } from '../api/routes/payout-reads.js';
 import { payoutRoutes } from '../api/routes/payouts.js';
 import { receiptRoutes } from '../api/routes/receipts.js';
@@ -81,9 +82,10 @@ import {
 import { MandateService } from '../payouts/mandates.js';
 import { createOverviewService } from '../payouts/overview.js';
 import { databaseOverviewStore } from '../payouts/overview-store.js';
+import { createPayoutBatchService } from '../payouts/payout-batch.js';
 import { createPayoutReadService, databasePayoutReads } from '../payouts/payout-reads.js';
 import { createPayoutService } from '../payouts/payout-service.js';
-import { databasePayoutStore } from '../payouts/payout-store.js';
+import { databasePayoutBatchStore, databasePayoutStore } from '../payouts/payout-store.js';
 import { postgresMandateStore } from '../payouts/postgres-mandate-store.js';
 import { createRecipientService } from '../payouts/recipients.js';
 import type { ReceiptKey } from '../receipts/seal.js';
@@ -208,6 +210,13 @@ export function v1Routes(o: V1RoutesOptions): V1Routes {
     destinationAsset: () => RECIPIENT_DESTINATION_ASSET,
     log,
   });
+  // The same checks and the same payout rows as one payout at a time.
+  const payoutBatches = createPayoutBatchService({
+    store: databasePayoutBatchStore(db, payoutJobQueue),
+    chain: o.adapter,
+    destinationAsset: () => RECIPIENT_DESTINATION_ASSET,
+    log,
+  });
   const payoutReads = createPayoutReadService({
     store: databasePayoutReads(db),
     chain: o.adapter,
@@ -229,6 +238,11 @@ export function v1Routes(o: V1RoutesOptions): V1Routes {
     // A payout is written with its first job, which the worker role runs.
     ...payoutRoutes({
       service: payouts,
+      authenticate,
+      idempotency: { store: databaseIdempotencyStore(db), log },
+    }),
+    ...payoutBatchRoutes({
+      service: payoutBatches,
       authenticate,
       idempotency: { store: databaseIdempotencyStore(db), log },
     }),

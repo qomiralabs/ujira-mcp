@@ -19,6 +19,7 @@ import { jobs, payoutJobQueue } from '../repositories/jobs.js';
 import { mandates } from '../repositories/mandates.js';
 import { memberAccess, memberInvitations } from '../repositories/memberships.js';
 import { outbox, webhookDeliveries, webhookEndpoints } from '../repositories/outbox.js';
+import { payoutBatches } from '../repositories/payout-batches.js';
 import { unwiredJobQueue } from '../repositories/payout-jobs.js';
 import { payoutStats } from '../repositories/payout-stats.js';
 import { payoutViews } from '../repositories/payout-views.js';
@@ -41,7 +42,15 @@ export const CROSS_TENANT_SUITES = {
   memberships: { memberAccess, memberInvitations },
   records: { audit, feeSponsorships, idempotencyKeys, outbox, webhookEndpoints, webhookDeliveries },
   domain: { agentKeys, mandates, recipients, recipientPii, payoutMethods, signingRequests },
-  payouts: { payouts, payoutLegs, receipts, receiptSeals, payoutViews, payoutStats },
+  payouts: {
+    payouts,
+    payoutLegs,
+    receipts,
+    receiptSeals,
+    payoutViews,
+    payoutStats,
+    payoutBatches,
+  },
   embed: { embedSessions, embedSettings },
   console: { consoleMandates, receiptLog },
   identity: { walletChallenges, recipientIdentities, identityProviderEvents },
@@ -107,7 +116,10 @@ export const NOT_REPOSITORIES: Readonly<Record<string, string>> = {
   'page#PageRequestError': 'an error class',
   'page#checkedLimit': 'checks a page size',
   'page#pageOf': 'cuts a page from rows already read',
+  'payout-batches#batchItemKey': 'derives a key from values; reads nothing',
   'payout-jobs#payoutJob': 'builds a job value; queues nothing',
+  'payout-views#viewsOf':
+    "builds views of payout rows the caller already read, under the caller's own tenant transaction",
   'payouts#PayoutConflictError': 'an error class',
   'payouts#toLeg': 'maps a row already read',
   'payouts#toPayout': 'maps a row already read',

@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Qomira Labs
 
-// The payout service's database side, on the repositories. Each call is one
+// The payout services' database side, on the repositories. Each call is one
 // tenant transaction under the caller's project, so a mandate or a recipient
 // of another project reads as nothing and cannot be written against.
 
 import {
   mandates,
+  payoutBatches,
   payoutMethodOf,
   payoutMethods,
   payouts,
   recipients,
   type Database,
   type PayoutJobQueue,
+  type PayoutMethod,
 } from '../db/index.js';
+import type { PayoutBatchStore } from './payout-batch.js';
 import type { PayoutStore } from './payout-service.js';
 
 export function databasePayoutStore(db: Database, jobs: PayoutJobQueue): PayoutStore {
@@ -41,5 +44,48 @@ export function databasePayoutStore(db: Database, jobs: PayoutJobQueue): PayoutS
 
     create: (context, input) =>
       db.tenant(context).transaction((tx) => payouts.create(tx, input, jobs)),
+  };
+}
+
+export function databasePayoutBatchStore(db: Database, jobs: PayoutJobQueue): PayoutBatchStore {
+  const single = databasePayoutStore(db, jobs);
+  return {
+    // Three queries whatever the batch's size: the mandate, its recipients
+    // and their wallets.
+    targets: (context, mandateId, recipientIds) =>
+      db.tenant(context).transaction(async (tx) => {
+        const mandate = await mandates.get(tx, mandateId);
+        if (mandate === undefined) return { mandate, recipients: new Map() };
+        const found = (await recipients.getMany(tx, recipientIds)).filter(
+          (recipient) => recipient.mandateId === mandate.id,
+        );
+        const methods = new Map<string, PayoutMethod[]>();
+        for (const method of await payoutMethods.forRecipients(
+          tx,
+          found.map((recipient) => recipient.id),
+        )) {
+          methods.set(method.recipientId, [...(methods.get(method.recipientId) ?? []), method]);
+        }
+        return {
+          mandate,
+          recipients: new Map(
+            found.map((recipient) => [
+              recipient.id,
+              { recipient, method: payoutMethodOf(methods.get(recipient.id) ?? []) ?? null },
+            ]),
+          ),
+        };
+      }),
+
+    takenTasks: (context, mandateId, taskIds) =>
+      db.tenant(context).transaction((tx) => payoutBatches.takenTasks(tx, mandateId, taskIds)),
+
+    recordCheck: (context, methodId, check) => single.recordCheck(context, methodId, check),
+
+    find: (context, idempotencyKey) =>
+      db.tenant(context).transaction((tx) => payoutBatches.findByKey(tx, idempotencyKey)),
+
+    create: (context, input) =>
+      db.tenant(context).transaction((tx) => payoutBatches.create(tx, input, jobs)),
   };
 }

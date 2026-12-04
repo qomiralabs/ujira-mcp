@@ -541,6 +541,32 @@ export interface ReceiptSealBatchesTable {
   readonly created_at: Generated<Date>;
 }
 
+export interface PayoutBatchesTable {
+  readonly principal_id: string;
+  readonly project_id: string;
+  readonly id: Generated<string>;
+  readonly idempotency_key: string;
+  readonly request_hash: Buffer;
+  readonly mandate_id: string;
+  readonly network: string;
+  readonly chain: string;
+  readonly asset: string;
+  readonly scale: number;
+  readonly item_count: Int8;
+  readonly total_amount: Amount;
+  readonly created_at: Generated<Date>;
+}
+
+export interface PayoutBatchItemsTable {
+  readonly principal_id: string;
+  readonly project_id: string;
+  readonly id: Generated<string>;
+  readonly batch_id: string;
+  readonly item_index: Int8;
+  readonly payout_id: string;
+  readonly created_at: Generated<Date>;
+}
+
 // The old console's registry and receipt log, for UJIRA_STORE=postgres.
 export interface ConsoleTenantsTable {
   readonly principal_id: string;
@@ -646,6 +672,8 @@ export interface Schema {
   'ujira.receipts': ReceiptsTable;
   'ujira.receipt_seals': ReceiptSealsTable;
   'ujira.receipt_seal_batches': ReceiptSealBatchesTable;
+  'ujira.payout_batches': PayoutBatchesTable;
+  'ujira.payout_batch_items': PayoutBatchItemsTable;
   'ujira.console_tenants': ConsoleTenantsTable;
   'ujira.console_mandates': ConsoleMandatesTable;
   'ujira.receipt_log': ReceiptLogTable;
@@ -1056,6 +1084,30 @@ export const SCHEMA_COLUMNS = {
     published_tx: true,
     published_at: true,
     publish_attempts: true,
+    created_at: true,
+  },
+  'ujira.payout_batches': {
+    principal_id: true,
+    project_id: true,
+    id: true,
+    idempotency_key: true,
+    request_hash: true,
+    mandate_id: true,
+    network: true,
+    chain: true,
+    asset: true,
+    scale: true,
+    item_count: true,
+    total_amount: true,
+    created_at: true,
+  },
+  'ujira.payout_batch_items': {
+    principal_id: true,
+    project_id: true,
+    id: true,
+    batch_id: true,
+    item_index: true,
+    payout_id: true,
     created_at: true,
   },
   'ujira.console_tenants': {

@@ -51,9 +51,25 @@ end
 $roles$;
 
 -- Read only by default, so a grant widened by mistake still writes nothing,
--- and a few connections at most: the dump uses one.
-alter role ujira_backup set default_transaction_read_only = on;
-alter role ujira_backup connection limit 3;
+-- and a few connections at most: the dump uses one. Each only when the role
+-- does not hold it yet: roles belong to the server, and a second change to a
+-- role row another open transaction has changed, such as another database's
+-- migration, fails with "tuple concurrently updated" rather than waiting.
+do $limits$
+begin
+  if not exists (
+    select from pg_catalog.pg_db_role_setting as s
+     where s.setrole = 'ujira_backup'::regrole
+       and s.setdatabase = 0
+       and 'default_transaction_read_only=on' = any (s.setconfig)
+  ) then
+    alter role ujira_backup set default_transaction_read_only = on;
+  end if;
+  if (select rolconnlimit from pg_catalog.pg_roles where rolname = 'ujira_backup') <> 3 then
+    alter role ujira_backup connection limit 3;
+  end if;
+end
+$limits$;
 
 set local role ujira_owner;
 

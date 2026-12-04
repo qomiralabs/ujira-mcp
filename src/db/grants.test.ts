@@ -108,6 +108,7 @@ describe('grants on ujira', () => {
     const expected: Record<(typeof SERVICE_ROLES)[number], string[]> = {
       ujira_app: [
         ...REFERENCE,
+        'relation account_sponsorships SELECT',
         'relation agent_keys INSERT',
         'relation console_mandates SELECT',
         'relation embed_sessions INSERT',
@@ -191,6 +192,7 @@ describe('grants on ujira', () => {
       ],
       ujira_reader: [
         ...REFERENCE,
+        'relation account_sponsorships SELECT',
         'relation fee_sponsor_days SELECT',
         'relation fee_sponsorships SELECT',
         'relation mandates SELECT',
@@ -260,6 +262,43 @@ describe('grants on ujira', () => {
       'fee_sponsorships.member_id',
       'fee_sponsorships.status',
     ]);
+  });
+
+  // An opening is prepared again in place, so its envelope may change; whose
+  // it is never does.
+  it('lets the app write an account sponsorship but never move it to another tenant', async () => {
+    const columns = await client.query<{ grant: string }>(
+      `select format('%s %s %s', grantee, privilege_type, column_name) as grant
+         from information_schema.column_privileges
+        where table_schema = 'ujira' and table_name = 'account_sponsorships'
+          and grantee in ('ujira_app', 'ujira_worker', 'ujira_reader')
+          and privilege_type in ('INSERT', 'UPDATE')`,
+    );
+    expect(columns.rows.map((row) => row.grant).sort()).toEqual(
+      [
+        ...[
+          'principal_id',
+          'project_id',
+          'account',
+          'envelope',
+          'tx_hash',
+          'expires_at',
+          'day',
+          'reserve_stroops',
+          'max_fee_stroops',
+        ].map((c) => `ujira_app INSERT ${c}`),
+        ...[
+          'account',
+          'envelope',
+          'tx_hash',
+          'expires_at',
+          'day',
+          'reserve_stroops',
+          'max_fee_stroops',
+          'status',
+        ].map((c) => `ujira_app UPDATE ${c}`),
+      ].sort(),
+    );
   });
 
   it('lets the app change only what is meant to change on a mandate, a recipient, a destination and a key', async () => {
@@ -727,6 +766,7 @@ describe('grants on ujira', () => {
     const expected: Record<(typeof SERVICE_ROLES)[number], string[]> = {
       ujira_app: [
         ...CONTEXT,
+        'function ujira.account_sponsor_global_used(date)',
         'function ujira.add_member(text,text)',
         AUDIT_ROW_HASH,
         'function ujira.auth_challenge_consume(uuid,text)',
@@ -897,6 +937,7 @@ describe('roles', () => {
     expect(Object.fromEntries(definers.rows.map((row) => [row.fn, row.owner]))).toEqual({
       'ops.delete_expired_security_events(integer)': 'ujira_ops',
       'ops.record_security_event(text,bytea,text,bytea)': 'ujira_ops',
+      'ujira.account_sponsor_global_used(date)': 'ujira_fn_caps',
       'ujira.add_member(text,text)': 'ujira_fn_principals',
       'ujira.audit_chain()': 'ujira_fn_audit',
       'ujira.auth_challenge_consume(uuid,text)': 'ujira_fn_sessions',

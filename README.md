@@ -388,6 +388,12 @@ Each principal may use the sponsor up to a daily cap, counted across all of its 
 | `UJIRA_MAX_PRINCIPALS_PER_MEMBER` | `3` | Principals one wallet may own. Past it `POST /v1/principals` answers `409 PRINCIPAL_LIMIT_REACHED`. |
 | `UJIRA_MAX_PROJECTS_PER_PRINCIPAL` | `10` | Projects one principal may have, Main included. Past it `POST /v1/projects` answers `409 PROJECT_LIMIT_REACHED`. |
 
+A wallet that has never been used on Stellar has no account, so it could not sign even a sponsored transaction. The fee sponsor opens it with sponsored reserves: one transaction, built by the server and signed by the wallet in the console before the sponsor signs it, that creates the account with 0 XLM and adds its USDC trustline, with the 1.5 XLM of reserves locked in the sponsor's own account. UJIRA is never a signer on the account and nothing in the transaction can move the principal's funds. `GET /v1/account-sponsorship` says whether the signed in wallet has an account; `POST /v1/account-sponsorship/prepare` and `POST /v1/account-sponsorship/submit` open it, and the console does this as the first step of creating a mandate. The sponsor opens one account per principal and one per wallet, ever; a second is answered `409 ACCOUNT_SPONSORSHIP_REFUSED` with reason `ALREADY_SPONSORED`, and a wallet that already has an account `ACCOUNT_EXISTS`. The opening's fee counts against the fee caps above, and its reserve against a daily total for everyone, past which nothing is sent and the API answers `429 RATE_LIMITED` with reason `ACCOUNT_SPONSOR_GLOBAL_CAP`. How a principal who leaves gets the reserves back to UJIRA, or moves them to another sponsor, is in [ADR 0007](docs/adr/0007-sponsored-reserves.md).
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `UJIRA_ACCOUNT_SPONSOR_DAILY_CAP` | `300000000` (30 XLM) | Stroops of reserve the sponsor locks for new principal accounts in one UTC day, for everyone together: twenty accounts at 1.5 XLM. |
+
 `UJIRA_TESTNET=1 UJIRA_FEE_SPONSOR_KEY_FILE=... npx vitest run test/fee-sponsorship.testnet.test.ts` makes a principal that holds only its reserve and has it sign a mandate create, sent with the sponsor paying.
 
 #### Self verification

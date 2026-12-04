@@ -5,13 +5,15 @@
 // project's agent key, and the owner's wallet signs it. A recipient belongs
 // to one mandate, so each person is added once the mandate exists, and the
 // owner signs to allow them. Then the owner signs the first deposit. Each
-// step is done only when the server shows it.
+// step is done only when the server shows it. A wallet new to Stellar has
+// its account opened first, with the reserves paid by UJIRA.
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { useApp } from '../app/context';
 import { ConnectPrompt } from '../components/Connect';
 import { Link } from '../components/Link';
+import { OpenAccount } from '../components/OpenAccount';
 import { SignPanel, readUntil, useV1Signing, type SignJob } from '../components/V1Sign';
 import { Field, Icon, Notice, SoonRow, Tip } from '../components/ui';
 import { DEFAULT_DRAFT, validateRules, type RulesDraft, type RulesPlan } from '../lib/mandateForm';
@@ -494,6 +496,12 @@ function CreateSteps({ v1, plan, onBack }: { v1: V1Api; plan: Plan; onBack: () =
 export function CreateMandateV1({ v1 }: { v1: V1Api; projectId: string }) {
   const { wallet } = useApp();
   const [plan, setPlan] = useState<Plan | null>(null);
+  // A wallet with no Stellar account cannot sign the create, so it is opened
+  // first, once the rules are set and before the first signature.
+  const [accountReady, setAccountReady] = useState(false);
+  const onAccountReady = useCallback(() => {
+    setAccountReady(true);
+  }, []);
   if (wallet === null) {
     return (
       <div className="stack narrow">
@@ -509,6 +517,8 @@ export function CreateMandateV1({ v1 }: { v1: V1Api; projectId: string }) {
       </Link>
       {plan === null ? (
         <CreateForm onPlan={setPlan} />
+      ) : !accountReady ? (
+        <OpenAccount v1={v1} onReady={onAccountReady} />
       ) : (
         <CreateSteps
           v1={v1}

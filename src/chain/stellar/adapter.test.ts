@@ -559,7 +559,10 @@ describe('signing requests', () => {
     // envelope no signing request names, with a fee the caller chose and no
     // budget charged. The type and the object both lack any such path. The
     // other private sponsor methods send only the sponsor's own restores and
-    // extensions of shared entries, built inside the adapter.
+    // extensions of shared entries, built inside the adapter. The sponsor
+    // also signs an account opening, only inside submitAccountOpening, after
+    // its own checks and against a budget; account-opening.test.ts holds it
+    // to that.
     expectTypeOf<ChainAdapter>().not.toHaveProperty('sponsorFee');
     const { adapter } = world();
     expect('sponsorFee' in adapter).toBe(false);
@@ -568,6 +571,8 @@ describe('signing requests', () => {
       'prepareSponsored',
       'sponsorSend',
       'bump',
+      'sponsorsAccounts',
+      'accountSponsor',
     ]);
   });
 });

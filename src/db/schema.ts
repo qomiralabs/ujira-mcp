@@ -443,6 +443,22 @@ export interface IdentityProviderEventsTable {
 // day to text in its queries and never reads this column raw.
 type Day = ColumnType<Date, string, string>;
 
+export interface AccountSponsorshipsTable {
+  readonly principal_id: string;
+  readonly project_id: string;
+  readonly id: Generated<string>;
+  readonly account: string;
+  readonly envelope: string;
+  readonly tx_hash: Buffer;
+  readonly expires_at: Date;
+  readonly day: Day;
+  readonly reserve_stroops: Int8;
+  readonly max_fee_stroops: Int8;
+  readonly status: Generated<string>;
+  readonly created_at: Generated<Date>;
+  readonly updated_at: Generated<Date>;
+}
+
 export interface FeeSponsorDaysTable {
   readonly principal_id: string;
   readonly day: Day;
@@ -731,6 +747,7 @@ export interface Schema {
   'ujira.fee_sponsorships': FeeSponsorshipsTable;
   'ujira.fee_sponsor_member_days': FeeSponsorMemberDaysTable;
   'ujira.fee_sponsor_global_days': FeeSponsorGlobalDaysTable;
+  'ujira.account_sponsorships': AccountSponsorshipsTable;
   'ujira.signing_requests': SigningRequestsTable;
   'ujira.embed_sessions': EmbedSessionsTable;
   'ujira.embed_settings': EmbedSettingsTable;
@@ -1105,6 +1122,21 @@ export const SCHEMA_COLUMNS = {
   },
   'ujira.fee_sponsor_member_days': { member_id: true, day: true, used_stroops: true },
   'ujira.fee_sponsor_global_days': { day: true, used_stroops: true },
+  'ujira.account_sponsorships': {
+    principal_id: true,
+    project_id: true,
+    id: true,
+    account: true,
+    envelope: true,
+    tx_hash: true,
+    expires_at: true,
+    day: true,
+    reserve_stroops: true,
+    max_fee_stroops: true,
+    status: true,
+    created_at: true,
+    updated_at: true,
+  },
   'ujira.payouts': {
     principal_id: true,
     project_id: true,

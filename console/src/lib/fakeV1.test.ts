@@ -977,3 +977,60 @@ describe('the fake /v1 API', () => {
     expect((await v1.importMandate(contract)).id).toBe(m.id);
   });
 });
+
+describe('the fake account sponsorship', () => {
+  it('opens a wallet with no account once, and refuses everything else as the server does', async () => {
+    const { auth } = await signedIn(ALICE);
+    const v1 = createFakeV1Api(auth, {
+      delayMs: 0,
+      demo: false,
+      destinations: { [ALICE]: 'no_account' },
+    });
+    expect(await v1.accountSponsorship()).toMatchObject({ exists: false, sponsorship: null });
+    const stale = await v1.prepareAccountOpening();
+    const req = await v1.prepareAccountOpening();
+    expect(req).toMatchObject({ action: 'open_account', signer: ALICE });
+    // Prepared again, the first is gone.
+    await expect(v1.submitAccountOpening(stale.id, stale.xdr)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    await expect(v1.submitAccountOpening(req.id, `${req.xdr}x`)).rejects.toMatchObject({
+      code: 'SIGNING_REQUEST_MISMATCH',
+    });
+    v1.capFees('FEE_SPONSOR_GLOBAL_CAP');
+    await expect(v1.submitAccountOpening(req.id, req.xdr)).rejects.toMatchObject({
+      code: 'RATE_LIMITED',
+    });
+    v1.capFees(null);
+    const { txHash } = await v1.submitAccountOpening(req.id, req.xdr);
+    expect(await v1.accountSponsorship()).toMatchObject({
+      exists: true,
+      sponsorship: { status: 'created', txHash },
+    });
+    await expect(v1.submitAccountOpening(req.id, req.xdr)).rejects.toMatchObject({
+      code: 'SIGNING_REQUEST_USED',
+    });
+    await expect(v1.prepareAccountOpening()).rejects.toMatchObject({
+      code: 'ACCOUNT_SPONSORSHIP_REFUSED',
+      reason: 'ALREADY_SPONSORED',
+    });
+  });
+
+  it('refuses a wallet that already has an account, an expired opening and an API key', async () => {
+    const { auth } = await signedIn(ALICE);
+    let at = Date.parse('2026-12-04T10:00:00Z');
+    const v1 = createFakeV1Api(auth, { delayMs: 0, demo: false, now: () => at });
+    await expect(v1.prepareAccountOpening()).rejects.toMatchObject({
+      code: 'ACCOUNT_SPONSORSHIP_REFUSED',
+      reason: 'ACCOUNT_EXISTS',
+    });
+    v1.setDestination(ALICE, 'no_account');
+    const req = await v1.prepareAccountOpening();
+    at += 11 * 60_000;
+    await expect(v1.submitAccountOpening(req.id, req.xdr)).rejects.toMatchObject({
+      code: 'SIGNING_REQUEST_EXPIRED',
+    });
+    v1.useApiKey(true);
+    await expect(v1.accountSponsorship()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+});

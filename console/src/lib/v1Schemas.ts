@@ -67,6 +67,17 @@ export const signingRequestSchema = z.looseObject({
 export type SigningRequest = z.output<typeof signingRequestSchema>;
 export const signingRequestEnvelope = z.looseObject({ signingRequest: signingRequestSchema });
 
+/** Whether the signed in wallet has a Stellar account, and whether UJIRA can open one for it. */
+export const accountSponsorshipSchema = z.looseObject({
+  account: text,
+  exists: z.boolean(),
+  sponsorAvailable: z.boolean(),
+  // What UJIRA locks for a new account, in stroops of XLM.
+  reserveStroops: z.string().check(z.regex(/^\d{1,19}$/)),
+  sponsorship: z.nullable(z.looseObject({ status: text, txHash: text })),
+});
+export type AccountSponsorshipView = z.output<typeof accountSponsorshipSchema>;
+
 export const submittedSchema = z.looseObject({
   txHash: z.string().check(z.minLength(1)),
   // Set when the signed transaction created a mandate.

@@ -23,6 +23,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from 'vitest';
 
 import type { Database, DatabaseRole, ProjectContext } from '../database.js';
+import { accountSponsorships } from '../repositories/account-sponsorships.js';
 import { agentKeys } from '../repositories/agent-keys.js';
 import { audit } from '../repositories/audit.js';
 import {
@@ -137,6 +138,7 @@ interface Rows {
   readonly idempotencyKey: string;
   readonly leaseId: string;
   readonly innerTxHash: string;
+  readonly sponsorshipId: string;
   readonly eventId: string;
   readonly endpointId: string;
   readonly dispatchId: string;
@@ -220,6 +222,15 @@ async function rows(context: ProjectContext, wallet: string): Promise<Rows> {
       memberDailyCap: 1_000_000n,
       globalDailyCap: 1n << 40n,
     });
+    const opening = await accountSponsorships.prepare(tx, {
+      account: testAccount(),
+      envelope: 'AAAAAgAAAAB=',
+      txHash: txHash(),
+      expiresAt: EXPIRES_AT,
+      day: FEE_DAY,
+      reserve: 15_000_000n,
+      maxFee: 40_000n,
+    });
     const event = await outbox.append(tx, { eventType: 'payout.held', payload: {} });
     const endpoint = await webhookEndpoints.create(tx, {
       url: `https://example.com/${randomUUID()}`,
@@ -282,6 +293,7 @@ async function rows(context: ProjectContext, wallet: string): Promise<Rows> {
       idempotencyKey,
       leaseId: lease.leaseId,
       innerTxHash,
+      sponsorshipId: opening.sponsorship.id,
       eventId: event.id,
       endpointId: endpoint.id,
       dispatchId: dispatch.id,
@@ -899,6 +911,41 @@ const cases: Record<string, () => Promise<void>> = {
   },
   'feeSponsorships.release': async () => {
     await refused(async (tx) => feeSponsorships.release(tx, { innerTxHash: a.first.innerTxHash }));
+  },
+  'accountSponsorships.visible': async () => {
+    spans(
+      (await acrossA(async (tx) => accountSponsorships.visible(tx))).map((s) => s.id),
+      (r) => r.sponsorshipId,
+    );
+  },
+  'accountSponsorships.prepare': async () => {
+    await refused(async (tx) =>
+      accountSponsorships.prepare(tx, {
+        account: testAccount(),
+        envelope: 'AAAAAgAAAAB=',
+        txHash: txHash(),
+        expiresAt: EXPIRES_AT,
+        day: FEE_DAY,
+        reserve: 15_000_000n,
+        maxFee: 40_000n,
+      }),
+    );
+  },
+  'accountSponsorships.reserve': async () => {
+    await refused(async (tx) =>
+      accountSponsorships.reserve(tx, {
+        id: a.first.sponsorshipId,
+        day: FEE_DAY,
+        globalDailyCap: 1n << 40n,
+        now: new Date('2026-11-29T00:00:00Z'),
+      }),
+    );
+  },
+  'accountSponsorships.settle': async () => {
+    await refused(async (tx) => accountSponsorships.settle(tx, { id: a.first.sponsorshipId }));
+  },
+  'accountSponsorships.release': async () => {
+    await refused(async (tx) => accountSponsorships.release(tx, { id: a.first.sponsorshipId }));
   },
   'idempotencyKeys.reserve': async () => {
     await refused(async (tx) =>

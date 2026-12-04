@@ -48,9 +48,12 @@ import {
   type SponsoredFee,
   type SubmitResult,
   type TransactionTransfers,
+  type AccountOpening,
+  type AccountSponsor,
+  type ExpectedOpening,
 } from '../adapter.js';
 import type { ChannelPool } from '../channels.js';
-import { accountTurns, type AccountTurns } from '../turns.js';
+import { AccountBusyError, accountTurns, type AccountTurns } from '../turns.js';
 import {
   PAYOUT_STATUS,
   type MandateConfigView,
@@ -58,6 +61,7 @@ import {
   type PayoutRequest,
   type TxSigner,
 } from '../types.js';
+import { OPENING_RESERVE_STROOPS, openingProblem, openingTx } from './account-opening.js';
 import { isAccountAddress, isContractAddress } from './addresses.js';
 import { address, bytes32, encodeAllowEntries, i128, nativeOf } from './codec.js';
 import type { SorobanGateway } from './gateway.js';
@@ -291,7 +295,25 @@ interface Plan {
   readonly summary: (signer: string) => string;
 }
 
-export class StellarChainAdapter implements ChainAdapter, DigestPublisher {
+/** The sponsor sent something else since the opening was prepared. */
+function sequenceMoved(): ChainError {
+  return new ChainError(
+    'SIGNING_REQUEST_MISMATCH',
+    'The sponsor has sent other transactions since this was prepared; prepare it again',
+    { reason: 'sponsor_sequence_moved' },
+  );
+}
+
+/** Nothing reached the network: refused before applying, no turn, or a moved sequence. */
+function nothingSent(error: unknown): boolean {
+  return (
+    neverApplied(error) ||
+    error instanceof AccountBusyError ||
+    (error instanceof ChainError && error.reason === 'sponsor_sequence_moved')
+  );
+}
+
+export class StellarChainAdapter implements ChainAdapter, DigestPublisher, AccountSponsor {
   readonly version = CHAIN_ADAPTER_VERSION;
   readonly network: NetworkId;
   readonly passphrase: string;
@@ -1093,6 +1115,155 @@ export class StellarChainAdapter implements ChainAdapter, DigestPublisher {
       throw new RangeError('asset must be native or CODE:ISSUER');
     }
     return asset;
+  }
+
+  get sponsorsAccounts(): boolean {
+    return this.o.feeSponsor !== undefined;
+  }
+
+  private accountSponsor(): TxSigner {
+    const sponsor = this.o.feeSponsor;
+    if (sponsor === undefined) {
+      throw new ChainError('UNAVAILABLE', 'This server has no sponsor to open accounts with', {
+        reason: 'no_sponsor',
+      });
+    }
+    return sponsor;
+  }
+
+  async accountExists(owner: string, o: CallOptions): Promise<boolean> {
+    const who = this.parseAccount(owner);
+    return withDeadline(
+      o,
+      'read the account',
+      async () => (await this.o.chain.accountFacts(who)).exists,
+      (e) => toChainError(e, 'read the account'),
+    );
+  }
+
+  async prepareAccountOpening(owner: string, o: CallOptions): Promise<AccountOpening> {
+    const sponsor = this.accountSponsor();
+    const who = this.parseAccount(owner);
+    if (who === sponsor.publicKey) {
+      throw new ChainError('INVALID_ADDRESS', 'The sponsor cannot open an account for itself');
+    }
+    const { code, issuer } = this.o.asset;
+    return withDeadline(
+      o,
+      'prepare the account',
+      async (): Promise<AccountOpening> => {
+        if ((await this.o.chain.accountFacts(who)).exists) return { kind: 'exists' };
+        // Read on the sponsor's turn, so a send of its own that is under way
+        // lands first and the sequence read is the one this will need.
+        const source = await this.turns.run(
+          sponsor.publicKey,
+          () => this.o.chain.loadAccount(sponsor.publicKey),
+          o.signal,
+        );
+        const expires = this.now() + SIGN_WINDOW_SECONDS * 1000;
+        const tx = openingTx({
+          source,
+          owner: who,
+          asset: { code, issuer },
+          passphrase: this.passphrase,
+          maxTime: Math.floor(expires / 1000),
+        });
+        return {
+          kind: 'request',
+          request: {
+            network: this.network,
+            xdr: tx.toXdr(),
+            signer: who,
+            sponsor: sponsor.publicKey,
+            summary:
+              `Open your Stellar account ${who} with a ${code} trustline. UJIRA pays the ` +
+              `${formatUnits(OPENING_RESERVE_STROOPS)} XLM reserve and the fee, never holds ` +
+              'a key to your account, and nothing leaves your wallet.',
+            expiresAt: new Date(expires).toISOString(),
+            txHash: Buffer.from(tx.hash()).toString('hex'),
+            reserve: OPENING_RESERVE_STROOPS,
+            maxFee: BigInt(tx.fee),
+          },
+        };
+      },
+      (e) => toChainError(e, 'prepare the account'),
+    );
+  }
+
+  async submitAccountOpening(
+    signedXdr: string,
+    expected: ExpectedOpening,
+    o: CallOptions,
+    budget: FeeBudget,
+  ): Promise<{ readonly txHash: string }> {
+    const sponsor = this.accountSponsor();
+    if (expected.network !== this.network) {
+      throw mismatch(`it was prepared for ${expected.network}`);
+    }
+    const expires = Date.parse(expected.expiresAt);
+    if (Number.isNaN(expires) || expires <= this.now()) {
+      throw mismatch('its signing request has expired; prepare it again');
+    }
+    const owner = this.parseAccount(expected.signer);
+    const want = envelope(expected.xdr, this.passphrase);
+    const signed = envelope(signedXdr, this.passphrase);
+    // Checked on what the server stored, before the sponsor signs anything:
+    // the four opening operations and nothing else.
+    const problem = openingProblem(want, owner, sponsor.publicKey, this.o.asset);
+    if (problem !== null) throw mismatch(problem, 'not_an_opening');
+    const hash = signed.hash();
+    if (!Buffer.from(hash).equals(Buffer.from(want.hash()))) {
+      throw mismatch('its operations, source or sequence differ from the request');
+    }
+    const key = Keypair.fromPublicKey(owner);
+    if (!signed.signatures.some((s) => key.verify(hash, s.signature))) {
+      throw new ChainError('SIGNATURE_INVALID', `The transaction is not signed by ${owner}`);
+    }
+    if (o.signal.aborted) {
+      throw new ChainError('TIMEOUT', 'open the account did not finish before its deadline');
+    }
+    const fee: SponsoredFee = {
+      innerTxHash: Buffer.from(hash).toString('hex'),
+      maxFee: BigInt(signed.fee),
+    };
+    // Before anything leaves, so a refused fee or reserve sends nothing.
+    await budget.reserve(fee);
+
+    let sent: Submitted;
+    try {
+      sent = await withDeadline(
+        o,
+        'open the account',
+        () =>
+          this.turns.run(
+            sponsor.publicKey,
+            async () => {
+              // The sequence was fixed when the wallet signed, so a send of the
+              // sponsor's own since then makes this one unsendable.
+              const now = await this.o.chain.loadAccount(sponsor.publicKey);
+              if (BigInt(now.sequenceNumber()) + 1n !== BigInt(signed.sequence)) {
+                throw sequenceMoved();
+              }
+              sponsor.sign(signed);
+              return this.o.chain.submit(signed);
+            },
+            o.signal,
+          ),
+        (e) => toChainError(e, 'open the account'),
+      );
+    } catch (error) {
+      // A timeout may still land, so its reservation stands until it is known.
+      if (nothingSent(error)) await budget.release(fee).catch(() => undefined);
+      throw error;
+    }
+    await budget.settle(fee, sent.feeCharged ?? fee.maxFee).catch(() => undefined);
+    if (sent.status !== 'SUCCESS') {
+      throw new ChainError('TX_FAILED', `Opening the account failed on chain (${sent.hash})`, {
+        reason: 'opening_failed',
+        txHash: sent.hash,
+      });
+    }
+    return { txHash: sent.hash };
   }
 
   /**

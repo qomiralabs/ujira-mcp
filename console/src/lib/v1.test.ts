@@ -21,6 +21,7 @@ import {
   PROJECT_HEADER,
   createHttpV1Api,
   createV1Transport,
+  openingKey,
   retryAfterSeconds,
   v1ErrorText,
   type V1Api,
@@ -786,5 +787,63 @@ describe('a lost session', () => {
     await api.approvals().catch(() => undefined);
     expect(headers(calls[1])[PROJECT_HEADER]).toBe(IDS.project);
     expect(lost).toBe(1);
+  });
+});
+
+describe('opening an account with sponsored reserves', () => {
+  const VIEW = {
+    account: 'GBT7ITQKEX3Z2YWIYLPRQ5W3JLA2TJ3JTABB765ZYNG7VLX5YYUPI3DT',
+    exists: false,
+    sponsorAvailable: true,
+    reserveStroops: '15000000',
+    sponsorship: null,
+  };
+
+  it('reads, prepares and submits on the account sponsorship routes', async () => {
+    const request = RECORDED['POST /v1/mandates/prepare'];
+    const { api, calls } = recorder((c) =>
+      c.url.endsWith('/submit')
+        ? json(200, { txHash: 'a'.repeat(64) })
+        : c.url.endsWith('/prepare')
+          ? json(201, request)
+          : json(200, VIEW),
+    );
+    expect(await api.accountSponsorship()).toMatchObject({
+      exists: false,
+      reserveStroops: '15000000',
+    });
+    await api.prepareAccountOpening();
+    const signed = 'AAAAAgAAAAB+/xyz==';
+    expect(await api.submitAccountOpening(IDS.signing, signed)).toMatchObject({
+      txHash: 'a'.repeat(64),
+    });
+    expect(calls.map((c) => [c.init.method, c.url.split('?')[0]])).toEqual([
+      ['GET', '/v1/account-sponsorship'],
+      ['POST', '/v1/account-sponsorship/prepare'],
+      ['POST', '/v1/account-sponsorship/submit'],
+    ]);
+    expect(sent(calls[2])).toEqual({ signingRequestId: IDS.signing, xdr: signed });
+    expect(headers(calls[2])[IDEMPOTENCY_HEADER]).toBe(openingKey(IDS.signing, signed));
+  });
+
+  it('keys each signed opening by its signature, in characters a header can hold', () => {
+    const a = openingKey(IDS.signing, 'AAAA+/==');
+    expect(a).toMatch(/^[A-Za-z0-9_.:-]{1,255}$/);
+    expect(a).not.toBe(openingKey(IDS.signing, 'AAAB+/=='));
+  });
+
+  it('words each refusal by its reason', () => {
+    expect(v1ErrorText('ACCOUNT_SPONSORSHIP_REFUSED', '', undefined, 'ACCOUNT_EXISTS')).toBe(
+      'Your wallet already has a Stellar account.',
+    );
+    expect(v1ErrorText('ACCOUNT_SPONSORSHIP_REFUSED', '', undefined, 'ALREADY_SPONSORED')).toMatch(
+      /already opened an account/,
+    );
+    expect(v1ErrorText('RATE_LIMITED', '', 60, 'ACCOUNT_SPONSOR_GLOBAL_CAP')).toMatch(
+      /midnight UTC/,
+    );
+    expect(v1ErrorText('ACCOUNT_SPONSORSHIP_REFUSED', 'Server words', undefined, 'OTHER')).toBe(
+      'Server words',
+    );
   });
 });

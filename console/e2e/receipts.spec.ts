@@ -42,6 +42,19 @@ for (const width of WIDTHS) {
         reducedMotion: 'reduce',
         acceptDownloads: true,
       });
+      // The mock's ids are random, and a short id is hex, so now and then
+      // one holds a recipient's name: receipt ae15dada once matched a loose
+      // search for Ada beside Ada's own row. Every id here starts with those
+      // letters, so a row found by anything looser than its recipient cell
+      // fails on every run instead of one in a few hundred.
+      await context.addInitScript(() => {
+        let next = 0;
+        crypto.randomUUID = () => {
+          next += 1;
+          const n = next.toString(16).padStart(12, '0');
+          return `ada${n.slice(-5)}-0000-4000-8000-${n}`;
+        };
+      });
       const page = await context.newPage();
       const problems: string[] = [];
       page.on('console', (m) => {
@@ -76,9 +89,11 @@ for (const width of WIDTHS) {
       expect(csv.trim().split('\n')).toHaveLength(3);
       expect(csv).toContain(',Ada,');
 
+      // By the recipient cell, exactly: a text filter on the row matches any
+      // part of it, ids and hashes included, and ignores case.
       await table
         .getByRole('row')
-        .filter({ hasText: 'Ada' })
+        .filter({ has: page.getByRole('cell', { name: 'Ada', exact: true }) })
         .getByRole('button', { name: /^Open receipt/ })
         .click();
       const sheet = page.getByRole('dialog', { name: 'Receipt' });

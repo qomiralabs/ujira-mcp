@@ -118,7 +118,7 @@ describe('the job queue schemas', () => {
     });
   });
 
-  it('grant PUBLIC no function the queue installed, and no schema to anyone but the app', async () => {
+  it('grant PUBLIC no function the queue installed, and no schema to anyone but the app and the backup', async () => {
     const functions = await admin.query<{ object: string }>(
       `select format('function %s', p.oid::regprocedure) as object
          from pg_proc p join pg_namespace n on n.oid = p.pronamespace,
@@ -141,8 +141,12 @@ describe('the job queue schemas', () => {
         where n.nspname in ('graphile_worker', 'ujira_jobs') and a.grantee <> n.nspowner
         order by 1, 2, 3`,
     );
+    // The backup login reads the definitions, so a restore has the queue's
+    // tables, and holds nothing else there.
     expect(schemas.rows).toEqual([
+      { schema: 'graphile_worker', grantee: 'ujira_backup', privilege: 'USAGE' },
       { schema: 'ujira_jobs', grantee: 'ujira_app', privilege: 'USAGE' },
+      { schema: 'ujira_jobs', grantee: 'ujira_backup', privilege: 'USAGE' },
     ]);
   });
 

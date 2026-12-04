@@ -101,9 +101,11 @@ describe('npm run db:migrate', () => {
     expect(await main(['up'], env, again)).toBe(0);
     expect(again.lines.at(-1)).toBe(`db:migrate: nothing to do, ${MIGRATIONS_TABLE} is up to date`);
 
+    // The errors first, so a failing run shows what it said, not only its code.
     const down = capture();
-    expect(await main(['down', ALL], env, down)).toBe(0);
+    const code = await main(['down', ALL], env, down);
     expect(down.errors).toEqual([]);
+    expect(code).toBe(0);
     expect(await schemaExists(database.url)).toBe(false);
   });
 

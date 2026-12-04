@@ -11,6 +11,10 @@
 //   prepare <db>      read pg_restore's schema SQL on stdin, create every role
 //                     it names that the server lacks (no login), and create
 //                     the empty database <db>
+//   strip-column-options
+//                     copy pg_restore's schema SQL from stdin to stdout,
+//                     leaving out column options a standard Postgres does not
+//                     know (Render's pg_attver), and name each on stderr
 //   check <db>        the checks on the restored database, and the report;
 //                     exit 0 only when every check passes
 //   drop <db>         drop the restored database
@@ -21,7 +25,9 @@
 // and RESTORE_STARTED_US for the report, RESTORE_EXPECT_COUNTS (a JSON file
 // from `counts`) and RESTORE_REPORT (where to write the report as JSON).
 
+import { once } from 'node:events';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
 import {
@@ -33,6 +39,7 @@ import {
   restoreReport,
   restoreTarget,
   rowCountsAt,
+  stripColumnOptions,
 } from '../src/db/index.js';
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -71,6 +78,23 @@ async function main(argv: readonly string[], env: Env): Promise<number> {
       const sql = await readStdin();
       const done = await prepareRestore(restoreTarget(env), database ?? '', sql);
       process.stdout.write(`db-restore: ${done}\n`);
+      return 0;
+    }
+    case 'strip-column-options': {
+      if (database !== undefined) throw new RestoreRefusedError('too many arguments');
+      // Line by line, so a schema of any size streams through.
+      const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+      for await (const line of lines) {
+        const result = stripColumnOptions(line);
+        for (const option of result.leftOut) {
+          process.stderr.write(
+            `db-restore: left out column option ${option}, which a standard Postgres does not know\n`,
+          );
+        }
+        if (result.line !== null && !process.stdout.write(`${result.line}\n`)) {
+          await once(process.stdout, 'drain');
+        }
+      }
       return 0;
     }
     case 'drop': {
@@ -123,7 +147,7 @@ async function main(argv: readonly string[], env: Env): Promise<number> {
     }
     default:
       throw new RestoreRefusedError(
-        'usage: db-restore-checks.ts target | prepare <db> | check <db> | drop <db> | counts',
+        'usage: db-restore-checks.ts target | prepare <db> | strip-column-options | check <db> | drop <db> | counts',
       );
   }
 }

@@ -437,7 +437,10 @@ export {
   rolesInSchemaSql,
   rowCountsAt,
   runRestoreChecks,
+  STANDARD_COLUMN_OPTIONS,
+  stripColumnOptions,
   type MigrationStatus,
   type RestoreCheck,
   type RestoreTarget,
+  type StrippedLine,
 } from './restore-check.js';

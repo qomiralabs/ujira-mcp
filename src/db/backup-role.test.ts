@@ -50,7 +50,7 @@ describe('the backup login', () => {
     expect(rows).toEqual([]);
     // Not vacuous: the tenant tables, the ledger and the queue are all there.
     const counted = await client.query<{ schemas: string[] }>(
-      `select array_agg(distinct schema order by schema) as schemas from (${RELATIONS}) as r`,
+      `select array_agg(distinct schema::text order by schema::text) as schemas from (${RELATIONS}) as r`,
     );
     expect(counted.rows[0]?.schemas).toEqual(
       expect.arrayContaining(['graphile_worker', 'ops', 'public', 'ujira']),

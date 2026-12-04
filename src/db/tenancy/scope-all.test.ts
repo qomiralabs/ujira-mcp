@@ -37,7 +37,12 @@ import { idempotencyKeys } from '../repositories/idempotency.js';
 import { jobs, payoutJobQueue } from '../repositories/jobs.js';
 import { mandates } from '../repositories/mandates.js';
 import { memberAccess, memberInvitations } from '../repositories/memberships.js';
-import { outbox, webhookDeliveries, webhookEndpoints } from '../repositories/outbox.js';
+import {
+  outbox,
+  webhookDeliveries,
+  webhookDispatches,
+  webhookEndpoints,
+} from '../repositories/outbox.js';
 import { payoutBatches } from '../repositories/payout-batches.js';
 import { payoutJob, unwiredJobQueue } from '../repositories/payout-jobs.js';
 import { payoutStats } from '../repositories/payout-stats.js';
@@ -61,6 +66,7 @@ import {
   testAccounts,
   testContract,
   testHex32,
+  testWebhookSecret,
 } from '../testing/accounts.js';
 import { CATALOG_EXCEPTIONS, SEALED_TABLES, tenantColumnsOf } from '../testing/catalog.js';
 import { caseProblems } from '../testing/cross-tenant.js';
@@ -132,6 +138,7 @@ interface Rows {
   readonly innerTxHash: string;
   readonly eventId: string;
   readonly endpointId: string;
+  readonly dispatchId: string;
   readonly sessionId: string;
   readonly origin: string;
   readonly challengeId: string;
@@ -213,7 +220,8 @@ async function rows(context: ProjectContext, wallet: string): Promise<Rows> {
     const event = await outbox.append(tx, { eventType: 'payout.held', payload: {} });
     const endpoint = await webhookEndpoints.create(tx, {
       url: `https://example.com/${randomUUID()}`,
-      secretRef: 'ref',
+      id: randomUUID(),
+      secret: testWebhookSecret(),
       eventTypes: ['payout.held'],
     });
     await webhookDeliveries.record(tx, {
@@ -223,6 +231,13 @@ async function rows(context: ProjectContext, wallet: string): Promise<Rows> {
       status: 'failed',
     });
     await audit.record(tx, { action: 'api_key.created', actor: { kind: 'system' } });
+    // After the endpoint, so the fan out writes this project's dispatch row.
+    const dispatched = await outbox.append(tx, { eventType: 'payout.held', payload: {} });
+    const dispatch = await tx
+      .selectFrom('ujira.webhook_dispatches')
+      .select('id')
+      .where('event_id', '=', dispatched.id)
+      .executeTakeFirstOrThrow();
     const session = await embedSessions.create(tx, {
       recipientId: world.recipientId,
       tokenSha256: Buffer.from(txHash(), 'hex'),
@@ -266,6 +281,7 @@ async function rows(context: ProjectContext, wallet: string): Promise<Rows> {
       innerTxHash,
       eventId: event.id,
       endpointId: endpoint.id,
+      dispatchId: dispatch.id,
       sessionId: session.id,
       challengeId: challenge.id,
     };
@@ -909,7 +925,8 @@ const cases: Record<string, () => Promise<void>> = {
     await refused(async (tx) =>
       webhookEndpoints.create(tx, {
         url: `https://example.com/${randomUUID()}`,
-        secretRef: 'ref',
+        id: randomUUID(),
+        secret: testWebhookSecret(),
         eventTypes: ['payout.held'],
       }),
     );
@@ -950,6 +967,89 @@ const cases: Record<string, () => Promise<void>> = {
         webhookDeliveries.forEvent(tx, b.first.endpointId, b.first.eventId),
       ),
     ).toEqual([]);
+  },
+  // Read only, so it counts across A's projects and never B's.
+  'webhookEndpoints.countLive': async () => {
+    const theirs = await admin.query<{ count: string }>(
+      'select count(*)::text as count from ujira.webhook_endpoints where principal_id = $1 and deleted_at is null',
+      [a.first.context.principalId],
+    );
+    expect(String(await acrossA(async (tx) => webhookEndpoints.countLive(tx)))).toBe(
+      theirs.rows[0]?.count,
+    );
+  },
+  'webhookEndpoints.setEventTypes': async () => {
+    await refused(async (tx) =>
+      webhookEndpoints.setEventTypes(tx, a.first.endpointId, ['payout.paid']),
+    );
+  },
+  'webhookEndpoints.rotateSecret': async () => {
+    await refused(async (tx) =>
+      webhookEndpoints.rotateSecret(tx, a.first.endpointId, testWebhookSecret()),
+    );
+  },
+  'webhookEndpoints.remove': async () => {
+    await refused(async (tx) => webhookEndpoints.remove(tx, a.first.endpointId));
+  },
+  'webhookEndpoints.signingSecrets': async () => {
+    await reaches(
+      async (tx, id) => webhookEndpoints.signingSecrets(tx, id),
+      (r) => r.endpointId,
+      'worker',
+    );
+  },
+  'webhookDispatches.list': async () => {
+    const page = async (rows: Rows) =>
+      ids(
+        (await acrossA(async (tx) => webhookDispatches.list(tx, rows.endpointId, {}, PAGE))).items,
+      );
+    expect(await page(a.second)).toContain(a.second.dispatchId);
+    expect(await page(b.first)).toEqual([]);
+  },
+  'webhookDispatches.get': async () => {
+    const get = async (rows: Rows) =>
+      acrossA(async (tx) => webhookDispatches.get(tx, rows.endpointId, rows.dispatchId));
+    expect(await get(a.second)).toBeDefined();
+    expect(await get(b.first)).toBeUndefined();
+    expect(await get(b.second)).toBeUndefined();
+  },
+  'webhookDispatches.replay': async () => {
+    await refused(async (tx) =>
+      webhookDispatches.replay(tx, a.first.endpointId, a.first.dispatchId),
+    );
+  },
+  'webhookDispatches.sendTest': async () => {
+    await refused(async (tx) => webhookDispatches.sendTest(tx, a.first.endpointId));
+  },
+  'webhookDispatches.enqueueDue': async () => {
+    await refused(async (tx) => webhookDispatches.enqueueDue(tx, 10), '25006', 'worker');
+  },
+  'webhookDispatches.forDelivery': async () => {
+    await reaches(
+      async (tx, id) => webhookDispatches.forDelivery(tx, id),
+      (r) => r.dispatchId,
+      'worker',
+    );
+  },
+  'webhookDispatches.recordAttempt': async () => {
+    await refused(
+      async (tx) =>
+        webhookDispatches.recordAttempt(tx, a.first.dispatchId, {
+          status: 'succeeded',
+          responseStatus: 200,
+          errorCode: null,
+          durationMs: 1,
+        }),
+      '25006',
+      'worker',
+    );
+  },
+  'webhookDispatches.cancel': async () => {
+    await refused(
+      async (tx) => webhookDispatches.cancel(tx, a.first.dispatchId, 'ENDPOINT_DISABLED'),
+      '25006',
+      'worker',
+    );
   },
 
   // Domain.

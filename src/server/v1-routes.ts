@@ -44,6 +44,7 @@ import { recipientRoutes } from '../api/routes/recipients.js';
 import { selfWebhookRoutes } from '../api/routes/self-webhook.js';
 import { statsRoutes } from '../api/routes/stats.js';
 import { tenancyRoutes } from '../api/routes/tenancy.js';
+import { webhookRoutes } from '../api/routes/webhooks.js';
 import { createApiKeyService } from '../auth/api-key-service.js';
 import { databaseApiKeyRecords, databaseTokenStore } from '../auth/api-key-store.js';
 import { createEmbedAuthenticator } from '../auth/embed-auth.js';
@@ -94,6 +95,8 @@ import { Members } from '../tenancy/members.js';
 import { postgresMembersStore } from '../tenancy/members-postgres-store.js';
 import { postgresTenancyStore } from '../tenancy/postgres-store.js';
 import { Tenancy, type TenancyLimits } from '../tenancy/tenancy.js';
+import { postgresWebhookStore } from '../webhooks/postgres-store.js';
+import { createWebhookService } from '../webhooks/service.js';
 
 /** What a recipient's wallet must be able to take: testnet USDC, as CODE:ISSUER. */
 export const RECIPIENT_DESTINATION_ASSET =
@@ -324,6 +327,13 @@ export function v1Routes(o: V1RoutesOptions): V1Routes {
               nullifierKey: o.self.nullifierKey,
               log,
             }),
+    }),
+  );
+  // Endpoints are managed here; the worker role signs and sends.
+  routes.push(
+    ...webhookRoutes({
+      service: createWebhookService({ store: postgresWebhookStore(db), sealer: o.sealer }),
+      authenticate,
     }),
   );
   routes.push(

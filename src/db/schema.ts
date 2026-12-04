@@ -216,8 +216,17 @@ export interface WebhookEndpointsTable {
   readonly id: Generated<string>;
   readonly url: string;
   readonly secret_ref: string;
+  // Null only on a row an older release wrote; every write here sets both.
+  readonly secret_ciphertext: ColumnType<Buffer | null, Buffer, Buffer>;
+  readonly secret_nonce: ColumnType<Buffer | null, Buffer, Buffer>;
+  // Written only by the endpoint's update trigger, when a rotation replaces the secret.
+  readonly previous_secret_ref: DatabaseOnly<string | null>;
+  readonly previous_secret_ciphertext: DatabaseOnly<Buffer | null>;
+  readonly previous_secret_nonce: DatabaseOnly<Buffer | null>;
+  readonly previous_secret_expires_at: DatabaseOnly<Date | null>;
   readonly event_types: string[];
   readonly status: Generated<string>;
+  readonly deleted_at: ColumnType<Date | null, undefined, Date | string>;
   readonly created_at: DefaultTimestamp;
   readonly updated_at: DefaultTimestamp;
 }
@@ -233,7 +242,24 @@ export interface WebhookDeliveriesTable {
   readonly status: string;
   readonly response_status: NullableInt8;
   readonly error_code: string | null;
+  readonly duration_ms: NullableInt8;
   readonly created_at: DefaultTimestamp;
+}
+
+export interface WebhookDispatchesTable {
+  readonly principal_id: string;
+  readonly project_id: string;
+  readonly id: Generated<string>;
+  readonly endpoint_id: string;
+  readonly event_id: string;
+  readonly event_created_at: Timestamp;
+  readonly status: Generated<string>;
+  readonly attempts: ColumnType<string, undefined, bigint | number | string>;
+  readonly last_response_status: ColumnType<string | null, undefined, number | null>;
+  readonly last_error_code: ColumnType<string | null, undefined, string | null>;
+  readonly last_attempt_at: ColumnType<Date | null, undefined, Date | string>;
+  readonly created_at: DefaultTimestamp;
+  readonly updated_at: DefaultTimestamp;
 }
 
 export interface AgentKeysTable {
@@ -657,6 +683,7 @@ export interface Schema {
   'ujira.outbox_events': OutboxEventsTable;
   'ujira.webhook_endpoints': WebhookEndpointsTable;
   'ujira.webhook_deliveries': WebhookDeliveriesTable;
+  'ujira.webhook_dispatches': WebhookDispatchesTable;
   'ujira.agent_keys': AgentKeysTable;
   'ujira.mandates': MandatesTable;
   'ujira.recipients': RecipientsTable;
@@ -819,8 +846,15 @@ export const SCHEMA_COLUMNS = {
     id: true,
     url: true,
     secret_ref: true,
+    secret_ciphertext: true,
+    secret_nonce: true,
+    previous_secret_ref: true,
+    previous_secret_ciphertext: true,
+    previous_secret_nonce: true,
+    previous_secret_expires_at: true,
     event_types: true,
     status: true,
+    deleted_at: true,
     created_at: true,
     updated_at: true,
   },
@@ -835,7 +869,23 @@ export const SCHEMA_COLUMNS = {
     status: true,
     response_status: true,
     error_code: true,
+    duration_ms: true,
     created_at: true,
+  },
+  'ujira.webhook_dispatches': {
+    principal_id: true,
+    project_id: true,
+    id: true,
+    endpoint_id: true,
+    event_id: true,
+    event_created_at: true,
+    status: true,
+    attempts: true,
+    last_response_status: true,
+    last_error_code: true,
+    last_attempt_at: true,
+    created_at: true,
+    updated_at: true,
   },
   'ujira.agent_keys': {
     principal_id: true,

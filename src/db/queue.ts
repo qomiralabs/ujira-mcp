@@ -5,7 +5,8 @@
 // library: it talks to Postgres with a pool of its own, so it lives with the
 // driver, and nothing outside src/db learns which queue runs the jobs. Jobs
 // are added only through jobs.enqueuePayout, inside the transaction that
-// writes the payout; this file runs them.
+// writes the payout, and webhookDispatches.enqueueDue, inside the worker
+// transaction that marks the dispatches queued; this file runs them.
 //
 // Settings the queue must run with, from the monorepo's Graphile Worker spike:
 //

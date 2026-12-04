@@ -18,7 +18,12 @@ import { idempotencyKeys } from '../repositories/idempotency.js';
 import { jobs, payoutJobQueue } from '../repositories/jobs.js';
 import { mandates } from '../repositories/mandates.js';
 import { memberAccess, memberInvitations } from '../repositories/memberships.js';
-import { outbox, webhookDeliveries, webhookEndpoints } from '../repositories/outbox.js';
+import {
+  outbox,
+  webhookDeliveries,
+  webhookDispatches,
+  webhookEndpoints,
+} from '../repositories/outbox.js';
 import { payoutBatches } from '../repositories/payout-batches.js';
 import { unwiredJobQueue } from '../repositories/payout-jobs.js';
 import { payoutStats } from '../repositories/payout-stats.js';
@@ -40,7 +45,15 @@ import type { Repositories } from '../testing/cross-tenant.js';
 export const CROSS_TENANT_SUITES = {
   tenancy: { principals, projects, members, apiTokens },
   memberships: { memberAccess, memberInvitations },
-  records: { audit, feeSponsorships, idempotencyKeys, outbox, webhookEndpoints, webhookDeliveries },
+  records: {
+    audit,
+    feeSponsorships,
+    idempotencyKeys,
+    outbox,
+    webhookEndpoints,
+    webhookDeliveries,
+    webhookDispatches,
+  },
   domain: { agentKeys, mandates, recipients, recipientPii, payoutMethods, signingRequests },
   payouts: {
     payouts,
@@ -79,6 +92,8 @@ export const OUTSIDE_TENANCY: Readonly<Record<string, string>> = {
     'the reconcile sweep, in db.unscoped() as the worker: one definer function across every tenant by design, answering only payout ids, their tenants and when each last moved; the app and tenant transactions are refused, as test/reconcile.db.test.ts shows',
   'receipt-seals#receiptSealTargets':
     'the receipt seal sweep, in db.unscoped() as the worker: one definer function across every tenant by design, answering only the tenant ids of projects with seals to batch or batches to publish',
+  'outbox#webhookDispatchTargets':
+    'the webhook dispatch sweep, in db.unscoped() as the worker: one definer function across every tenant by design, answering only which projects have a dispatch waiting; the app is refused, as test/webhooks.db.test.ts shows',
   'wallet-challenges#walletChallengeRetention':
     'the worker prune of challenges that proved nothing, one definer function across every tenant by design',
   'recipient-identities#identityTenants':

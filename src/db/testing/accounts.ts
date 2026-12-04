@@ -8,6 +8,7 @@
 
 import { randomBytes } from 'node:crypto';
 
+import type { SealedWebhookSecret } from '../repositories/outbox.js';
 import type { AccountParser } from '../repositories/values.js';
 
 const BASE32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -37,3 +38,10 @@ export const sealed = (fill: number, length = 48): Buffer => Buffer.alloc(length
 export const nonce = (fill: number): Buffer => Buffer.alloc(12, fill);
 
 export const testHex32 = (): string => randomBytes(32).toString('hex');
+
+// A webhook signing secret as the app stores it, under a ref of its own.
+export const testWebhookSecret = (): SealedWebhookSecret => ({
+  secretRef: `ref-${randomBytes(8).toString('hex')}`,
+  ciphertext: sealed(5),
+  nonce: nonce(6),
+});

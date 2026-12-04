@@ -154,8 +154,7 @@ describe('grants on ujira', () => {
         'relation outbox_events SELECT',
         'relation webhook_deliveries INSERT',
         'relation webhook_deliveries SELECT',
-        'relation webhook_endpoints INSERT',
-        'relation webhook_endpoints SELECT',
+        'relation webhook_dispatches SELECT',
         'relation api_tokens INSERT',
         'relation api_tokens SELECT',
         'relation api_tokens UPDATE',
@@ -179,6 +178,10 @@ describe('grants on ujira', () => {
         'relation receipt_seals SELECT',
         'relation receipts SELECT',
         'relation recipients SELECT',
+        'relation webhook_deliveries INSERT',
+        'relation webhook_deliveries SELECT',
+        'relation webhook_dispatches SELECT',
+        'relation webhook_endpoints SELECT',
       ],
       ujira_reader: [
         ...REFERENCE,
@@ -200,6 +203,7 @@ describe('grants on ujira', () => {
         'relation audit_log SELECT',
         'relation outbox_events SELECT',
         'relation webhook_deliveries SELECT',
+        'relation webhook_dispatches SELECT',
         'relation api_tokens SELECT',
         'relation principal_members SELECT',
         'relation principals SELECT',
@@ -665,6 +669,42 @@ describe('grants on ujira', () => {
     expect(await readable('ujira_worker', 'ujira.recipient_pii')).toEqual([]);
   });
 
+  it('lets only the worker read a sealed webhook secret, and the app write one only with a new ref', async () => {
+    const columns = async (role: string, privilege: string): Promise<string[]> => {
+      const found = await client.query<{ column_name: string }>(
+        `select a.attname::text as column_name
+           from pg_attribute a
+          where a.attrelid = 'ujira.webhook_endpoints'::regclass and a.attnum > 0
+            and not a.attisdropped
+            and has_column_privilege($1::name, a.attrelid, a.attnum, $2)`,
+        [role, privilege],
+      );
+      return found.rows.map((row) => row.column_name).sort();
+    };
+    const sealedColumns = [
+      'previous_secret_ciphertext',
+      'previous_secret_nonce',
+      'previous_secret_ref',
+      'secret_ciphertext',
+      'secret_nonce',
+    ];
+    const appReads = await columns('ujira_app', 'SELECT');
+    expect(appReads.filter((name) => sealedColumns.includes(name))).toEqual([]);
+    expect(await columns('ujira_reader', 'SELECT')).not.toContain('secret_ref');
+    expect(await columns('ujira_worker', 'SELECT')).toEqual(expect.arrayContaining(sealedColumns));
+    // The previous secret is only ever copied by the endpoint's own trigger.
+    expect(await columns('ujira_app', 'UPDATE')).toEqual([
+      'deleted_at',
+      'event_types',
+      'secret_ciphertext',
+      'secret_nonce',
+      'secret_ref',
+      'status',
+      'url',
+    ]);
+    expect(await columns('ujira_worker', 'UPDATE')).toEqual([]);
+  });
+
   it('lets each service role call the context functions and the entry points of its job, and nothing else', async () => {
     const all = await grants();
     // The verifier recomputes hashes with the function the chain trigger uses,
@@ -714,6 +754,7 @@ describe('grants on ujira', () => {
         'function ujira.reconcile_targets(integer,timestamp with time zone,uuid,integer)',
         'function ujira.sessions_delete_expired(integer)',
         'function ujira.wallet_challenges_delete_expired(integer)',
+        'function ujira.webhook_dispatch_targets(uuid,uuid,integer)',
       ],
       ujira_reader: [...CONTEXT, AUDIT_ROW_HASH],
     };
@@ -881,6 +922,7 @@ describe('roles', () => {
       'ujira.sessions_delete_expired(integer)': 'ujira_fn_sessions',
       'ujira.take_rate_limit_tokens(text[],integer[],integer[])': 'ujira_fn_rate_limits',
       'ujira.wallet_challenges_delete_expired(integer)': 'ujira_fn_wallet_prune',
+      'ujira.webhook_dispatch_targets(uuid,uuid,integer)': 'ujira_fn_reconcile',
     });
     // A definer that searched the caller's path could be handed a look alike
     // function or table by anyone able to create one.

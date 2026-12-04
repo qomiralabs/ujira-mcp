@@ -295,7 +295,10 @@ jobs:
   # compatible server: it refuses a login with more than read rights and a
   # table that would hide rows, then dumps, encrypts, uploads, lists and
   # prunes, and the stored object is checked by its checksum and decrypted.
-  # scripts/db-backup.test.sh holds the checks, so they run the same on a
+  # Then that backup is restored into a throwaway Postgres and checked, after
+  # the restore has refused a Render host, the backed up host, a tampered
+  # backup and the wrong key. scripts/db-backup.test.sh and
+  # scripts/db-restore.test.sh hold the checks, so they run the same on a
   # laptop. The passwords below guard loopback servers thrown away with the
   # runner.
   backups:
@@ -361,7 +364,17 @@ jobs:
           BACKUP_S3_ENDPOINT: http://127.0.0.1:9000
           R2_ACCESS_KEY_ID: backup-test
           R2_SECRET_ACCESS_KEY: backup-test-not-secret
+          KEEP_BACKUP_DIR: ${{ runner.temp }}/kept-backup
         run: scripts/db-backup.test.sh
+
+      - name: Restore that backup, and check what was restored
+        env:
+          UJIRA_BACKUP_TEST_ADMIN_URL: postgresql://postgres:backup-test-not-secret@127.0.0.1:5432/postgres
+          BACKUP_S3_ENDPOINT: http://127.0.0.1:9000
+          R2_ACCESS_KEY_ID: backup-test
+          R2_SECRET_ACCESS_KEY: backup-test-not-secret
+          KEEP_BACKUP_DIR: ${{ runner.temp }}/kept-backup
+        run: scripts/db-restore.test.sh
 
       - name: Show the S3 server's log
         if: ${{ failure() }}

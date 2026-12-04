@@ -54,7 +54,7 @@ Once, in this order.
 5. **Network.** GitHub's hosted runners have no fixed addresses. If the database's inbound allow list is not open already, it has to admit them: either `0.0.0.0/0`, with the database then protected by TLS and strong per login passwords, or GitHub's published Actions ranges, which are long and change. This is the owner's decision.
 6. **The environment.** In GitHub, create the environment `backups`, limit its deployment branches to `development` (scheduled runs come from the default branch), and add the six secrets above.
 7. **The first run.** Actions, Backup, Run workflow, on `development`. It should end with `event=backup_succeeded` and a summary naming the key, its size and checksum; the bucket then holds the `.dump.age` and its `.sha256`.
-8. **The first drill.** Restore that backup as the restore runbook says, and record it.
+8. **The first drill.** Restore that backup as `docs/runbooks/restore.md` says, and record it in its drill log.
 
 ## When a backup fails
 

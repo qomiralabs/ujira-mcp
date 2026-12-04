@@ -29,14 +29,15 @@ import {
 } from '../src/chain/adapter.js';
 import { StellarChainAdapter } from '../src/chain/stellar/adapter.js';
 import { TESTNET_PASSPHRASE } from '../src/chain/stellar/gateway.js';
-import type {
-  AccountFacts,
-  AccountView,
-  LedgerEntriesRead,
-  StellarNetworkPort,
-  Submitted,
+import {
+  RestoreNeededError,
+  type AccountFacts,
+  type AccountView,
+  type LedgerEntriesRead,
+  type StellarNetworkPort,
+  type Submitted,
 } from '../src/chain/stellar/network.js';
-import { instanceKey } from '../src/chain/stellar/ttl.js';
+import { balanceKey, instanceKey } from '../src/chain/stellar/ttl.js';
 import { EngineError } from '../src/errors.js';
 import { FeeSponsorCapError } from '../src/payouts/errors.js';
 import {
@@ -273,6 +274,7 @@ function world(
   } = {},
 ) {
   const chain = options.chain ?? new FeeChargingNetwork();
+  const logs: string[] = [];
   const adapter = new StellarChainAdapter({
     gateway: new FakeMandateRpc(),
     chain,
@@ -280,9 +282,9 @@ function world(
     asset: { code: 'USDC', issuer: ISSUER, contract: USDC_CONTRACT },
     ...(options.withSponsor === false ? {} : { feeSponsor: sponsor }),
     now: () => NOW_MS,
+    log: (line) => logs.push(line),
   });
   const ledger = new MemoryLedger();
-  const logs: string[] = [];
   let clock = NOW_MS;
   const submitter = new SponsoredSubmitter({
     adapter,
@@ -621,6 +623,12 @@ const CREATE_OWN_FEE = 2_023_640n;
 const SHARED_EXTENSION_FEE = 70_899_852n;
 const CONTRACT_EXTENDS_BELOW = 30 * LEDGERS_PER_DAY;
 const CONTRACT_EXTENDS_TO = 31 * LEDGERS_PER_DAY;
+// Bringing back the archived shared entries, the 66 KB mandate Wasm above
+// all. Not a measured figure: no shared entry has archived on testnet yet. It
+// is set above the 5 XLM principal cap, which is what the issue is about.
+const SHARED_RESTORE_FEE = 64_000_000n;
+// A restored entry comes back with the network's minimum time to live.
+const RESTORED_LEDGERS = 7 * LEDGERS_PER_DAY;
 
 const code = (fill: number) =>
   stellarXdr.LedgerKey.contractCode(
@@ -651,33 +659,54 @@ function sorobanDataOf(tx: Transaction): stellarXdr.SorobanTransactionData | nul
   return ext.type === 'sorobanData' ? ext.sorobanData : null;
 }
 
+const keyId = (key: stellarXdr.LedgerKey) => key.toXdr('base64');
+
 /**
  * A network where a create reads the factory's instance and the shared Wasm,
  * and the contracts extend those from inside the create when they have fewer
  * than 30 days left, so its resource fee carries the rent, as on testnet.
+ *
+ * An archived entry is restored by the create itself, as the network does
+ * since automatic restore: the simulation moves it to the read-write
+ * footprint, marks it archived, and prices the restore into the resource fee.
+ * With `restoreIn` set to 'preamble' the simulation instead refuses and names
+ * what must be restored first, as it did before.
  */
 class SharedRentNetwork extends FeeChargingNetwork {
   latest = 6_050_611;
   shared = [instanceKey(FACTORY), code(1), code(2)];
   newMandate = instanceKey(USDC_CONTRACT);
+  /** Entries the create reads that are its own, such as a balance; none unless a test adds one. */
+  own: stellarXdr.LedgerKey[] = [];
   liveUntil = new Map<string, number>();
   extensions: Transaction[] = [];
+  restores: Transaction[] = [];
   renewalStatus: Submitted['status'] = 'SUCCESS';
+  restoreStatus: Submitted['status'] = 'SUCCESS';
+  restoreIn: 'transaction' | 'preamble' = 'transaction';
 
   constructor(daysLeft: number) {
     super();
     for (const key of this.shared) {
-      this.liveUntil.set(key.toXdr('base64'), this.latest + daysLeft * LEDGERS_PER_DAY);
+      this.liveUntil.set(keyId(key), this.latest + daysLeft * LEDGERS_PER_DAY);
     }
   }
 
   ledgersLeft(key: stellarXdr.LedgerKey): number {
-    return (this.liveUntil.get(key.toXdr('base64')) ?? 0) - this.latest;
+    return (this.liveUntil.get(keyId(key)) ?? 0) - this.latest;
+  }
+
+  archive(key: stellarXdr.LedgerKey): void {
+    this.liveUntil.set(keyId(key), 0);
+  }
+
+  archived(key: stellarXdr.LedgerKey): boolean {
+    return this.ledgersLeft(key) < 0;
   }
 
   ledgerEntries(keys: readonly stellarXdr.LedgerKey[]): Promise<LedgerEntriesRead> {
     const entries = keys.flatMap((key) => {
-      const until = this.liveUntil.get(key.toXdr('base64'));
+      const until = this.liveUntil.get(keyId(key));
       return until === undefined
         ? []
         : [{ key, val: instanceOf(FACTORY), liveUntilLedgerSeq: until }];
@@ -691,14 +720,45 @@ class SharedRentNetwork extends FeeChargingNetwork {
     if (op?.type === 'extendFootprintTtl') {
       const asked = sorobanDataOf(tx);
       if (asked === null) throw new Error('an extension names its entries');
+      for (const key of new SorobanDataBuilder(asked).getReadOnly()) {
+        if (this.archived(key)) throw new Error('an archived entry cannot be extended');
+      }
       data = new SorobanDataBuilder(asked).setResourceFee(SHARED_EXTENSION_FEE).build();
+    } else if (op?.type === 'restoreFootprint') {
+      const asked = sorobanDataOf(tx);
+      if (asked === null) throw new Error('a restore names its entries');
+      data = new SorobanDataBuilder(asked).setResourceFee(SHARED_RESTORE_FEE).build();
     } else {
-      const lapsing = this.shared.some((k) => this.ledgersLeft(k) < CONTRACT_EXTENDS_BELOW);
-      data = new SorobanDataBuilder()
-        .setReadOnly(this.shared)
-        .setReadWrite([this.newMandate])
-        .setResourceFee(CREATE_OWN_FEE + (lapsing ? SHARED_EXTENSION_FEE : 0n))
+      const read = [...this.shared, ...this.own];
+      const archived = read.filter((k) => this.archived(k));
+      if (archived.length > 0 && this.restoreIn === 'preamble') {
+        return Promise.reject(new RestoreNeededError(archived));
+      }
+      const live = read.filter((k) => !this.archived(k));
+      const lapsing = this.shared.some(
+        (k) => !this.archived(k) && this.ledgersLeft(k) < CONTRACT_EXTENDS_BELOW,
+      );
+      const built = new SorobanDataBuilder()
+        .setReadOnly(live)
+        .setReadWrite([this.newMandate, ...archived])
+        .setResourceFee(
+          CREATE_OWN_FEE +
+            (lapsing ? SHARED_EXTENSION_FEE : 0n) +
+            (archived.length > 0 ? SHARED_RESTORE_FEE : 0n),
+        )
         .build();
+      data =
+        archived.length === 0
+          ? built
+          : new stellarXdr.SorobanTransactionData({
+              ext: stellarXdr.SorobanTransactionDataExt.resourceExt(
+                new stellarXdr.SorobanResourcesExtV0({
+                  archivedSorobanEntries: archived.map((_, i) => i + 1),
+                }),
+              ),
+              resources: built.resources,
+              resourceFee: built.resourceFee,
+            });
     }
     return Promise.resolve(
       TransactionBuilder.cloneFrom(tx, {
@@ -721,7 +781,18 @@ class SharedRentNetwork extends FeeChargingNetwork {
       for (const key of new SorobanDataBuilder(data ?? undefined).getReadOnly()) {
         this.liveUntil.set(key.toXdr('base64'), this.latest + op.extendTo);
       }
+    } else if (op?.type === 'restoreFootprint') {
+      this.restores.push(inner);
+      if (this.restoreStatus === 'FAILED') {
+        return { hash: Buffer.from(tx.hash()).toString('hex'), status: 'FAILED' };
+      }
+      for (const key of new SorobanDataBuilder(data ?? undefined).getReadWrite()) {
+        if (this.archived(key)) this.liveUntil.set(keyId(key), this.latest + RESTORED_LEDGERS);
+      }
     } else if (data !== null) {
+      for (const key of [...this.shared, ...this.own]) {
+        if (this.archived(key)) this.liveUntil.set(keyId(key), this.latest + RESTORED_LEDGERS);
+      }
       // The contracts extend what they find under 30 days, inside the create.
       for (const key of this.shared) {
         if (this.ledgersLeft(key) < CONTRACT_EXTENDS_BELOW) {
@@ -796,6 +867,7 @@ describe("a fresh principal's first create_mandate", () => {
     await submitter.submit(BRAVO, second.xdr, second.req, o());
 
     expect(chain.extensions).toHaveLength(1);
+    expect(chain.restores).toHaveLength(0);
     expect(ledger.usedBy(BRAVO.principalId)).toBeLessThan(CREATE_OWN_FEE + 1_000n);
   });
 
@@ -806,6 +878,7 @@ describe("a fresh principal's first create_mandate", () => {
     await create(adapter);
 
     expect(chain.extensions).toHaveLength(0);
+    expect(chain.restores).toHaveLength(0);
   });
 
   it('renews nothing without a sponsor, since the principal then pays its own way', async () => {
@@ -831,16 +904,6 @@ describe("a fresh principal's first create_mandate", () => {
     expect((error as ChainError).reason).toBe('shared_renewal_failed');
   });
 
-  it('leaves an archived entry to the transaction, which restores it', async () => {
-    const chain = new SharedRentNetwork(27);
-    for (const key of chain.shared) chain.liveUntil.set(key.toXdr('base64'), 0);
-    const { adapter } = world({ chain });
-
-    await create(adapter);
-
-    expect(chain.extensions).toHaveLength(0);
-  });
-
   it('still refuses a principal past its cap', async () => {
     const chain = new SharedRentNetwork(27);
     const { submitter, adapter } = world({ chain, dailyCap: CREATE_OWN_FEE - 1n });
@@ -850,5 +913,166 @@ describe("a fresh principal's first create_mandate", () => {
     expect(await refusal(() => submitter.submit(ALPHA, xdr, req, o()))).toBeInstanceOf(
       FeeSponsorCapError,
     );
+  });
+});
+
+function envelopeOf(req: SigningRequest): Transaction {
+  return TransactionBuilder.fromXdr(req.xdr, TESTNET_PASSPHRASE) as Transaction;
+}
+
+/** Indices into the read-write footprint the transaction would restore itself. */
+function restoredBy(tx: Transaction): number[] {
+  const ext = sorobanDataOf(tx)?.ext;
+  return ext?.type === 'resourceExt' ? ext.resourceExt.archivedSorobanEntries : [];
+}
+
+describe('an archived shared entry', () => {
+  // The keep alive restores shared entries on its own, so one is archived
+  // only after weeks without it and without any prepare touching the entry.
+  function archivedWasm(): SharedRentNetwork {
+    const chain = new SharedRentNetwork(40);
+    const [, , mandateWasm] = chain.shared;
+    if (mandateWasm === undefined) throw new Error('the mandate Wasm');
+    chain.archive(mandateWasm);
+    return chain;
+  }
+
+  it("leaves a fresh principal's first create_mandate sponsored under the default caps", async () => {
+    const chain = archivedWasm();
+    const { submitter, adapter, ledger } = world({ chain });
+
+    const { req, xdr } = await create(adapter);
+    await submitter.submit(ALPHA, xdr, req, o());
+
+    expect(ledger.usedBy(ALPHA.principalId)).toBeLessThan(CREATE_OWN_FEE + 1_000n);
+    expect(ledger.usedByMember(ANNE)).toBeLessThan(CREATE_OWN_FEE + 1_000n);
+  });
+
+  it('is restored and then renewed by the sponsor, each in a transaction of its own', async () => {
+    const chain = archivedWasm();
+    const { adapter, logs } = world({ chain });
+    const before = chain.balances.get(sponsor.publicKey) ?? 0n;
+
+    const { req } = await create(adapter);
+
+    expect(chain.restores).toHaveLength(1);
+    const restore = chain.restores[0];
+    expect(restore?.source).toBe(sponsor.publicKey);
+    expect(
+      new SorobanDataBuilder(sorobanDataOf(restore as Transaction) ?? undefined).getReadWrite(),
+    ).toHaveLength(1);
+    expect(chain.extensions).toHaveLength(1);
+    expect(chain.extensions[0]?.source).toBe(sponsor.publicKey);
+    for (const key of chain.shared) {
+      expect(chain.ledgersLeft(key)).toBeGreaterThan(31 * LEDGERS_PER_DAY);
+    }
+    // The envelope the principal signs carries its own work and nothing to restore.
+    const tx = envelopeOf(req);
+    expect(sorobanDataOf(tx)?.resourceFee).toBe(CREATE_OWN_FEE);
+    expect(restoredBy(tx)).toEqual([]);
+    expect(chain.balances.get(sponsor.publicKey)).toBeLessThan(before - SHARED_RESTORE_FEE);
+
+    const restored = logs.filter((l) => l.startsWith('event=shared_entries_restored '));
+    expect(restored).toHaveLength(1);
+    expect(restored[0]).toContain('count=1');
+    expect(restored[0]).toContain(`feeStroops=${String(SHARED_RESTORE_FEE + 100n)}`);
+    expect(restored[0]).toContain(
+      `txHash=${Buffer.from((restore as Transaction).hash()).toString('hex')}`,
+    );
+  });
+
+  it('is restored when the simulation names it in a restore preamble instead', async () => {
+    const chain = archivedWasm();
+    chain.restoreIn = 'preamble';
+    const { adapter } = world({ chain });
+
+    const { req } = await create(adapter);
+
+    expect(chain.restores).toHaveLength(1);
+    expect(chain.extensions).toHaveLength(1);
+    expect(sorobanDataOf(envelopeOf(req))?.resourceFee).toBe(CREATE_OWN_FEE);
+  });
+
+  it('restores once when two prepares race for it', async () => {
+    const chain = archivedWasm();
+    const { submitter, adapter, ledger } = world({ chain });
+
+    const [a, b] = await Promise.all([create(adapter), create(adapter)]);
+
+    expect(chain.restores).toHaveLength(1);
+    expect(chain.extensions).toHaveLength(1);
+    for (const { req } of [a, b]) {
+      expect(sorobanDataOf(envelopeOf(req))?.resourceFee).toBe(CREATE_OWN_FEE);
+    }
+    await submitter.submit(ALPHA, a.xdr, a.req, o());
+    await submitter.submit(BRAVO, b.xdr, b.req, o());
+    expect(ledger.usedBy(ALPHA.principalId)).toBeLessThan(CREATE_OWN_FEE + 1_000n);
+    expect(ledger.usedBy(BRAVO.principalId)).toBeLessThan(CREATE_OWN_FEE + 1_000n);
+  });
+
+  it('answers a typed error, and hands out nothing, when the restore fails on chain', async () => {
+    const chain = archivedWasm();
+    chain.restoreStatus = 'FAILED';
+    const { adapter, logs } = world({ chain });
+
+    const error = await refusal(() => create(adapter));
+
+    expect(error).toBeInstanceOf(ChainError);
+    expect((error as ChainError).code).toBe('TX_FAILED');
+    expect((error as ChainError).reason).toBe('shared_restore_failed');
+    expect((error as ChainError).txHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(chain.extensions).toHaveLength(0);
+    expect(logs.filter((l) => l.startsWith('event=shared_entries_restored '))).toHaveLength(0);
+  });
+
+  it('tries again on the next prepare after a failed restore', async () => {
+    const chain = archivedWasm();
+    chain.restoreStatus = 'FAILED';
+    const { adapter } = world({ chain });
+    await refusal(() => create(adapter));
+
+    chain.restoreStatus = 'SUCCESS';
+    const { req } = await create(adapter);
+
+    expect(chain.restores).toHaveLength(2);
+    expect(sorobanDataOf(envelopeOf(req))?.resourceFee).toBe(CREATE_OWN_FEE);
+  });
+
+  it("leaves a principal's own archived entry to its transaction", async () => {
+    const chain = new SharedRentNetwork(40);
+    const own = balanceKey(USDC_CONTRACT, MANDATE);
+    chain.own = [own];
+    chain.archive(own);
+    const { adapter } = world({ chain });
+
+    const { req } = await create(adapter);
+
+    expect(chain.restores).toHaveLength(0);
+    expect(restoredBy(envelopeOf(req))).toHaveLength(1);
+  });
+
+  it('restores nothing without a sponsor, since the principal then pays its own way', async () => {
+    const chain = archivedWasm();
+    const { adapter } = world({ chain, withSponsor: false });
+
+    const { req } = await create(adapter);
+
+    expect(chain.restores).toHaveLength(0);
+    expect(chain.extensions).toHaveLength(0);
+    const tx = envelopeOf(req);
+    expect(sorobanDataOf(tx)?.resourceFee).toBe(CREATE_OWN_FEE + SHARED_RESTORE_FEE);
+    expect(restoredBy(tx)).toHaveLength(1);
+  });
+
+  it('answers restore_needed as before without a sponsor when the simulation asks for a restore', async () => {
+    const chain = archivedWasm();
+    chain.restoreIn = 'preamble';
+    const { adapter } = world({ chain, withSponsor: false });
+
+    const error = await refusal(() => create(adapter));
+
+    expect(error).toBeInstanceOf(ChainError);
+    expect((error as ChainError).reason).toBe('restore_needed');
+    expect(chain.restores).toHaveLength(0);
   });
 });

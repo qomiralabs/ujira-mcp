@@ -92,6 +92,23 @@ export interface StellarNetworkPort {
 const fail = (code: ChainErrorCode, reason: string, message: string, cause?: unknown) =>
   new ChainError(code, message, { reason, ...(cause === undefined ? {} : { cause }) });
 
+/**
+ * The simulation would not price the call until archived entries are
+ * restored, and names them, so a sponsor can restore the shared ones first.
+ * Networks with automatic restore price the restore into the call instead.
+ */
+export class RestoreNeededError extends ChainError {
+  readonly keys: readonly xdr.LedgerKey[];
+
+  constructor(keys: readonly xdr.LedgerKey[]) {
+    super('UNAVAILABLE', 'Contract state must be restored first; try again later', {
+      reason: 'restore_needed',
+    });
+    this.name = 'RestoreNeededError';
+    this.keys = keys;
+  }
+}
+
 /** A Horizon decimal amount as minor units, with integer math only. */
 export function decimalToMinor(value: string, decimals = 7): bigint {
   const match = /^(\d+)(?:\.(\d+))?$/.exec(value);
@@ -271,11 +288,7 @@ export class StellarNetwork implements StellarNetworkPort {
       throw fail('TX_FAILED', 'simulation_failed', `The network would refuse this: ${first}`);
     }
     if (rpc.Api.isSimulationRestore(sim)) {
-      throw fail(
-        'UNAVAILABLE',
-        'restore_needed',
-        'Contract state must be restored first; try again later',
-      );
+      throw new RestoreNeededError(sim.restorePreamble.transactionData.getReadWrite());
     }
     return rpc.assembleTransaction(tx, sim).build();
   }

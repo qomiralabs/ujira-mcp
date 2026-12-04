@@ -22,7 +22,7 @@ import type { Route } from '../api/route.js';
 import { loadRateLimitSettings, type RateLimitSettings } from '../auth/rate-limit.js';
 import { loadSignInSettings, type SignInSettings } from '../auth/settings.js';
 import type { WalletProofVerifier } from '../auth/wallet-message.js';
-import type { ChainAdapter } from '../chain/adapter.js';
+import type { ChainAdapter, DigestPublisher } from '../chain/adapter.js';
 import type { AgentAccounts } from '../chain/agent-accounts.js';
 import { createEngine, demoFeatures, loadSettings } from '../config.js';
 import { consoleFromEnv, loadConsoleSettings, sessionOwners } from '../console/index.js';
@@ -48,6 +48,7 @@ import type { Heartbeats } from '../worker/heartbeat.js';
 import { sponsorTurns } from './account-turns.js';
 import { observabilityFromEnv } from './observability.js';
 import type { RoleHandle } from './run.js';
+import { receiptKeysFromEnv } from './receipt-keys.js';
 import { postgresStores } from './stores.js';
 import { v1Routes, type SelfWiring, type V1Routes } from './v1-routes.js';
 
@@ -107,7 +108,7 @@ function signInWiring(
   keys: SignInKeys,
   settings: Extract<SignInSettings, { readonly enabled: true }>,
   env: Env,
-  adapter: ChainAdapter & WalletProofVerifier,
+  adapter: ChainAdapter & WalletProofVerifier & DigestPublisher,
   network: 'testnet' | 'pubnet',
   executor: string,
   log: (line: string) => void,
@@ -128,6 +129,9 @@ function signInWiring(
     addressKey,
     rateLimits,
     ...(self === undefined ? {} : { self }),
+    // Seals are checked against every receipt key and the roots on chain.
+    receiptKeys: receiptKeysFromEnv(env).known,
+    digests: adapter,
   });
 }
 

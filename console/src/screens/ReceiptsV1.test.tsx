@@ -427,14 +427,19 @@ describe('a receipt and Verify', () => {
     expect(await within(sheet).findByText('Matches Stellar')).toBeTruthy();
   });
 
-  it('says a blocked receipt has no transaction, and gives the rule', async () => {
+  it('verifies a blocked receipt by its seal, and gives the rule', async () => {
     const w = await world();
     render(tree(<ReceiptsPage />, { v1: w.v1, session: sessionFor(w, w.main) }));
     await screen.findByText('2 receipts');
-    const { sheet } = await openBy('900.00 USDC');
+    const { sheet, user } = await openBy('900.00 USDC');
     expect(await within(sheet).findByText('Over the max per payment.')).toBeTruthy();
-    expect(within(sheet).getByText('No transaction to verify')).toBeTruthy();
-    expect(within(sheet).queryByRole('button', { name: 'Verify' })).toBeNull();
+    await user.click(within(sheet).getByRole('button', { name: 'Verify' }));
+    expect(await within(sheet).findByText('Signed and unchanged')).toBeTruthy();
+    expect(
+      within(sheet).getByText('Sealed when it was issued, and published on Stellar.'),
+    ).toBeTruthy();
+    // No transaction, so no chain match is claimed either way.
+    expect(within(sheet).queryByText('Does not match Stellar')).toBeNull();
   });
 
   it('opens from a shared link and closes on the close button', async () => {

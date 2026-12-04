@@ -5,16 +5,20 @@
 // receipt.issue task as the worker runs it, then the receipt service the
 // routes read through. The chain is not called to issue; verify is covered
 // against a recorded testnet transaction in src/receipts/verify.test.ts.
+// Seals go the whole way: signed at issue, batched and published by the
+// sweep over a chain held in memory, then checked as a third party would.
 
-import { randomUUID } from 'node:crypto';
+import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 
+import type { DigestRecord, MessageSigner } from '../src/chain/adapter.js';
 import { receiptRef } from '../src/chain/stellar/wallet-proof.js';
 import {
   payoutLegs,
   payouts,
   receipts,
+  receiptSeals,
   unwiredJobQueue,
   type Database,
   type Payout,
@@ -32,6 +36,7 @@ import {
 } from '../src/db/testing/index.js';
 import { createReceiptService } from '../src/receipts/service.js';
 import { payoutJobHandler, type WorkerTransaction } from '../src/worker/payout-jobs.js';
+import { databaseSealPorts, ReceiptSealSweep } from '../src/worker/receipt-seal-sweep.js';
 import { receiptTask } from '../src/worker/receipt-task.js';
 
 const adminUrl = inject('dbAdminUrl');
@@ -64,10 +69,45 @@ afterAll(async () => {
   await database.drop();
 });
 
+function testSigner(): MessageSigner {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const x = publicKey.export({ format: 'jwk' }).x ?? '';
+  return {
+    id: 'GRECEIPTKEYFORTESTS',
+    publicKeyHex: Buffer.from(x, 'base64url').toString('hex'),
+    sign: (message) => sign(null, message, privateKey),
+  };
+}
+
+const signer = testSigner();
+const KEYS = [{ id: signer.id, publicKeyHex: signer.publicKeyHex }];
+
 const handler = () =>
-  payoutJobHandler(db, receiptTask({ chain, log: (line) => lines.push(line) }), (line) =>
+  payoutJobHandler(db, receiptTask({ chain, signer, log: (line) => lines.push(line) }), (line) =>
     lines.push(line),
   );
+
+// A chain held in memory that keeps what was published, by transaction.
+function digestChain() {
+  const published = new Map<string, string>();
+  return {
+    published,
+    network: 'stellar:testnet' as const,
+    publishDigest: (digest: string) => {
+      const txHash = randomUUID().replace(/-/g, '').padEnd(64, '0');
+      published.set(txHash, digest);
+      return Promise.resolve({ txHash });
+    },
+    digestRecord: (txHash: string): Promise<DigestRecord> => {
+      const digest = published.get(txHash);
+      return Promise.resolve(
+        digest === undefined
+          ? { status: 'NOT_FOUND' }
+          : { status: 'SUCCESS', ledger: 7, source: signer.id, digest, at: new Date() },
+      );
+    },
+  };
+}
 
 function job(payoutId: string, on: PayoutWorld = world, attempt = 1): QueuedJob {
   return {
@@ -256,6 +296,125 @@ describe('the receipt service', () => {
       code: 'RECEIPT_NOT_FOUND',
     });
     await expect(service.verify(world.context, mine.id, 'req')).rejects.toMatchObject({
+      code: 'RECEIPT_NOT_FOUND',
+    });
+  });
+});
+
+describe('receipt seals', () => {
+  async function issued(payout: Payout): Promise<string> {
+    await handler()(job(payout.id));
+    const found = await asWorker(world, (tx) => receipts.forPayout(tx, payout.id));
+    if (found === undefined) throw new Error('no receipt issued');
+    return found.id;
+  }
+
+  async function sweep(digests: ReturnType<typeof digestChain>) {
+    return new ReceiptSealSweep({
+      ports: databaseSealPorts(db),
+      chain: digests,
+      signer,
+      publisher: { publicKey: signer.id, sign: () => undefined },
+      log: (line) => lines.push(line),
+    }).run(new AbortController().signal);
+  }
+
+  it('seals a receipt at issue, once, signed by the receipt key', async () => {
+    const payout = await blocked();
+    const id = await issued(payout);
+    await handler()(job(payout.id));
+    const sealed = await asWorker(world, (tx) => receiptSeals.forReceipt(tx, id));
+    expect(sealed?.seal).toMatchObject({ receiptId: id, signer: signer.id, placement: null });
+    expect(sealed?.batch).toBeNull();
+  });
+
+  it('checks a blocked receipt by its seal once it is batched and published', async () => {
+    const id = await issued(await blocked());
+    const digests = digestChain();
+    const run = await sweep(digests);
+    expect(run.batched).toBeGreaterThan(0);
+    expect(run.failed).toBe(0);
+    const service = createReceiptService({ db, chain, digests, keys: KEYS });
+    const verified = await service.verify(world.context, id, 'req');
+    expect(verified).toEqual({
+      matched: false,
+      field: 'txHash',
+      txHash: null,
+      seal: {
+        valid: true,
+        document: 'ok',
+        signature: 'ok',
+        inclusion: 'ok',
+        rootSignature: 'ok',
+        publication: 'ok',
+      },
+    });
+    const proof = await service.proof(world.context, id);
+    expect(proof.seal?.batch?.publication?.network).toBe('stellar:testnet');
+    if (proof.seal === null) throw new Error('not sealed');
+    expect((await service.check(proof.document, proof.seal, 'req')).valid).toBe(true);
+    // Nothing is left waiting, so the next run has nothing to do.
+    expect(await sweep(digests)).toMatchObject({ batched: 0, published: 0 });
+  });
+
+  it('checks a paid receipt by its seal as well as by its transaction', async () => {
+    const id = await issued(await paid(randomUUID().replace(/-/g, '').repeat(2)));
+    const digests = digestChain();
+    await sweep(digests);
+    const service = createReceiptService({ db, chain, digests, keys: KEYS });
+    const proof = await service.proof(world.context, id);
+    expect(proof.document.outcome).toBe('paid');
+    if (proof.seal === null) throw new Error('not sealed');
+    expect(await service.check(proof.document, proof.seal, 'req')).toMatchObject({
+      valid: true,
+      publication: 'ok',
+    });
+  });
+
+  it('fails a tampered receipt, and a root that is not on chain', async () => {
+    const id = await issued(await blocked());
+    const digests = digestChain();
+    await sweep(digests);
+    const service = createReceiptService({ db, chain, digests, keys: KEYS });
+    const { document, seal } = await service.proof(world.context, id);
+    if (seal === null || seal.batch === null) throw new Error('not batched');
+    const raised = { ...document, amount: { ...document.amount, amount: '1' } };
+    expect(await service.check(raised, seal, 'req')).toMatchObject({
+      valid: false,
+      document: 'failed',
+    });
+    const cleared = { ...document, blockedBy: null, outcome: 'paid' };
+    expect((await service.check(cleared, seal, 'req')).valid).toBe(false);
+    const elsewhere = digestChain();
+    const unpublished = createReceiptService({ db, chain, digests: elsewhere, keys: KEYS });
+    expect(await unpublished.check(document, seal, 'req')).toMatchObject({
+      valid: false,
+      publication: 'failed',
+    });
+    // With no key UJIRA published, the same seal vouches for nothing.
+    const strangers = createReceiptService({ db, chain, digests, keys: [] });
+    expect((await strangers.check(document, seal, 'req')).valid).toBe(false);
+  });
+
+  it('answers no seal for a receipt issued before receipts were sealed', async () => {
+    const payout = await blocked();
+    const legacy = await asWorker(world, (tx) => receipts.issue(tx, payout.id, null));
+    const service = createReceiptService({ db, chain, keys: KEYS });
+    expect((await service.verify(world.context, legacy.receipt.id, 'req')).seal).toBeNull();
+    expect((await service.proof(world.context, legacy.receipt.id)).seal).toBeNull();
+  });
+
+  it("does not hand out another tenant's proof", async () => {
+    const theirs = await blocked(other);
+    await payoutJobHandler(
+      db,
+      receiptTask({ chain, signer, log: () => undefined }),
+      () => undefined,
+    )(job(theirs.id, other));
+    const found = await asWorker(other, (tx) => receipts.forPayout(tx, theirs.id));
+    if (found === undefined) throw new Error('no receipt issued');
+    const service = createReceiptService({ db, chain, keys: KEYS });
+    await expect(service.proof(world.context, found.id)).rejects.toMatchObject({
       code: 'RECEIPT_NOT_FOUND',
     });
   });

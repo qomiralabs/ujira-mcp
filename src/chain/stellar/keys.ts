@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs';
 import { Keypair, StrKey, type FeeBumpTransaction, type Transaction } from '@stellar/stellar-sdk';
 
 import { EngineError } from '../../errors.js';
-import type { TxSigner } from '../types.js';
+import type { MessageSigner, TxSigner } from '../types.js';
 
 export type { Keypair } from '@stellar/stellar-sdk';
 
@@ -89,20 +89,31 @@ export function signerFrom(keypair: Keypair): TxSigner {
   };
 }
 
+/** Signs plain bytes with the same key; the account is how others name it. */
+export function messageSignerFrom(keypair: Keypair): MessageSigner {
+  return {
+    id: keypair.publicKey(),
+    publicKeyHex: Buffer.from(keypair.rawPublicKey()).toString('hex'),
+    sign: (message) => keypair.sign(Buffer.from(message)),
+  };
+}
+
+/** An account's raw Ed25519 public key as 64 hex digits, or undefined for anything else. */
+export function accountPublicKeyHex(account: string): string | undefined {
+  if (!StrKey.isValidEd25519PublicKey(account)) return undefined;
+  return Buffer.from(StrKey.decodeEd25519PublicKey(account)).toString('hex');
+}
+
 type Env = Readonly<Record<string, string | undefined>>;
 
-/**
- * The signer named by `<prefix>_SECRET` or `<prefix>_KEY_FILE`, or undefined
- * when neither is set. Setting both is refused, since one would silently win.
- */
-export function signerFromEnv(env: Env, prefix: string): TxSigner | undefined {
+function keypairFromEnv(env: Env, prefix: string): Keypair | undefined {
   const inline = env[`${prefix}_SECRET`];
   const file = env[`${prefix}_KEY_FILE`];
   if (inline !== undefined && inline !== '' && file !== undefined && file !== '') {
     throw new EngineError('config_invalid', `set ${prefix}_SECRET or ${prefix}_KEY_FILE, not both`);
   }
   if (inline !== undefined && inline !== '') {
-    return signerFrom(keypairFromText(inline, `${prefix}_SECRET`));
+    return keypairFromText(inline, `${prefix}_SECRET`);
   }
   if (file !== undefined && file !== '') {
     let text: string;
@@ -113,7 +124,30 @@ export function signerFromEnv(env: Env, prefix: string): TxSigner | undefined {
         cause: error,
       });
     }
-    return signerFrom(keypairFromText(text, `${prefix}_KEY_FILE`));
+    return keypairFromText(text, `${prefix}_KEY_FILE`);
   }
   return undefined;
+}
+
+/**
+ * The signer named by `<prefix>_SECRET` or `<prefix>_KEY_FILE`, or undefined
+ * when neither is set. Setting both is refused, since one would silently win.
+ */
+export function signerFromEnv(env: Env, prefix: string): TxSigner | undefined {
+  const keypair = keypairFromEnv(env, prefix);
+  return keypair === undefined ? undefined : signerFrom(keypair);
+}
+
+/**
+ * As signerFromEnv, for a key that signs documents as well as the
+ * transactions that publish them from its own account.
+ */
+export function documentKeyFromEnv(
+  env: Env,
+  prefix: string,
+): { readonly tx: TxSigner; readonly message: MessageSigner } | undefined {
+  const keypair = keypairFromEnv(env, prefix);
+  return keypair === undefined
+    ? undefined
+    : { tx: signerFrom(keypair), message: messageSignerFrom(keypair) };
 }

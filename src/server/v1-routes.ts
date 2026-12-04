@@ -53,7 +53,7 @@ import { SignIn } from '../auth/sign-in.js';
 import { createTokenAuthenticator } from '../auth/token-auth.js';
 import { tokenEnvironmentFor } from '../auth/token.js';
 import type { WalletProofVerifier } from '../auth/wallet-message.js';
-import type { ChainAdapter } from '../chain/adapter.js';
+import type { ChainAdapter, DigestPublisher } from '../chain/adapter.js';
 import type { AgentAccounts } from '../chain/agent-accounts.js';
 import { TESTNET_USDC_CONTRACT } from '../chain/stellar/testnet.js';
 import { payoutJobQueue, type Database } from '../db/index.js';
@@ -84,6 +84,7 @@ import { createPayoutService } from '../payouts/payout-service.js';
 import { databasePayoutStore } from '../payouts/payout-store.js';
 import { postgresMandateStore } from '../payouts/postgres-mandate-store.js';
 import { createRecipientService } from '../payouts/recipients.js';
+import type { ReceiptKey } from '../receipts/seal.js';
 import { createReceiptService } from '../receipts/service.js';
 import { postgresTenancyStore } from '../tenancy/postgres-store.js';
 import { Tenancy, type TenancyLimits } from '../tenancy/tenancy.js';
@@ -127,6 +128,10 @@ export interface V1RoutesOptions {
   readonly rateLimits?: RateLimitSettings;
   /** Self verification, once its account exists; off when left out. */
   readonly self?: SelfWiring;
+  /** The keys receipt seals may be signed with; none means no seal checks out. */
+  readonly receiptKeys?: readonly ReceiptKey[];
+  /** Reads published seal batch roots back; without it a publication is left unchecked. */
+  readonly digests?: Pick<DigestPublisher, 'network' | 'digestRecord'>;
 }
 
 export interface SelfWiring {
@@ -190,8 +195,14 @@ export function v1Routes(o: V1RoutesOptions): V1Routes {
     chain: o.adapter,
     log,
   });
-  // Verify reads the transaction a receipt names back through the adapter.
-  const receipts = createReceiptService({ db, chain: o.adapter });
+  // Verify reads the transaction a receipt names back through the adapter,
+  // and a seal's published root through the digest reader.
+  const receipts = createReceiptService({
+    db,
+    chain: o.adapter,
+    ...(o.receiptKeys === undefined ? {} : { keys: o.receiptKeys }),
+    ...(o.digests === undefined ? {} : { digests: o.digests }),
+  });
   const routes: Route[] = [
     ...authRoutes(session),
     ...tenancyRoutes({ signIn, tenancy, origin: o.origin }),

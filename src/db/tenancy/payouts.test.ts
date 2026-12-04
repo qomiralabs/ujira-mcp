@@ -29,6 +29,7 @@ import { unwiredJobQueue } from '../repositories/payout-jobs.js';
 import { payoutStats, type PayoutPeriodStats } from '../repositories/payout-stats.js';
 import { payoutViews } from '../repositories/payout-views.js';
 import { payoutLegs, payouts } from '../repositories/payouts.js';
+import { receiptSeals } from '../repositories/receipt-seals.js';
 import { receipts } from '../repositories/receipts.js';
 import { CROSS_TENANT_SUITES } from './registry.js';
 
@@ -43,9 +44,15 @@ interface Rows {
   readonly legId: string;
   readonly finishedPayoutId: string;
   readonly receiptId: string;
+  // The receipt is sealed and its seal is in no batch; the batch is the
+  // project's own, waiting to be published.
+  readonly batchId: string;
   // In pending_approval, for the approvals queue.
   readonly waitingPayoutId: string;
 }
+
+const SEAL_FORMAT = 'ujira.receipt.v1';
+const SIGNATURE = Buffer.alloc(64, 9).toString('base64');
 
 interface Tenant {
   readonly first: Rows;
@@ -101,8 +108,26 @@ async function rows(context: ProjectContext): Promise<Rows> {
     .transaction(async (tx) => payouts.create(tx, newPayout(world), unwiredJobQueue));
   const receipt = await db.withTenant('worker', { ...context, scope: 'project' }, async (tx) => {
     await payouts.transition(tx, finished.payout.id, { from: 'queued', to: 'failed' });
-    return receipts.issue(tx, finished.payout.id, null);
+    const issued = await receipts.issue(tx, finished.payout.id, null);
+    await receiptSeals.seal(tx, {
+      receiptId: issued.receipt.id,
+      documentSha256: testHex32(),
+      documentFormat: SEAL_FORMAT,
+      signer: null,
+      signature: null,
+    });
+    return issued;
   });
+  // A batch with no seal in it yet, planted past the policies, so each
+  // project has one waiting to be published while its seal waits for a batch.
+  const batch = await admin.query<{ id: string }>(
+    `insert into ujira.receipt_seal_batches
+       (principal_id, project_id, root, leaf_count, signer, signature)
+     values ($1, $2, $3, 1, 'GSIGNER', $4) returning id`,
+    [context.principalId, context.projectId, Buffer.alloc(32, 4), Buffer.alloc(64, 5)],
+  );
+  const batchId = batch.rows[0]?.id;
+  if (batchId === undefined) throw new Error('no batch written');
   const waiting = await db
     .tenant(context)
     .transaction(async (tx) => payouts.create(tx, newPayout(world), unwiredJobQueue));
@@ -122,8 +147,17 @@ async function rows(context: ProjectContext): Promise<Rows> {
     legId: leg.id,
     finishedPayoutId: finished.payout.id,
     receiptId: receipt.receipt.id,
+    batchId,
     waitingPayoutId: waiting.payout.id,
   };
+}
+
+async function sealColumn(receiptId: string, column: string): Promise<unknown> {
+  const result = await admin.query<{ value: unknown }>(
+    `select ${column} as value from ujira.receipt_seals where receipt_id = $1`,
+    [receiptId],
+  );
+  return result.rows[0]?.value;
 }
 
 async function tenant(name: string): Promise<Tenant> {
@@ -252,6 +286,85 @@ const cases: Record<string, () => Promise<void>> = {
       expect(
         await asA(async (tx) => receipts.forPayout(tx, other.finishedPayoutId)),
       ).toBeUndefined();
+    }
+  },
+  'receiptSeals.seal': async () => {
+    // Another tenant's receipt fails the seal's composite key.
+    for (const other of foreign()) {
+      expect(
+        await codeOf(
+          asAWorker(async (tx) =>
+            receiptSeals.seal(tx, {
+              receiptId: other.receiptId,
+              documentSha256: testHex32(),
+              documentFormat: SEAL_FORMAT,
+              signer: 'GSIGNER',
+              signature: SIGNATURE,
+            }),
+          ),
+        ),
+      ).toBe('23503');
+      expect(await sealColumn(other.receiptId, 'signer')).toBeNull();
+    }
+    const again = await asAWorker(async (tx) =>
+      receiptSeals.seal(tx, {
+        receiptId: a.first.receiptId,
+        documentSha256: testHex32(),
+        documentFormat: SEAL_FORMAT,
+        signer: null,
+        signature: null,
+      }),
+    );
+    expect(again.created).toBe(false);
+  },
+  'receiptSeals.forReceipt': async () => {
+    for (const other of foreign()) {
+      expect(await asA(async (tx) => receiptSeals.forReceipt(tx, other.receiptId))).toBeUndefined();
+    }
+    const own = await asA(async (tx) => receiptSeals.forReceipt(tx, a.first.receiptId));
+    expect(own?.seal.receiptId).toBe(a.first.receiptId);
+  },
+  'receiptSeals.unbatched': async () => {
+    const own = await asAWorker(async (tx) => receiptSeals.unbatched(tx, 100));
+    expect(own.map((seal) => seal.receiptId)).toEqual([a.first.receiptId]);
+  },
+  'receiptSeals.batch': async () => {
+    // Another tenant's seal cannot be placed, so the whole batch is refused
+    // and nothing of it is kept.
+    for (const other of foreign()) {
+      const planted = asAWorker(async (tx) =>
+        receiptSeals.batch(tx, {
+          root: testHex32(),
+          signer: 'GSIGNER',
+          signature: SIGNATURE,
+          leaves: [{ receiptId: other.receiptId, proof: [] }],
+        }),
+      );
+      await expect(planted).rejects.toMatchObject({ field: 'leaves' });
+      expect(await sealColumn(other.receiptId, 'batch_id')).toBeNull();
+    }
+    const batches = await admin.query<{ count: string }>(
+      'select count(*)::text as count from ujira.receipt_seal_batches where project_id = $1',
+      [a.first.context.projectId],
+    );
+    expect(batches.rows[0]?.count).toBe('1');
+  },
+  'receiptSeals.unpublished': async () => {
+    const own = await asAWorker(async (tx) =>
+      receiptSeals.unpublished(tx, { limit: 100, maxAttempts: 10 }),
+    );
+    expect(own.map((batch) => batch.id)).toEqual([a.first.batchId]);
+  },
+  'receiptSeals.recordPublication': async () => {
+    for (const other of foreign()) {
+      expect(
+        await asAWorker(async (tx) =>
+          receiptSeals.recordPublication(tx, other.batchId, { failed: true }),
+        ),
+      ).toBeUndefined();
+      expect(await columnOf('ujira.receipt_seal_batches', 'publish_attempts', other.batchId)).toBe(
+        '0',
+      );
     }
   },
   'payoutViews.get': async () => {

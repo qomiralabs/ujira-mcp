@@ -36,6 +36,12 @@ export interface TransactionRecord {
   readonly ledger: number;
   readonly calls: readonly RecordedCall[];
   readonly transfers: readonly RecordedTransfer[];
+  /** The account that sent it, when the answer said. */
+  readonly source?: string;
+  /** A hash memo's 32 bytes as hex; absent for any other memo or none. */
+  readonly memoHash?: string;
+  /** When its ledger closed, when the answer said. */
+  readonly closedAt?: Date;
 }
 
 /** Most operations a transaction can hold, so one page of them is all of them. */
@@ -44,7 +50,19 @@ export const MAX_OPERATIONS = 100;
 const horizonTransaction = z.object({
   successful: z.boolean(),
   ledger: z.int().positive(),
+  source_account: z.string().min(1).max(69).optional(),
+  memo_type: z.string().max(16).optional(),
+  memo: z.string().max(128).optional(),
+  created_at: z.iso.datetime().optional(),
 });
+
+// Horizon writes a hash memo in base64; anything but 32 bytes is not one.
+function memoHashOf(tx: z.output<typeof horizonTransaction>): string | undefined {
+  if (tx.memo_type !== 'hash') return undefined;
+  const bytes = Buffer.from(tx.memo ?? '', 'base64');
+  if (bytes.length !== 32 || bytes.toString('base64') !== tx.memo) throw shape('a memo');
+  return bytes.toString('hex');
+}
 
 const balanceChange = z.object({
   asset_type: z.string(),
@@ -126,6 +144,8 @@ export function recordFromHorizon(transaction: unknown, operations: unknown): Tr
   const ops = horizonOperations.safeParse(operations);
   if (!ops.success) throw shape('its operations');
   const records = ops.data._embedded.records;
+  const memoHash = memoHashOf(tx.data);
+  const { source_account: source, created_at: createdAt } = tx.data;
   return {
     successful: tx.data.successful,
     ledger: tx.data.ledger,
@@ -134,5 +154,8 @@ export function recordFromHorizon(transaction: unknown, operations: unknown): Tr
       return call === null ? [] : [call];
     }),
     transfers: records.flatMap(transfersOf),
+    ...(source === undefined ? {} : { source }),
+    ...(memoHash === undefined ? {} : { memoHash }),
+    ...(createdAt === undefined ? {} : { closedAt: new Date(createdAt) }),
   };
 }

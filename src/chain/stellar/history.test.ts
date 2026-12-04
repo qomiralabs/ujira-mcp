@@ -27,7 +27,20 @@ describe('recordFromHorizon', () => {
           amount: 50_000_000n,
         },
       ],
+      source: 'GD3XRLSLLSHDWCYVIVDKAZ2AQPBFCPV35HJGWGGYKVAWCYJKWWBRVRMK',
+      closedAt: new Date('2026-11-13T11:01:19Z'),
     });
+  });
+
+  it('reads a hash memo as its 32 bytes, and refuses one of another length', () => {
+    const digest = 'ab'.repeat(32);
+    const memo = Buffer.from(digest, 'hex').toString('base64');
+    const tx = { ...(fixture('execute-tx') as object), memo_type: 'hash', memo };
+    expect(recordFromHorizon(tx, fixture('execute-ops')).memoHash).toBe(digest);
+    const short = { ...tx, memo: Buffer.alloc(31).toString('base64') };
+    expect(() => recordFromHorizon(short, fixture('execute-ops'))).toThrow(ChainError);
+    const text = { ...tx, memo_type: 'text', memo: 'hello' };
+    expect(recordFromHorizon(text, fixture('execute-ops')).memoHash).toBeUndefined();
   });
 
   it('reads a recorded request transaction as a call that moved nothing', () => {

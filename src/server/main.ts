@@ -27,7 +27,7 @@ import { retentionPruneTasks } from '../worker/retention-prunes.js';
 import { parseRoles } from './roles.js';
 import { runServer, type RoleHandle } from './run.js';
 import { ListenError, startWeb, WEB_GRACE_MS } from './web.js';
-import { payoutTasksFromEnv } from './worker-tasks.js';
+import { payoutTasksFromEnv, receiptSealTasksFromEnv } from './worker-tasks.js';
 
 const prefixed = (service: string) =>
   jsonLog({ service, write: (json) => process.stdout.write(`${json}\n`) });
@@ -64,6 +64,7 @@ try {
           scheduledFor: (db) => [
             reconcileSweepTask(db, workerLog, heartbeats),
             ...retentionPruneTasks(db, workerLog, heartbeats),
+            ...receiptSealTasksFromEnv(process.env, workerLog, db),
           ],
           heartbeats,
         })),

@@ -125,6 +125,8 @@ describe('grants on ujira', () => {
         'relation payout_legs SELECT',
         'relation payouts SELECT',
         'relation receipt_log SELECT',
+        'relation receipt_seal_batches SELECT',
+        'relation receipt_seals SELECT',
         'relation receipts SELECT',
         'relation recipient_pii INSERT',
         'relation recipient_pii SELECT',
@@ -169,6 +171,8 @@ describe('grants on ujira', () => {
         'relation payout_methods SELECT',
         'relation payout_legs SELECT',
         'relation payouts SELECT',
+        'relation receipt_seal_batches SELECT',
+        'relation receipt_seals SELECT',
         'relation receipts SELECT',
         'relation recipients SELECT',
       ],
@@ -180,6 +184,8 @@ describe('grants on ujira', () => {
         'relation payout_methods SELECT',
         'relation payout_legs SELECT',
         'relation payouts SELECT',
+        'relation receipt_seal_batches SELECT',
+        'relation receipt_seals SELECT',
         'relation receipts SELECT',
         'relation recipients SELECT',
         'relation signing_requests SELECT',
@@ -519,6 +525,67 @@ describe('grants on ujira', () => {
     );
   });
 
+  it('lets only the worker write a receipt seal and a batch, and move only their batch and publication', async () => {
+    const columns = await client.query<{ grant: string }>(
+      `select format('%s %s %s.%s', grantee, privilege_type, table_name, column_name) as grant
+         from information_schema.column_privileges
+        where table_schema = 'ujira'
+          and table_name in ('receipt_seals', 'receipt_seal_batches')
+          and grantee in ('ujira_app', 'ujira_worker', 'ujira_reader')
+          and privilege_type in ('INSERT', 'UPDATE')`,
+    );
+    const grantsOf = (privilege: string, table: string, names: string[]) =>
+      names.map((name) => `ujira_worker ${privilege} ${table}.${name}`);
+    expect(columns.rows.map((row) => row.grant).sort()).toEqual(
+      [
+        ...grantsOf('INSERT', 'receipt_seals', [
+          'document_format',
+          'document_sha256',
+          'principal_id',
+          'project_id',
+          'receipt_id',
+          'signature',
+          'signer',
+        ]),
+        ...grantsOf('UPDATE', 'receipt_seals', ['batch_id', 'leaf_index', 'proof']),
+        ...grantsOf('INSERT', 'receipt_seal_batches', [
+          'leaf_count',
+          'principal_id',
+          'project_id',
+          'root',
+          'signature',
+          'signer',
+        ]),
+        ...grantsOf('UPDATE', 'receipt_seal_batches', [
+          'network',
+          'publish_attempts',
+          'published_at',
+          'published_tx',
+        ]),
+      ].sort(),
+    );
+    // The sweep's role sees whether a row still waits, and its tenant, and no
+    // hash, signature or proof.
+    const sweep = await client.query<{ grant: string }>(
+      `select format('%s.%s', table_name, column_name) as grant
+         from information_schema.column_privileges
+        where table_schema = 'ujira'
+          and table_name in ('receipt_seals', 'receipt_seal_batches')
+          and grantee = 'ujira_fn_reconcile'`,
+    );
+    expect(sweep.rows.map((row) => row.grant).sort()).toEqual([
+      'receipt_seal_batches.created_at',
+      'receipt_seal_batches.principal_id',
+      'receipt_seal_batches.project_id',
+      'receipt_seal_batches.publish_attempts',
+      'receipt_seal_batches.published_tx',
+      'receipt_seals.batch_id',
+      'receipt_seals.created_at',
+      'receipt_seals.principal_id',
+      'receipt_seals.project_id',
+    ]);
+  });
+
   it('lets only the worker read an agent secret, and the reader no personal data', async () => {
     const readable = async (role: string, table: string): Promise<string[]> => {
       const found = await client.query<{ column_name: string }>(
@@ -594,6 +661,7 @@ describe('grants on ujira', () => {
         'function ujira.embed_sessions_delete_expired(integer)',
         'function ujira.idempotency_keys_delete_expired(integer)',
         'function ujira.rate_limit_buckets_delete_refilled(integer)',
+        'function ujira.receipt_seal_targets(integer,integer)',
         'function ujira.reconcile_targets(integer,timestamp with time zone,uuid,integer)',
         'function ujira.sessions_delete_expired(integer)',
         'function ujira.wallet_challenges_delete_expired(integer)',
@@ -747,6 +815,7 @@ describe('roles', () => {
       'ujira.idempotency_keys_delete_expired(integer)': 'ujira_retention',
       'ujira.principal_project_count()': 'ujira_fn_caps',
       'ujira.rate_limit_buckets_delete_refilled(integer)': 'ujira_retention',
+      'ujira.receipt_seal_targets(integer,integer)': 'ujira_fn_reconcile',
       'ujira.recipient_identity_resolve(uuid)': 'ujira_fn_tokens',
       'ujira.reconcile_targets(integer,timestamp with time zone,uuid,integer)':
         'ujira_fn_reconcile',

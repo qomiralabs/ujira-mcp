@@ -168,6 +168,50 @@ export interface VerifyWords {
   readonly text: string;
 }
 
+export interface SealWords {
+  readonly tone: 'paid' | 'waiting' | 'blocked';
+  readonly title: string;
+  readonly text: string;
+}
+
+/**
+ * What a receipt's seal check means, or null when the receipt has no seal.
+ * A seal is what lets a blocked receipt, which names no transaction, be
+ * checked at all.
+ */
+export function sealWords(seal: ReceiptVerification['seal']): SealWords | null {
+  if (seal === undefined || seal === null) return null;
+  if (seal.valid) {
+    const text =
+      seal.publication === 'ok'
+        ? 'Sealed when it was issued, and published on Stellar.'
+        : seal.publication === 'absent'
+          ? 'Sealed when it was issued. It is published on Stellar within the hour.'
+          : 'Sealed when it was issued.';
+    return { tone: 'paid', title: 'Signed and unchanged', text };
+  }
+  if (seal.document === 'failed') {
+    return {
+      tone: 'blocked',
+      title: 'Changed since it was issued',
+      text: 'It no longer matches its seal.',
+    };
+  }
+  const steps = [seal.signature, seal.inclusion, seal.rootSignature, seal.publication];
+  if (steps.includes('failed')) {
+    return {
+      tone: 'blocked',
+      title: 'Seal does not check out',
+      text: 'Its signature or its record on Stellar does not match.',
+    };
+  }
+  return {
+    tone: 'waiting',
+    title: 'Not signed yet',
+    text: 'It is signed and published on Stellar within the hour.',
+  };
+}
+
 /** What a verify answer means, in a title and at most one line. */
 export function verifyWords(v: ReceiptVerification): VerifyWords {
   if (v.matched) return { matched: true, title: 'Matches Stellar', text: '' };

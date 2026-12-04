@@ -31,9 +31,11 @@ import { requireSealer } from '../keys/settings.js';
 import type { Log } from '../log.js';
 import { payoutSigners } from '../payouts/signers.js';
 import { PayoutWorkflow } from '../payouts/workflow.js';
-import type { PayoutTaskDefinition } from '../worker/index.js';
+import type { PayoutTaskDefinition, ScheduledTask } from '../worker/index.js';
 import { payoutTasks } from '../worker/payout-tasks.js';
+import { receiptSealTask } from '../worker/receipt-seal-sweep.js';
 import { receiptTask } from '../worker/receipt-task.js';
+import { receiptKeysFromEnv } from './receipt-keys.js';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -77,9 +79,36 @@ export function payoutTasksFromEnv(
     log,
   });
   const signers = payoutSigners({ executor, projectKeys });
+  const { signer } = receiptKeysFromEnv(env);
   return [
     ...payoutTasks({ workflow: new PayoutWorkflow({ chain: adapter, signers, log }), log }),
-    // The receipt of a payout the tasks above finished; it signs nothing.
-    receiptTask({ chain: adapter, log }),
+    // The receipt of a payout the tasks above finished. It signs no
+    // transaction; its seal is signed with the receipt key when one is set.
+    receiptTask({ chain: adapter, log, ...(signer === undefined ? {} : { signer }) }),
   ];
+}
+
+/**
+ * The hourly seal sweep, which batches receipt seals and publishes each
+ * batch root from the receipt key's account. None without a receipt key.
+ */
+export function receiptSealTasksFromEnv(
+  env: Env,
+  log: Log,
+  db: Database,
+): readonly ScheduledTask[] {
+  const { signer, publisher } = receiptKeysFromEnv(env);
+  if (signer === undefined || publisher === undefined) return [];
+  const rpcUrl = set(env, 'UJIRA_RPC_URL') ?? TESTNET_RPC_URL;
+  const adapter = new StellarChainAdapter({
+    gateway: new RpcGateway({ rpcUrl, readSource: publisher.publicKey }),
+    chain: new StellarNetwork({
+      rpcUrl,
+      horizonUrl: TESTNET_HORIZON_URL,
+      friendbotUrl: TESTNET_FRIENDBOT_URL,
+    }),
+    factory: TESTNET_FACTORY,
+    asset: { code: 'USDC', issuer: TESTNET_USDC_ISSUER, contract: TESTNET_USDC_CONTRACT },
+  });
+  return [receiptSealTask(db, log, { chain: adapter, signer, publisher })];
 }

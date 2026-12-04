@@ -19,11 +19,21 @@ import {
   type ReceiptDetail,
   type ReceiptFilter,
 } from '../../db/index.js';
-import { ReceiptNetworkNotServedError, ReceiptNotFoundError } from '../../receipts/errors.js';
+import { receiptDocument } from '../../receipts/document.js';
+import {
+  ReceiptNetworkNotServedError,
+  ReceiptNotCanonicalError,
+  ReceiptNotFoundError,
+} from '../../receipts/errors.js';
 import { csvHeader, csvRow } from '../../receipts/export.js';
 import type { ReceiptView } from '../../receipts/model.js';
-import type { ReceiptQuery, ReceiptService } from '../../receipts/service.js';
-import type { Verification } from '../../receipts/verify.js';
+import type { SealCheck, SealProof } from '../../receipts/seal.js';
+import type {
+  ReceiptProof,
+  ReceiptQuery,
+  ReceiptService,
+  ReceiptVerification,
+} from '../../receipts/service.js';
 import { createV1App } from '../app.js';
 import type { Access, Authenticate, Caller } from '../authenticate.js';
 import { decodeCursor } from '../cursor.js';
@@ -37,9 +47,42 @@ interface Behaviour {
   list?: (query: ReceiptQuery) => Promise<Page<ReceiptView>>;
   get?: (id: string) => Promise<ReceiptView>;
   exportCsv?: (filter: ReceiptFilter) => AsyncIterable<string>;
-  verify?: (id: string) => Promise<Verification>;
+  verify?: (id: string) => Promise<ReceiptVerification>;
+  proof?: (id: string) => Promise<ReceiptProof>;
+  check?: (document: unknown, seal: SealProof) => Promise<SealCheck>;
   authenticate?: () => Promise<Caller>;
 }
+
+const SEAL: SealProof = {
+  documentSha256: 'd'.repeat(64),
+  documentFormat: 'ujira.receipt.v1',
+  sealedAt: '2026-11-25T12:00:10.000Z',
+  signer: 'GRECEIPTKEY',
+  signature: `${'A'.repeat(86)}==`,
+  batch: {
+    id: '6f1d2c3b-4a59-4e68-8f70-9a8b7c6d5e4f',
+    root: 'e'.repeat(64),
+    leafIndex: 1,
+    leafCount: 2,
+    proof: [`L${'f'.repeat(64)}`],
+    signer: 'GRECEIPTKEY',
+    signature: `${'B'.repeat(86)}==`,
+    publication: {
+      network: 'stellar:testnet',
+      txHash: 'a'.repeat(64),
+      publishedAt: '2026-11-25T13:17:00.000Z',
+    },
+  },
+};
+
+const CHECKED: SealCheck = {
+  valid: true,
+  document: 'ok',
+  signature: 'ok',
+  inclusion: 'ok',
+  rootSignature: 'ok',
+  publication: 'ok',
+};
 
 // The chunks in order, then the error if there is one, as a page read would fail.
 function chunks(list: readonly string[], error?: Error): AsyncIterable<string> {
@@ -64,6 +107,7 @@ function harness(behaviour: Behaviour = {}) {
   const filters: ReceiptFilter[] = [];
   const callers: ProjectContext[] = [];
   const scopes: string[] = [];
+  const checked: unknown[] = [];
   const service: ReceiptService = {
     details: () => Promise.resolve<Page<ReceiptDetail>>({ items: [], next: null }),
     list: (context, query) => {
@@ -89,9 +133,22 @@ function harness(behaviour: Behaviour = {}) {
       callers.push(context);
       return (
         behaviour.verify ??
-        (() => Promise.resolve({ matched: true, field: null, txHash: paidReceipt().txHash }))
+        (() =>
+          Promise.resolve({ matched: true, field: null, txHash: paidReceipt().txHash, seal: null }))
       )(id);
     },
+    proof: (context, id) => {
+      callers.push(context);
+      return (
+        behaviour.proof ??
+        (() => Promise.resolve({ document: receiptDocument(blockedReceipt()), seal: SEAL }))
+      )(id);
+    },
+    check: (document, seal) => {
+      checked.push(document);
+      return (behaviour.check ?? (() => Promise.resolve(CHECKED)))(document, seal);
+    },
+    keys: [{ id: 'GRECEIPTKEY', publicKeyHex: 'c'.repeat(64) }],
   };
   const authenticate = ((access: Access) => async () => {
     scopes.push('scope' in access ? access.scope : access.permission);
@@ -104,7 +161,14 @@ function harness(behaviour: Behaviour = {}) {
     filters,
     callers,
     scopes,
+    checked,
     get: (path: string) => app.request(path, { method: 'GET' }),
+    post: (path: string, body: unknown) =>
+      app.request(path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      }),
   };
 }
 
@@ -270,7 +334,8 @@ describe('GET /v1/receipts/export.csv', () => {
 describe('GET /v1/receipts/{id}/verify', () => {
   it('answers matched, field and txHash', async () => {
     const h = harness({
-      verify: () => Promise.resolve({ matched: false, field: 'amount', txHash: 'a'.repeat(64) }),
+      verify: () =>
+        Promise.resolve({ matched: false, field: 'amount', txHash: 'a'.repeat(64), seal: null }),
     });
     const response = await h.get(`/v1/receipts/${IDS.receipt}/verify`);
     expect(response.status).toBe(200);
@@ -278,6 +343,21 @@ describe('GET /v1/receipts/{id}/verify', () => {
       matched: false,
       field: 'amount',
       txHash: 'a'.repeat(64),
+      seal: null,
+    });
+  });
+
+  it('answers a blocked receipt by its seal, beside the chain check it cannot pass', async () => {
+    const h = harness({
+      verify: () =>
+        Promise.resolve({ matched: false, field: 'txHash', txHash: null, seal: CHECKED }),
+    });
+    const response = await h.get(`/v1/receipts/${IDS.receipt}/verify`);
+    expect(await response.json()).toEqual({
+      matched: false,
+      field: 'txHash',
+      txHash: null,
+      seal: CHECKED,
     });
   });
 
@@ -292,5 +372,87 @@ describe('GET /v1/receipts/{id}/verify', () => {
       expect(response.status).toBe(503);
       expect(errorEnvelopeSchema.parse(await response.json()).error.code).toBe('CHAIN_UNAVAILABLE');
     }
+  });
+});
+
+describe('GET /v1/receipts/{id}/proof', () => {
+  it('answers the document as hashed, destinations in full, and the seal', async () => {
+    const h = harness();
+    const response = await h.get(`/v1/receipts/${IDS.receipt}/proof`);
+    expect(response.status).toBe(200);
+    const body = await json(response);
+    expect(body).toEqual({ document: receiptDocument(blockedReceipt()), seal: SEAL });
+    expect(h.scopes).toEqual(['payouts:read']);
+    expect(h.callers).toEqual([TENANT]);
+  });
+
+  it('answers a seal of null for a receipt issued before seals, and 404 for none', async () => {
+    const unsealed = harness({
+      proof: () => Promise.resolve({ document: receiptDocument(paidReceipt()), seal: null }),
+    });
+    expect(
+      (await json(await unsealed.get(`/v1/receipts/${IDS.receipt}/proof`)))['seal'],
+    ).toBeNull();
+    const missing = harness({ proof: () => Promise.reject(new ReceiptNotFoundError()) });
+    expect((await missing.get(`/v1/receipts/${randomUUID()}/proof`)).status).toBe(404);
+  });
+});
+
+describe('GET /v1/receipts/keys', () => {
+  it('lists the receipt keys to anyone, never read as a receipt id', async () => {
+    const h = harness({
+      authenticate: () => Promise.reject(new ApiError('TOKEN_INVALID', 'no key')),
+    });
+    const response = await h.get('/v1/receipts/keys');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      items: [{ id: 'GRECEIPTKEY', publicKeyHex: 'c'.repeat(64) }],
+    });
+    expect(h.scopes).toEqual([]);
+  });
+});
+
+describe('POST /v1/receipts/check', () => {
+  const document = receiptDocument(blockedReceipt());
+
+  it('checks a proof for anyone, with no credential', async () => {
+    const h = harness({
+      authenticate: () => Promise.reject(new ApiError('TOKEN_INVALID', 'no key')),
+    });
+    const response = await h.post('/v1/receipts/check', { document, seal: SEAL });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(CHECKED);
+    expect(h.checked).toEqual([document]);
+    expect(h.scopes).toEqual([]);
+  });
+
+  it('refuses a document with a field it does not know, or a malformed seal', async () => {
+    const h = harness();
+    for (const body of [
+      { document: { ...document, extra: 1 }, seal: SEAL },
+      { document: { ...document, format: 'ujira.receipt.v2' }, seal: SEAL },
+      { document, seal: { ...SEAL, signature: 'short' } },
+      { document, seal: { ...SEAL, batch: { ...SEAL.batch, proof: ['X'] } } },
+      { document },
+    ]) {
+      const response = await h.post('/v1/receipts/check', body);
+      expect(response.status).toBe(400);
+      expect(errorEnvelopeSchema.parse(await response.json()).error.code).toBe('INVALID_REQUEST');
+    }
+    expect(h.checked).toEqual([]);
+  });
+
+  it('answers 400 for a document with no canonical form, and 503 when the chain is down', async () => {
+    const odd = harness({
+      check: () => Promise.reject(new ReceiptNotCanonicalError('$.taskId', 'malformed string')),
+    });
+    const refused = await odd.post('/v1/receipts/check', { document, seal: SEAL });
+    expect(refused.status).toBe(400);
+    const down = harness({ check: () => Promise.reject(new ChainError('TIMEOUT', 'slow')) });
+    const unavailable = await down.post('/v1/receipts/check', { document, seal: SEAL });
+    expect(unavailable.status).toBe(503);
+    expect(errorEnvelopeSchema.parse(await unavailable.json()).error.code).toBe(
+      'CHAIN_UNAVAILABLE',
+    );
   });
 });

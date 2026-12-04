@@ -14,6 +14,19 @@ export interface TxSigner {
   sign(tx: Transaction | FeeBumpTransaction): void;
 }
 
+/**
+ * Signs plain bytes with an Ed25519 key, for documents rather than
+ * transactions. The key itself never leaves.
+ */
+export interface MessageSigner {
+  /** How the key is named to others; for Stellar, its account. */
+  readonly id: string;
+  /** The raw 32 byte public key, as 64 lower case hex digits. */
+  readonly publicKeyHex: string;
+  /** The 64 byte Ed25519 signature over `message`. */
+  sign(message: Uint8Array): Uint8Array;
+}
+
 /** What the network says about a transaction hash. */
 export type TxLookup =
   | { readonly status: 'SUCCESS' | 'FAILED'; readonly ledger: number }

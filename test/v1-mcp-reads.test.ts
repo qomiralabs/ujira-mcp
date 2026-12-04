@@ -74,6 +74,9 @@ function readsOf(byTask: PayoutReadService['byTask']) {
     list: refuse,
     get: refuse,
     verify: refuse,
+    proof: refuse,
+    check: refuse,
+    keys: [],
     exportCsv: () => ({ [Symbol.asyncIterator]: () => ({ next: refuse }) }),
   };
   return { reads: databaseMcpReads(noDatabase, service, receiptService), asked, pages };

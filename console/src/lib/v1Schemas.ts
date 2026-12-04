@@ -236,11 +236,26 @@ export type V1Receipt = z.output<typeof receiptSchema>;
 export const receiptPageSchema = pageSchema(receiptSchema);
 export const receiptEnvelope = z.looseObject({ receipt: receiptSchema });
 
+// The receipt checked against what was sealed when it was issued. Each
+// step is ok, failed or absent; the publication may also be unchecked.
+export const sealCheckSchema = z.looseObject({
+  valid: z.boolean(),
+  document: text,
+  signature: text,
+  inclusion: text,
+  rootSignature: text,
+  publication: text,
+});
+export type SealCheck = z.output<typeof sealCheckSchema>;
+
 export const receiptVerificationSchema = z.looseObject({
   matched: z.boolean(),
   // The first field that differs from the chain; null when it matched.
   field: nullableText,
   txHash: nullableText,
+  // Null for a receipt issued before receipts were sealed; absent from a
+  // server older than seals.
+  seal: z.optional(z.nullable(sealCheckSchema)),
 });
 export type ReceiptVerification = z.output<typeof receiptVerificationSchema>;
 

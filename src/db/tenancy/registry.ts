@@ -22,6 +22,7 @@ import { unwiredJobQueue } from '../repositories/payout-jobs.js';
 import { payoutStats } from '../repositories/payout-stats.js';
 import { payoutViews } from '../repositories/payout-views.js';
 import { payoutLegs, payouts } from '../repositories/payouts.js';
+import { receiptSeals } from '../repositories/receipt-seals.js';
 import { receipts } from '../repositories/receipts.js';
 import {
   identityProviderEvents,
@@ -38,7 +39,7 @@ export const CROSS_TENANT_SUITES = {
   tenancy: { principals, projects, members, apiTokens },
   records: { audit, feeSponsorships, idempotencyKeys, outbox, webhookEndpoints, webhookDeliveries },
   domain: { agentKeys, mandates, recipients, recipientPii, payoutMethods, signingRequests },
-  payouts: { payouts, payoutLegs, receipts, payoutViews, payoutStats },
+  payouts: { payouts, payoutLegs, receipts, receiptSeals, payoutViews, payoutStats },
   embed: { embedSessions, embedSettings },
   console: { consoleMandates, receiptLog },
   identity: { walletChallenges, recipientIdentities, identityProviderEvents },
@@ -65,6 +66,8 @@ export const OUTSIDE_TENANCY: Readonly<Record<string, string>> = {
     'the worker prune of lapsed sessions, one definer function across every tenant by design',
   'jobs#reconcileTargets':
     'the reconcile sweep, in db.unscoped() as the worker: one definer function across every tenant by design, answering only payout ids, their tenants and when each last moved; the app and tenant transactions are refused, as test/reconcile.db.test.ts shows',
+  'receipt-seals#receiptSealTargets':
+    'the receipt seal sweep, in db.unscoped() as the worker: one definer function across every tenant by design, answering only the tenant ids of projects with seals to batch or batches to publish',
   'wallet-challenges#walletChallengeRetention':
     'the worker prune of challenges that proved nothing, one definer function across every tenant by design',
   'recipient-identities#identityTenants':

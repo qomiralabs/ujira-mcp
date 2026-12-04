@@ -276,7 +276,12 @@ export interface RecipientsTable {
   readonly project_id: string;
   readonly id: Generated<string>;
   readonly mandate_id: string;
-  readonly label: string;
+  // Null once sealed; set only on a row from before labels were sealed.
+  readonly label: string | null;
+  readonly label_ciphertext: Buffer | null;
+  readonly label_nonce: Buffer | null;
+  readonly label_hash: Buffer | null;
+  readonly label_key_version: NullableInt8;
   readonly recipient_ref: Buffer;
   readonly status: Generated<string>;
   readonly created_at: Generated<Date>;
@@ -871,6 +876,10 @@ export const SCHEMA_COLUMNS = {
     id: true,
     mandate_id: true,
     label: true,
+    label_ciphertext: true,
+    label_nonce: true,
+    label_hash: true,
+    label_key_version: true,
     recipient_ref: true,
     status: true,
     created_at: true,

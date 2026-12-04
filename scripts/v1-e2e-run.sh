@@ -57,6 +57,14 @@ show_log() {
 }
 trap 'stop_server; rm -rf "$work"' EXIT
 
+# Recipient labels are hashed under a key of their own. The run's database is
+# made fresh for it, so a key made here for the one run is enough, unless one
+# was given.
+if [ -z "${UJIRA_LABEL_HASH_KEY:-}" ]; then
+  UJIRA_LABEL_HASH_KEY="1:$(openssl rand -base64 32)"
+  export UJIRA_LABEL_HASH_KEY
+fi
+
 # The web role still asks for the one mandate the earlier MCP served. Nothing
 # in this run reaches it, and the keep alive pass that would read it is off,
 # so it names a contract address that holds nothing.
@@ -102,7 +110,7 @@ echo "v1-e2e-run: server ready on 127.0.0.1:$port"
 
 status=0
 env -u UJIRA_AGENT_SECRET -u UJIRA_EXECUTOR_SECRET -u UJIRA_FEE_SPONSOR_SECRET \
-  -u UJIRA_KEY_ENCRYPTION_KEY -u UJIRA_DB_APP_URL -u UJIRA_DB_WORKER_URL -u UJIRA_DB_READER_URL \
+  -u UJIRA_KEY_ENCRYPTION_KEY -u UJIRA_LABEL_HASH_KEY -u UJIRA_DB_APP_URL -u UJIRA_DB_WORKER_URL -u UJIRA_DB_READER_URL \
   -u UJIRA_DB_MIGRATOR_URL \
   UJIRA_E2E_URL="http://127.0.0.1:$port" \
   node_modules/.bin/tsx examples/v1-e2e.ts </dev/null || status=$?

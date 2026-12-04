@@ -19,6 +19,7 @@
 
 import { DatabaseConfigError, migrateBeforeStart, MigrationStartError } from '../db/index.js';
 import { EngineError } from '../errors.js';
+import { requireRecipientLabels } from '../keys/settings.js';
 import { jsonLog } from '../log.js';
 import { Heartbeats } from '../worker/heartbeat.js';
 import { startWorker } from '../worker/index.js';
@@ -60,6 +61,10 @@ try {
       worker: async (): Promise<RoleHandle> => ({
         role: 'worker',
         ...(await startWorker(process.env, workerLog, {
+          // A payout job reads its recipient, whose label is sealed.
+          databaseKeys: () => ({
+            recipientLabels: requireRecipientLabels(process.env, 'the worker role'),
+          }),
           tasksFor: (db) => payoutTasksFromEnv(process.env, workerLog, db),
           scheduledFor: (db) => [
             reconcileSweepTask(db, workerLog, heartbeats),

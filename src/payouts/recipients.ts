@@ -239,7 +239,12 @@ function storedRequest(mandateId: string, request: SigningRequest): NewSigningRe
   };
 }
 
-const LABEL_CONSTRAINT = 'recipients_label_per_mandate';
+// The hash index guards sealed labels; the plain one, rows from before labels
+// were sealed that the backfill has not reached yet.
+const LABEL_CONSTRAINTS: ReadonlySet<string> = new Set([
+  'recipients_label_hash_per_mandate',
+  'recipients_label_per_mandate',
+]);
 
 export function createRecipientService(o: RecipientServiceOptions): RecipientService {
   const log = o.log ?? (() => undefined);
@@ -373,7 +378,11 @@ export function createRecipientService(o: RecipientServiceOptions): RecipientSer
         });
       } catch (error) {
         const violation = constraintViolation(error);
-        if (violation?.kind === 'unique' && violation.constraint === LABEL_CONSTRAINT) {
+        if (
+          violation?.kind === 'unique' &&
+          violation.constraint !== undefined &&
+          LABEL_CONSTRAINTS.has(violation.constraint)
+        ) {
           throw new RecipientError('LABEL_TAKEN', 'a recipient on this mandate has that label', {
             cause: error,
           });

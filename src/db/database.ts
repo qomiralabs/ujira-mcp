@@ -25,6 +25,10 @@ import pg from 'pg';
 
 import type { DatabaseConfig, RoleConnection } from './config.js';
 import { DatabaseConfigError } from './errors.js';
+import {
+  bindRecipientLabels,
+  type RecipientLabelProtector,
+} from './repositories/recipient-labels.js';
 import { assertNoSessionState } from './session-state.js';
 import { beginWithTenant, type TenantContext } from './tenant.js';
 import type { Schema } from './schema.js';
@@ -151,6 +155,15 @@ export interface DatabaseHooks {
   readonly onConnectionLost?: (code: string) => void;
 }
 
+// Keys some repositories need to keep values out of the database in the
+// clear. Held outside this module, so the database can be moved without
+// moving them, and handed to every transaction this database opens.
+export interface DatabaseKeys {
+  // Without it, reading or writing a recipient label throws
+  // RecipientLabelKeysMissingError rather than reading or writing it plain.
+  readonly recipientLabels?: RecipientLabelProtector;
+}
+
 // How long close waits for connections to finish closing, so a server that
 // stops answering cannot hang a shutdown.
 const CLOSE_TIMEOUT_MS = 5000;
@@ -257,7 +270,12 @@ function timeoutSettings(config: DatabaseConfig): string {
   ].join(', ');
 }
 
-export function createDatabase(config: DatabaseConfig, hooks: DatabaseHooks = {}): Database {
+export function createDatabase(
+  config: DatabaseConfig,
+  hooks: DatabaseHooks = {},
+  keys: DatabaseKeys = {},
+): Database {
+  const { recipientLabels } = keys;
   const onLost = (error: Error): void => {
     hooks.onConnectionLost?.(lostCode(error));
   };
@@ -323,6 +341,7 @@ export function createDatabase(config: DatabaseConfig, hooks: DatabaseHooks = {}
       await client.query(begin);
       open = true;
       const db = new Kysely<Schema>({ dialect: dialectFor(new ClientConnection(client)) });
+      if (recipientLabels !== undefined) bindRecipientLabels(db, recipientLabels);
       const result = await work(db);
       await client.query('commit');
       open = false;

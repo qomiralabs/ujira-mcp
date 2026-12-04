@@ -15,6 +15,7 @@ export {
   createDatabase,
   type Database,
   type DatabaseHooks,
+  type DatabaseKeys,
   type DatabaseRole,
   type ProjectContext,
   type TenantSession,
@@ -232,6 +233,24 @@ export {
   type SealedEmail,
   type StorableCheck,
 } from './repositories/recipients.js';
+export {
+  isStorableLabel,
+  RecipientLabelKeysMissingError,
+  type LabelHash,
+  type LabelOwner,
+  type LabelScope,
+  type RecipientLabelProtector,
+  type SealedLabel,
+} from './repositories/recipient-labels.js';
+export {
+  LABEL_BACKFILL_MAX_BATCH,
+  LabelBackfillError,
+  runLabelBackfill,
+  verifyLabels,
+  type LabelBackfillOptions,
+  type LabelBackfillReport,
+  type LabelVerifyReport,
+} from './label-backfill.js';
 export {
   feeSponsorships,
   type FeeCap,

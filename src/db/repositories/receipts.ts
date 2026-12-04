@@ -13,6 +13,8 @@ import { tokenFromRow } from '../money-mapper.js';
 import type { Schema } from '../schema.js';
 import { PAGE_TIME, olderThan, pageKey } from './newest-first.js';
 import { checkedLimit, pageOf, type Page, type PageRequest } from './page.js';
+import { recipientLabelsOf } from './recipient-labels.js';
+import { labelColumns, labelOf } from './recipients.js';
 import { RepositoryInputError, bytesHex32 } from './values.js';
 
 type Tx = Kysely<Schema>;
@@ -229,6 +231,7 @@ export const receipts = {
   // whatever the page size, in the caller's transaction, so one snapshot.
   details: async (db: Tx, list: readonly Receipt[]): Promise<ReceiptDetail[]> => {
     if (list.length === 0) return [];
+    const labels = recipientLabelsOf(db);
     const payoutIds = list.map((receipt) => receipt.payoutId);
     const payoutRows = await db
       .selectFrom('ujira.payouts')
@@ -251,7 +254,7 @@ export const receipts = {
         ? []
         : await db
             .selectFrom('ujira.recipients')
-            .select(['id', 'label', 'recipient_ref'])
+            .select([...labelColumns, 'recipient_ref'])
             .where('id', 'in', recipientIds)
             .execute();
     const legRows = await db
@@ -303,7 +306,7 @@ export const receipts = {
         mandate: { id: mandate.id, contractAddress: mandate.contract_address },
         recipient: {
           id: recipient.id,
-          label: recipient.label,
+          label: labelOf(labels, recipient),
           recipientRef: bytesHex32(recipient.recipient_ref),
         },
         legs: legsOf.get(receipt.payoutId) ?? [],

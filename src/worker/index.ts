@@ -19,6 +19,7 @@ import {
   type CronJob,
   type Database,
   type DatabaseConfig,
+  type DatabaseKeys,
   type JobHandler,
   type JobRunner,
   type JobRunnerOptions,
@@ -74,7 +75,13 @@ export interface WorkerDependencies {
   readonly scheduledFor?: (db: Database) => readonly ScheduledTask[];
   /** Where the scheduled tasks beat; the web role's deep health check reads it. */
   readonly heartbeats?: Heartbeats;
-  readonly openDatabase?: (config: DatabaseConfig) => Database;
+  /**
+   * The keys the worker's database hands its transactions, read only once
+   * the queue is on, as tasksFor is. A throw refuses the role before anything
+   * opens.
+   */
+  readonly databaseKeys?: () => DatabaseKeys;
+  readonly openDatabase?: (config: DatabaseConfig, keys: DatabaseKeys) => Database;
   readonly startRunner?: (config: DatabaseConfig, options: JobRunnerOptions) => Promise<JobRunner>;
   readonly retryMs?: number;
 }
@@ -111,7 +118,11 @@ export async function startWorker(
   const config = loadServiceDatabaseConfig(env);
   const start = dependencies.startRunner ?? startJobRunner;
   const retryMs = dependencies.retryMs ?? RETRY_START_MS;
-  const db = (dependencies.openDatabase ?? createDatabase)(config);
+  const keys = dependencies.databaseKeys?.() ?? {};
+  const db =
+    dependencies.openDatabase === undefined
+      ? createDatabase(config, {}, keys)
+      : dependencies.openDatabase(config, keys);
   let tasks: readonly PayoutTaskDefinition[];
   let scheduled: readonly ScheduledTask[];
   try {

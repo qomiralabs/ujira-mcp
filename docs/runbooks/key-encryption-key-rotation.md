@@ -1,6 +1,6 @@
 # Runbook: the key encryption key
 
-`UJIRA_KEY_ENCRYPTION_KEY` seals every project's agent secret (`ujira.agent_keys`) and every recipient email (`ujira.recipient_pii`) with AES-256-GCM, and on testnet with `UJIRA_STORE=postgres`, the demo's test wallet keys (`demo.test_wallets`), each bound to its address. Each sealed value is bound to its tenant and its row through the associated data, so a value moved to another row does not open. The key lives only in the host's environment. It is never in the repository, the database, a log line or an error message.
+`UJIRA_KEY_ENCRYPTION_KEY` seals every project's agent secret (`ujira.agent_keys`) and every recipient email (`ujira.recipient_pii`) and recipient label (`ujira.recipients.label_ciphertext`, see `docs/runbooks/recipient-labels.md`) with AES-256-GCM, and on testnet with `UJIRA_STORE=postgres`, the demo's test wallet keys (`demo.test_wallets`), each bound to its address. Each sealed value is bound to its tenant and its row through the associated data, so a value moved to another row does not open. The key lives only in the host's environment. It is never in the repository, the database, a log line or an error message.
 
 Rotation is documented here and not built yet. The steps marked **to build** are the work to do before the first rotation, which is due before mainnet or at once if the key may have leaked.
 
@@ -19,7 +19,7 @@ The web role refuses to start with `UJIRA_SIGN_IN=on` and no key, because signed
 
 Rotation re-seals every value under a new key while both keys are loaded, so nothing stops working at any point.
 
-1. **To build:** a `kek_version` column on `agent_keys` and `recipient_pii`, set on every seal, so a query can count what is still under the old key.
+1. **To build:** a `kek_version` column on `agent_keys`, `recipient_pii` and `recipients`, set on every seal, so a query can count what is still under the old key.
 2. **To build:** `UJIRA_KEY_ENCRYPTION_KEY_PREVIOUS`. When it is set the sealer opens with the current key first and then the previous one, and always seals with the current one.
 3. **To build:** a re-seal job that walks each project in its own tenant transaction, as the worker, opens each value under the previous key and seals it again under the current one with the same associated data. It is idempotent (rows already on the current version are skipped), has `--dry-run`, and prints counts per table.
 4. Make the new key and store it in the host's secrets and in the offline copy.

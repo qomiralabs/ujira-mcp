@@ -8,7 +8,7 @@
 
 export { testAccount, testAccounts, testContract, testHex32 } from './accounts.js';
 export { createTestDatabase, roleUrl, type TestDatabase } from './harness.js';
-export { databaseAsServiceRoles } from './databases.js';
+export { databaseAsServiceRoles, testDatabaseConfig, testRecipientLabels } from './databases.js';
 export { ownerQuery } from './owner.js';
 export { queueFixture, type QueueFixture, type QueueRow } from './queue-fixture.js';
 export {

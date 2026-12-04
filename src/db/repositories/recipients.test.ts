@@ -4,11 +4,13 @@
 // Recipients, their sealed email and their payout methods against a real
 // database, as the app writes them and the reader shows them.
 
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest';
 
+import { createRecipientLabelProtector } from '../../keys/recipient-labels.js';
+import { createSealer, SealError } from '../../keys/sealer.js';
 import type { Database, ProjectContext } from '../database.js';
 import {
   nonce,
@@ -20,10 +22,11 @@ import {
   testHex32,
 } from '../testing/accounts.js';
 import { insertTenant } from '../testing/admin-tenants.js';
-import { databaseAsServiceRoles } from '../testing/databases.js';
+import { databaseAsServiceRoles, testRecipientLabels } from '../testing/databases.js';
 import { createTestDatabase, type TestDatabase } from '../testing/harness.js';
 import { mandates } from './mandates.js';
 import { PageRequestError } from './page.js';
+import { RecipientLabelKeysMissingError } from './recipient-labels.js';
 import {
   isTrustedMethod,
   MAX_PAYOUT_METHODS_PER_RECIPIENT,
@@ -175,10 +178,11 @@ describe('recipients', () => {
   });
 
   it('refuses a label with space around it or a control character, and a ref that is not hex', async () => {
-    expect(await codeOf(addRecipient(' Ada'))).toBe('23514');
-    expect(await codeOf(addRecipient('Ada\u0007'))).toBe('23514');
-    expect(await codeOf(addRecipient(''))).toBe('23514');
-    expect(await codeOf(addRecipient('x'.repeat(101)))).toBe('23514');
+    // The database sees only ciphertext now, so the repository holds the
+    // rules the column check used to.
+    for (const label of [' Ada', 'Ada\u0007', '', 'x'.repeat(101)]) {
+      await expect(addRecipient(label)).rejects.toEqual(new RepositoryInputError('label'));
+    }
     await expect(
       db
         .tenant(tenant)
@@ -187,6 +191,9 @@ describe('recipients', () => {
         ),
     ).rejects.toEqual(new RepositoryInputError('recipientRef'));
     expect(await count('ujira.recipients')).toBe(0);
+    // The bounds count characters, as the column check did, not bytes.
+    expect((await addRecipient('x'.repeat(100))).label).toBe('x'.repeat(100));
+    expect((await addRecipient('李'.repeat(100))).label).toBe('李'.repeat(100));
   });
 
   it('suspends and restores a recipient, and holds no status the machine does not know', async () => {
@@ -263,6 +270,202 @@ describe('recipients', () => {
           .execute(),
       );
     expect(await codeOf(moved)).toBe('42501');
+  });
+});
+
+describe('sealed labels', () => {
+  interface StoredLabel {
+    label: string | null;
+    label_ciphertext: Buffer | null;
+    label_nonce: Buffer | null;
+    label_hash: Buffer | null;
+    label_key_version: string | null;
+  }
+
+  async function stored(id: string): Promise<StoredLabel | undefined> {
+    const found = await admin.query<StoredLabel>(
+      `select label, label_ciphertext, label_nonce, label_hash, label_key_version::text as label_key_version
+         from ujira.recipients where id = $1`,
+      [id],
+    );
+    return found.rows[0];
+  }
+
+  // A row as the release before sealed labels wrote it.
+  async function plainRow(label: string, mandate = mandateId, owner = tenant): Promise<string> {
+    const made = await admin.query<{ id: string }>(
+      `insert into ujira.recipients (principal_id, project_id, mandate_id, label, recipient_ref)
+       values ($1, $2, $3, $4, $5) returning id`,
+      [owner.principalId, owner.projectId, mandate, label, Buffer.from(testHex32(), 'hex')],
+    );
+    const id = made.rows[0]?.id;
+    if (id === undefined) throw new Error('no row');
+    return id;
+  }
+
+  it('keeps no plain label in the database, and reads the sealed one back as written', async () => {
+    const ada = await addRecipient('Wanjiru Kamau');
+    const row = await stored(ada.id);
+    expect(row?.label).toBeNull();
+    expect(row?.label_nonce).toHaveLength(12);
+    expect(row?.label_hash).toHaveLength(32);
+    expect(row?.label_key_version).toBe('1');
+    const bytes = row?.label_ciphertext ?? Buffer.alloc(0);
+    expect(bytes.length).toBeGreaterThan(16);
+    for (const encoding of ['utf8', 'latin1', 'hex', 'base64'] as const) {
+      expect(bytes.toString(encoding).toLowerCase()).not.toContain('wanjiru');
+    }
+    // Nothing else in the row spells it either.
+    const whole = await admin.query<{ text: string }>(
+      'select r::text as text from ujira.recipients as r where id = $1',
+      [ada.id],
+    );
+    expect(whole.rows[0]?.text.toLowerCase()).not.toContain('wanjiru');
+    const read = await db.tenant(tenant).transaction(async (tx) => recipients.get(tx, ada.id));
+    expect(read?.label).toBe('Wanjiru Kamau');
+  });
+
+  it('finds a label by its hash in any case, and keeps it unique per mandate through the hash', async () => {
+    const ada = await addRecipient('Ada Lovelace');
+    expect(
+      (
+        await db
+          .tenant(tenant)
+          .transaction(async (tx) => recipients.findByLabel(tx, mandateId, 'ada lovelace'))
+      )?.id,
+    ).toBe(ada.id);
+    expect(
+      (
+        await db
+          .tenant(tenant)
+          .transaction(async (tx) =>
+            recipients.findByLabel(tx, mandateId.toUpperCase(), 'ADA LOVELACE'),
+          )
+      )?.id,
+    ).toBe(ada.id);
+    const taken = addRecipient('ADA LOVELACE');
+    await expect(taken).rejects.toMatchObject({
+      code: '23505',
+      constraint: 'recipients_label_hash_per_mandate',
+    });
+  });
+
+  it('reads and finds a row from before labels were sealed by its plain label', async () => {
+    const id = await plainRow('Kofi');
+    const found = await db
+      .tenant(tenant)
+      .transaction(async (tx) => recipients.findByLabel(tx, mandateId, 'KOFI'));
+    expect(found?.id).toBe(id);
+    expect(found?.label).toBe('Kofi');
+    const listed = await db
+      .tenant(tenant)
+      .transaction(async (tx) => recipients.list(tx, mandateId, { limit: 10 }));
+    expect(listed.items.map((r) => r.label)).toEqual(['Kofi']);
+  });
+
+  it('gives the same label in two tenants different hashes, and one tenant never finds the other', async () => {
+    const other = await insertTenant(admin, 'Globex');
+    const theirMandate = await db.tenant(other).transaction(async (tx) =>
+      mandates.create(
+        tx,
+        {
+          name: 'Payroll',
+          network: 'stellar:testnet',
+          contractAddress: testContract(),
+          asset: 'USDC',
+          scale: 7,
+          agent: { address: testAccount() },
+          principalWallet: testAccount(),
+        },
+        testAccounts,
+      ),
+    );
+    const mine = await addRecipient('Ada');
+    const theirs = await db.tenant(other).transaction(async (tx) =>
+      recipients.create(tx, {
+        mandateId: theirMandate.id,
+        label: 'Ada',
+        recipientRef: testHex32(),
+      }),
+    );
+    const myHash = (await stored(mine.id))?.label_hash;
+    const theirHash = (await stored(theirs.id))?.label_hash;
+    expect(myHash).toHaveLength(32);
+    expect(theirHash).toHaveLength(32);
+    expect(myHash?.equals(theirHash ?? Buffer.alloc(0))).toBe(false);
+    // What this project's key makes of the name, even pointed at the other
+    // project's mandate, is not what the other project stored.
+    for (const hash of testRecipientLabels.lookupHashes(
+      { ...tenant, mandateId: theirMandate.id },
+      'Ada',
+    )) {
+      expect(hash.hash.equals(theirHash ?? Buffer.alloc(0))).toBe(false);
+    }
+    expect(
+      await db
+        .tenant(tenant)
+        .transaction(async (tx) => recipients.findByLabel(tx, theirMandate.id, 'Ada')),
+    ).toBeUndefined();
+    // And a sealed label moved onto the other tenant's row does not open there.
+    const sealedRow = await stored(mine.id);
+    await admin.query(
+      'update ujira.recipients set label_ciphertext = $2, label_nonce = $3 where id = $1',
+      [theirs.id, sealedRow?.label_ciphertext, sealedRow?.label_nonce],
+    );
+    await expect(
+      db.tenant(other).transaction(async (tx) => recipients.get(tx, theirs.id)),
+    ).rejects.toThrow(SealError);
+  });
+
+  it('finds a label hashed under the previous key while a rotation runs', async () => {
+    const sealer = createSealer(randomBytes(32).toString('base64'));
+    const first = { version: 1, key: randomBytes(32) };
+    const second = { version: 2, key: randomBytes(32) };
+    const before = databaseAsServiceRoles(roleUrls, database, 2, {
+      recipientLabels: createRecipientLabelProtector({ sealer, current: first }),
+    });
+    const during = databaseAsServiceRoles(roleUrls, database, 2, {
+      recipientLabels: createRecipientLabelProtector({ sealer, current: second, previous: first }),
+    });
+    try {
+      const ada = await before
+        .tenant(tenant)
+        .transaction(async (tx) =>
+          recipients.create(tx, { mandateId, label: 'Ada', recipientRef: testHex32() }),
+        );
+      const found = await during
+        .tenant(tenant)
+        .transaction(async (tx) => recipients.findByLabel(tx, mandateId, 'ada'));
+      expect(found?.id).toBe(ada.id);
+      const bo = await during
+        .tenant(tenant)
+        .transaction(async (tx) =>
+          recipients.create(tx, { mandateId, label: 'Bo', recipientRef: testHex32() }),
+        );
+      expect((await stored(bo.id))?.label_key_version).toBe('2');
+    } finally {
+      await before.close();
+      await during.close();
+    }
+  });
+
+  it('refuses to read or write a label on a database opened without the keys', async () => {
+    const ada = await addRecipient('Ada');
+    const keyless = databaseAsServiceRoles(roleUrls, database, 1, {});
+    try {
+      await expect(
+        keyless.tenant(tenant).transaction(async (tx) => recipients.get(tx, ada.id)),
+      ).rejects.toThrow(RecipientLabelKeysMissingError);
+      await expect(
+        keyless
+          .tenant(tenant)
+          .transaction(async (tx) =>
+            recipients.create(tx, { mandateId, label: 'Bo', recipientRef: testHex32() }),
+          ),
+      ).rejects.toThrow(RecipientLabelKeysMissingError);
+    } finally {
+      await keyless.close();
+    }
   });
 });
 

@@ -3,8 +3,11 @@
 # Copyright 2026 Qomira Labs
 #
 # Hosts mount volumes owned by root, which the node user cannot write to. So
-# when the container starts as root, the one thing done as root is handing
-# the receipts directory to node; the server itself always runs as node.
+# when the container starts as root with the file store, the one thing done
+# as root is handing its directories to node; the server itself always runs
+# as node. If that fails, the server refuses to start and names the setting.
+# With UJIRA_STORE=postgres nothing is kept on disk and no directory is made
+# or touched, so the container runs with no volume, or a read only one.
 #
 # The migrator and bootstrap logins own the schema and are not bound by row
 # level security, and the web role faces the internet. So when the server is
@@ -16,16 +19,19 @@
 # `node dist/db/migrate-cli.js up` still gets the logins it needs.
 set -eu
 
+hand_to_node() {
+  { mkdir -p "$1" && chown node:node "$1"; } 2>/dev/null || true
+}
+
 as_root=false
 if [ "$(id -u)" = "0" ]; then
   as_root=true
-  dir=$(dirname "${UJIRA_RECEIPTS_FILE:-/data/receipts.json}")
-  mkdir -p "$dir"
-  chown node:node "$dir"
-  # The console registry lives in the data directory, the receipts one unless set apart.
-  if [ -n "${UJIRA_DATA_DIR:-}" ]; then
-    mkdir -p "$UJIRA_DATA_DIR"
-    chown node:node "$UJIRA_DATA_DIR"
+  if [ "${UJIRA_STORE:-}" != postgres ]; then
+    hand_to_node "$(dirname "${UJIRA_RECEIPTS_FILE:-/data/receipts.json}")"
+    # The console registry lives in the data directory, the receipts one unless set apart.
+    if [ -n "${UJIRA_DATA_DIR:-}" ]; then
+      hand_to_node "$UJIRA_DATA_DIR"
+    fi
   fi
 fi
 

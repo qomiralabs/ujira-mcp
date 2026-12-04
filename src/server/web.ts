@@ -25,7 +25,7 @@ import type { WalletProofVerifier } from '../auth/wallet-message.js';
 import type { ChainAdapter } from '../chain/adapter.js';
 import type { AgentAccounts } from '../chain/agent-accounts.js';
 import { createEngine, demoFeatures, loadSettings } from '../config.js';
-import { consoleFromEnv, sessionOwners } from '../console/index.js';
+import { consoleFromEnv, loadConsoleSettings, sessionOwners } from '../console/index.js';
 import type { RegistryStore } from '../console/registry.js';
 import {
   createDatabase,
@@ -143,21 +143,37 @@ export class ListenError extends Error {
   }
 }
 
-/**
- * A receipt is written after the money moves, so a log it cannot write to
- * must stop the server at start, not after a payout.
- */
-function checkReceiptsWritable(path: string): void {
+/** Makes `dir` if it is missing and checks this process may write to it. */
+function writable(dir: string): boolean {
   try {
-    mkdirSync(dirname(path), { recursive: true });
-    accessSync(dirname(path), constants.W_OK);
-  } catch (error) {
+    mkdirSync(dir, { recursive: true });
+    accessSync(dir, constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The file store writes a receipt after the money moves, and the console
+ * registry and the demo's test wallets as they change, so a directory it
+ * cannot write to must stop the server at start, not after a payout. The
+ * messages name the settings, never the paths. With UJIRA_STORE=postgres
+ * none of this runs and no directory is made, read or written, so the
+ * server needs no volume.
+ */
+function checkFileStoreWritable(receiptsPath: string, dataDir: string): void {
+  const fix = 'mount a writable volume there, or set UJIRA_STORE=postgres';
+  if (!writable(dirname(receiptsPath))) {
     throw new EngineError(
       'config_invalid',
-      'the directory of UJIRA_RECEIPTS_FILE is not writable',
-      {
-        cause: error,
-      },
+      `UJIRA_STORE=file cannot write to the directory of UJIRA_RECEIPTS_FILE: ${fix}`,
+    );
+  }
+  if (!writable(dataDir)) {
+    throw new EngineError(
+      'config_invalid',
+      `UJIRA_STORE=file cannot write to UJIRA_DATA_DIR (by default the directory of UJIRA_RECEIPTS_FILE): ${fix}`,
     );
   }
 }
@@ -220,7 +236,9 @@ export async function startWeb(
   // Read even while sign in is off, so a bad limit is found when it is set.
   loadRateLimitSettings(env);
   const postgresStore = settings.store === 'postgres';
-  if (!postgresStore) checkReceiptsWritable(settings.receiptsPath);
+  if (!postgresStore) {
+    checkFileStoreWritable(settings.receiptsPath, loadConsoleSettings(env).dataDir);
+  }
   // Sign in and the Postgres store share one database, opened only when either
   // needs it; with both off the web role needs no database at all, as before.
   // Every setting is read first, so a missing one stops the server with

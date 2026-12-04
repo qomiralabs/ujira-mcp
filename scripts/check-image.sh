@@ -15,7 +15,11 @@
 # - with a Postgres (the one docker-compose.yml pins), two instances started
 #   together run every migration in the image once, before their roles start,
 #   the server then runs with no migrator URL in its /proc environ, and a
-#   migration that fails exits 1 before any role starts.
+#   migration that fails exits 1 before any role starts;
+# - with UJIRA_STORE=postgres both roles start and /healthz answers on a read
+#   only root file system with no volume, so nothing is written to /data or
+#   anywhere else; with the file store the same container refuses to start
+#   and names the setting.
 #
 # The web role needs an agent key and a mandate address to start. This script
 # makes a fresh unfunded key and a made up contract address inside the image,
@@ -272,5 +276,58 @@ if grep -qF '"message":"running' <<<"$refused"; then fail "a role started after 
 if grep -qF "$pg_password" <<<"$refused"; then fail "a failed migration printed the database password"; fi
 [ "$(ledger)" = "$expected|$expected" ] || fail "a failed migration changed the ledger: $(ledger)"
 echo "check-image: a failed migration exits 1 before any role starts"
+
+# 6. No volume. The root file system is read only, as a host with no volume
+# leaves /data at best, so neither the entrypoint nor the server can write
+# anything at all. On the Postgres store both roles start and serve; on the
+# file store the server refuses and says what to do. The migrations ran
+# above; the logins they create get the throwaway password, as a deploy
+# gives them theirs.
+for role in ujira_app ujira_worker; do
+  docker exec "$pg" psql --username postgres --dbname ujira --no-psqlrc --quiet \
+    --command "alter role $role login password '$pg_password'" >/dev/null
+done
+login_url() { echo "postgresql://$1:${pg_password}@127.0.0.1:5432/ujira"; }
+# With the queue on, the worker needs an executor key and the key encryption key.
+worker_env="$work/worker.env"
+(
+  umask 077
+  docker run --rm --entrypoint node "$image" --input-type=module -e "
+    import { randomBytes } from 'node:crypto';
+    import { Keypair } from '@stellar/stellar-sdk';
+    process.stdout.write('UJIRA_EXECUTOR_SECRET=' + Keypair.random().secret() + '\n');
+    process.stdout.write('UJIRA_KEY_ENCRYPTION_KEY=' + randomBytes(32).toString('base64') + '\n');
+  " >"$worker_env"
+)
+[ "$(grep -c '^UJIRA_' "$worker_env")" = "2" ] || fail "could not make the throwaway worker keys"
+stateless="$run_id-stateless"
+start "$stateless" --env-file "$env_file" --env-file "$worker_env" --network "container:$pg" --read-only \
+  -e UJIRA_STORE=postgres -e UJIRA_DB_TLS=off \
+  -e "UJIRA_DB_APP_URL=$(login_url ujira_app)" -e "UJIRA_DB_WORKER_URL=$(login_url ujira_worker)"
+wait_log "$stateless" '"service":"ujira-server","event":"log","message":"running web,worker"'
+wait_log "$stateless" '"service":"ujira-mcp-http","event":"log","message":"store: postgres"'
+wait_log "$stateless" '"service":"ujira-worker","event":"log","message":"ready, tasks '
+docker exec "$stateless" node -e "
+  fetch('http://127.0.0.1:' + (process.env.PORT || 8080) + '/healthz')
+    .then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))
+" || {
+  show_logs "$stateless"
+  fail "/healthz did not answer 200 on the Postgres store with a read only file system"
+}
+[ -z "$(docker exec "$stateless" ls -A /data)" ] || fail "something was written to /data"
+if docker logs "$stateless" 2>&1 | grep -qF "$pg_password"; then
+  fail "$stateless logged the database password"
+fi
+echo "check-image: on the Postgres store both roles serve with a read only file system and no volume"
+stop_within_budget "$stateless"
+
+set +e
+refused=$(docker run --rm --read-only --env-file "$env_file" -e UJIRA_ROLES=web "$image" 2>&1)
+code=$?
+set -e
+[ "$code" = "1" ] || fail "the file store with nowhere to write exited $code, not 1: $refused"
+expected='ujira-server: UJIRA_STORE=file cannot write to the directory of UJIRA_RECEIPTS_FILE: mount a writable volume there, or set UJIRA_STORE=postgres'
+grep -qxF "$expected" <<<"$refused" || fail "the file store with nowhere to write printed: $refused"
+echo "check-image: the file store with nowhere to write exits 1 with: $expected"
 
 echo "check-image: every role check passed"

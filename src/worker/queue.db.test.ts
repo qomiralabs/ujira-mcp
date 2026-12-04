@@ -250,6 +250,54 @@ describe('running payout jobs', () => {
     expect(overallMost).toBe(2);
   });
 
+  it('runs each job once with two runners on one database, as an overlapping deploy has', async () => {
+    const principal = await fixture.tenant('Overlap');
+    const second = await fixture.project(principal.principalId, 'Overlap two');
+    const runs = new Map<string, number>();
+    const active = new Map<string, number>();
+    const most = new Map<string, number>();
+    let overall = 0;
+    let overallMost = 0;
+    const definition = advance(async (job) => {
+      runs.set(job.payoutId, (runs.get(job.payoutId) ?? 0) + 1);
+      const now = (active.get(job.projectId) ?? 0) + 1;
+      active.set(job.projectId, now);
+      most.set(job.projectId, Math.max(most.get(job.projectId) ?? 0, now));
+      overall += 1;
+      overallMost = Math.max(overallMost, overall);
+      await sleep(300);
+      active.set(job.projectId, (active.get(job.projectId) ?? 1) - 1);
+      overall -= 1;
+    });
+    // One job at a time each, so two jobs at once can only be one per runner.
+    const old = await runnerFor(definition, { concurrency: 1 });
+    const next = await runnerFor(definition, { concurrency: 1 });
+    const ids: string[] = [];
+    try {
+      for (let i = 0; i < 3; i += 1) {
+        ids.push(await payoutWithJob(principal));
+        ids.push(await payoutWithJob(second));
+      }
+      await vi.waitFor(() => {
+        expect(runs.size).toBe(6);
+      }, WAIT);
+      // Time for a second run of any job to show.
+      await sleep(1_000);
+    } finally {
+      await old.runner.stop();
+      await next.runner.stop();
+    }
+    expect([...runs.keys()].sort()).toEqual([...ids].sort());
+    expect([...runs.values()]).toEqual([1, 1, 1, 1, 1, 1]);
+    // Neither runner took a job of a queue the other was running.
+    expect(most.get(principal.projectId)).toBe(1);
+    expect(most.get(second.projectId)).toBe(1);
+    // Not vacuous: both runners took jobs, side by side.
+    expect(overallMost).toBe(2);
+    expect(await jobsOf(principal)).toEqual([]);
+    expect(await jobsOf(second)).toEqual([]);
+  });
+
   it('lets a running job finish on stop, records it done, and never runs it again', async () => {
     const tenant = await fixture.tenant('Finish');
     let started = 0;

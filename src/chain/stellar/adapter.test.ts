@@ -554,12 +554,13 @@ describe('signing requests', () => {
     );
   });
 
-  it('fee bumps only inside submitSigned, after its checks and against the budget', () => {
+  it('fee bumps only inside submitSigned and submitForward, after their checks and against the budget', () => {
     // A bump handed back to the caller would be one the sponsor signed for an
     // envelope no signing request names, with a fee the caller chose and no
     // budget charged. The type and the object both lack any such path. The
     // other private sponsor methods send only the sponsor's own restores and
-    // extensions of shared entries, built inside the adapter.
+    // extensions of shared entries, built inside the adapter, and sendBumped
+    // is reached only from the two submits once their checks passed.
     expectTypeOf<ChainAdapter>().not.toHaveProperty('sponsorFee');
     const { adapter } = world();
     expect('sponsorFee' in adapter).toBe(false);
@@ -567,6 +568,7 @@ describe('signing requests', () => {
     expect(methods.filter((name) => /sponsor|bump/i.test(name))).toEqual([
       'prepareSponsored',
       'sponsorSend',
+      'sendBumped',
       'bump',
     ]);
   });

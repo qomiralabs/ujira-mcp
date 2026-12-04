@@ -33,6 +33,7 @@ import { runServer, type RoleHandle } from './run.js';
 import { ListenError, startWeb, WEB_GRACE_MS } from './web.js';
 import {
   channelTasksFromEnv,
+  forwardingTasksFromEnv,
   payoutTasksFromEnv,
   receiptSealTasksFromEnv,
 } from './worker-tasks.js';
@@ -86,6 +87,7 @@ try {
             ...receiptSealTasksFromEnv(process.env, workerLog, db),
             webhookDispatchTask(db, workerLog),
             ...channelTasksFromEnv(process.env, workerLog, db, channels),
+            ...forwardingTasksFromEnv(process.env, workerLog, db),
           ],
           heartbeats,
         })),

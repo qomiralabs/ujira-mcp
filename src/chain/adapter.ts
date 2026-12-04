@@ -447,6 +447,143 @@ export interface KeepAliveTarget {
 }
 
 /**
+ * Why a forwarding account is not one UJIRA may offer. Anything that lets a
+ * key other than the owner's move funds is a fault, the account's own key
+ * above all, because that key was made by UJIRA.
+ */
+export type ForwardingFault =
+  /** The account's own key still has weight. */
+  | 'master_key_active'
+  /** The owner is not a signer able to do everything on its own. */
+  | 'owner_not_signer'
+  /** Some other key has weight. */
+  | 'extra_signer'
+  /** No trustline to the asset mandates hold, so an exchange cannot pay it. */
+  | 'no_trustline';
+
+export type ForwardingAccountState =
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'present'; readonly faults: readonly ForwardingFault[] };
+
+/** A payment into a forwarding account, as the chain recorded it. */
+export interface IncomingPayment {
+  /** The chain's own id for this payment, unique on the network. */
+  readonly id: string;
+  readonly txHash: Hex32;
+  /** Who sent it: an account, or a contract for a contract transfer. */
+  readonly from: string;
+  /** `native`, or CODE:ISSUER. */
+  readonly asset: string;
+  /** True only for the asset mandates hold, the only one that is ever forwarded. */
+  readonly forwardable: boolean;
+  /** Minor units of `asset`. */
+  readonly amount: bigint;
+  /** What the sender wrote on it, as the chain keeps it; display only. */
+  readonly memo: {
+    readonly type: 'text' | 'id' | 'hash' | 'return';
+    readonly value: string;
+  } | null;
+  readonly at: Date;
+}
+
+export interface IncomingPage {
+  readonly payments: readonly IncomingPayment[];
+  /** Where the next read starts; the one passed in when nothing new was read. */
+  readonly cursor: string | null;
+  /** Records past the cursor that moved funds in some way this reads none of, such as a merge. */
+  readonly skipped: number;
+}
+
+/**
+ * One transfer from a forwarding account into its mandate, for the owner's
+ * wallet to sign. The fee sponsor pays its fee once it comes back signed.
+ */
+export interface ForwardRequest {
+  readonly network: NetworkId;
+  /** Unsigned transaction envelope, base64. */
+  readonly xdr: string;
+  readonly forwarder: string;
+  /** The owner's wallet, the forwarding account's only signer. */
+  readonly signer: string;
+  /** The mandate contract, the only place a forward can send to. */
+  readonly mandate: string;
+  readonly amount: bigint;
+  readonly summary: string;
+  /** ISO 8601; also the transaction's own upper time bound, after which it can never land. */
+  readonly expiresAt: string;
+}
+
+export interface OpenHooks {
+  /**
+   * Runs once the transaction is signed and before it is sent, with the new
+   * account and the hash it lands under. A throw sends nothing.
+   */
+  readonly beforeSend: (opened: {
+    readonly address: string;
+    readonly txHash: Hex32;
+  }) => Promise<void>;
+}
+
+/**
+ * Forwarding accounts: a plain account address an exchange can withdraw to,
+ * whose deposits the owner moves into their mandate. UJIRA opens the account
+ * and pays its reserves and fees, and never holds a key that can move what is
+ * in it.
+ */
+export interface ForwardingChain {
+  readonly network: NetworkId;
+  /**
+   * Opens a new account whose only signer is `owner`, with a trustline to the
+   * asset mandates hold, its reserves paid by the fee sponsor. The account's
+   * own key is made here, signs only this transaction, loses its weight inside
+   * it, and is never kept.
+   */
+  openForwardingAccount(
+    owner: string,
+    o: CallOptions,
+    hooks: OpenHooks,
+  ): Promise<{ readonly address: string; readonly txHash: string }>;
+  /** The account as the chain holds it, judged against `owner`. */
+  forwardingAccount(
+    address: string,
+    owner: string,
+    o: CallOptions,
+  ): Promise<ForwardingAccountState>;
+  /** Payments into the account after `cursor`, oldest first, at most `limit` records read. */
+  incomingPayments(
+    address: string,
+    cursor: string | null,
+    limit: number,
+    o: CallOptions,
+  ): Promise<IncomingPage>;
+  prepareForward(
+    p: {
+      readonly forwarder: string;
+      readonly signer: string;
+      readonly mandate: string;
+      readonly amount: bigint;
+    },
+    o: CallOptions,
+  ): Promise<ForwardRequest>;
+  /**
+   * Sends what the owner signed inside a fee bump the sponsor pays, charged
+   * to `budget`. Refuses anything but the exact transfer prepared, from the
+   * forwarding account to the mandate, signed by the owner.
+   */
+  submitForward(
+    signedXdr: string,
+    expected: ForwardRequest,
+    o: CallOptions,
+    budget: FeeBudget,
+    hooks?: SendHooks,
+  ): Promise<{ readonly txHash: string }>;
+  transaction(
+    txHash: string,
+    o: CallOptions,
+  ): Promise<{ status: 'SUCCESS' | 'FAILED' | 'NOT_FOUND'; ledger?: number }>;
+}
+
+/**
  * Keeps contract entries from archiving. Extending only ever raises an
  * entry's time to live, so sending one twice costs a fee and nothing else.
  */

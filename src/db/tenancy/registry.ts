@@ -15,6 +15,7 @@ import { consoleMandates, receiptLog } from '../repositories/console-store.js';
 import { embedSessions, embedSettings } from '../repositories/embed-sessions.js';
 import { recipientErasures } from '../repositories/erasure.js';
 import { feeSponsorships } from '../repositories/fee-sponsorships.js';
+import { forwardingAccounts, forwardingDeposits } from '../repositories/forwarding.js';
 import { idempotencyKeys } from '../repositories/idempotency.js';
 import { jobs, payoutJobQueue } from '../repositories/jobs.js';
 import { mandates } from '../repositories/mandates.js';
@@ -70,6 +71,7 @@ export const CROSS_TENANT_SUITES = {
   identity: { walletChallenges, recipientIdentities, identityProviderEvents },
   jobs: { jobs, payoutJobQueue, unwiredJobQueue },
   erasure: { recipientErasures },
+  forwarding: { forwardingAccounts, forwardingDeposits },
 } as const satisfies Readonly<Record<string, Repositories>>;
 
 export type SuiteName = keyof typeof CROSS_TENANT_SUITES;
@@ -92,6 +94,8 @@ export const OUTSIDE_TENANCY: Readonly<Record<string, string>> = {
     'the worker prune of lapsed sessions, one definer function across every tenant by design',
   'jobs#reconcileTargets':
     'the reconcile sweep, in db.unscoped() as the worker: one definer function across every tenant by design, answering only payout ids, their tenants and when each last moved; the app and tenant transactions are refused, as test/reconcile.db.test.ts shows',
+  'forwarding#forwardingTargets':
+    'the forwarding sweep, in db.unscoped() as the worker: one definer function across every tenant by design, answering only the tenant ids and the id of each forwarding account with work',
   'receipt-seals#receiptSealTargets':
     'the receipt seal sweep, in db.unscoped() as the worker: one definer function across every tenant by design, answering only the tenant ids of projects with seals to batch or batches to publish',
   'outbox#webhookDispatchTargets':

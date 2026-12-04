@@ -17,6 +17,13 @@ import { z } from 'zod';
 
 import { contractCodeIn, mandateErrorName } from '../../errors.js';
 import { ChainError, type ChainErrorCode } from '../adapter.js';
+import {
+  authorityFromHorizon,
+  MAX_PAYMENTS_PAGE,
+  paymentsFromHorizon,
+  type AccountAuthority,
+  type HorizonPayment,
+} from './forwarding.js';
 import { contractCodeInEvents, withTimeout } from './gateway.js';
 import { MAX_OPERATIONS, recordFromHorizon, type TransactionRecord } from './history.js';
 
@@ -87,6 +94,20 @@ export interface StellarNetworkPort {
    * cannot be checked without it.
    */
   transactionRecord?(hash: string): Promise<TransactionRecord | null>;
+  /**
+   * Who may sign for an account and what it trusts, or null when it does not
+   * exist. Optional, so a port without forwarding accounts need not answer it.
+   */
+  accountAuthority?(address: string): Promise<AccountAuthority | null>;
+  /**
+   * One page of an account's payments after `cursor`, oldest first, with the
+   * memo of each one's transaction. Empty for an account that does not exist.
+   */
+  payments?(
+    address: string,
+    cursor: string | null,
+    limit: number,
+  ): Promise<readonly HorizonPayment[]>;
 }
 
 const fail = (code: ChainErrorCode, reason: string, message: string, cause?: unknown) =>
@@ -428,6 +449,36 @@ export class StellarNetwork implements StellarNetworkPort {
     }
     const opsBody: unknown = await ops.json().catch(() => undefined);
     return recordFromHorizon(txBody, opsBody);
+  }
+
+  async accountAuthority(address: string): Promise<AccountAuthority | null> {
+    const res = await this.get(`${this.o.horizonUrl}/accounts/${address}`, 'read the account');
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      throw fail('UNAVAILABLE', 'horizon_unavailable', `Horizon answered HTTP ${res.status}`);
+    }
+    return authorityFromHorizon(await res.json().catch(() => undefined));
+  }
+
+  async payments(
+    address: string,
+    cursor: string | null,
+    limit: number,
+  ): Promise<readonly HorizonPayment[]> {
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAYMENTS_PAGE) {
+      throw new RangeError(`limit must be from 1 to ${String(MAX_PAYMENTS_PAGE)}`);
+    }
+    const query = new URLSearchParams({ order: 'asc', limit: String(limit), join: 'transactions' });
+    if (cursor !== null) query.set('cursor', cursor);
+    const res = await this.get(
+      `${this.o.horizonUrl}/accounts/${address}/payments?${query.toString()}`,
+      'read the payments',
+    );
+    if (res.status === 404) return [];
+    if (!res.ok) {
+      throw fail('UNAVAILABLE', 'horizon_unavailable', `Horizon answered HTTP ${res.status}`);
+    }
+    return paymentsFromHorizon(await res.json().catch(() => undefined));
   }
 
   async latestLedger(): Promise<number> {

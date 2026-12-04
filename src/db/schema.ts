@@ -612,6 +612,59 @@ export interface PayoutBatchItemsTable {
   readonly created_at: Generated<Date>;
 }
 
+// The app asks for one; the worker opens it and moves everything after that.
+export interface ForwardingAccountsTable {
+  readonly principal_id: string;
+  readonly project_id: string;
+  readonly id: Generated<string>;
+  readonly network: string;
+  readonly chain: string;
+  readonly mandate_id: string;
+  readonly owner_wallet: string;
+  readonly address: Generated<string | null>;
+  readonly status: Generated<string>;
+  readonly open_tx_hash: Generated<Buffer | null>;
+  readonly open_attempts: ColumnType<
+    string,
+    bigint | number | string | undefined,
+    bigint | number | string
+  >;
+  readonly faults: Generated<string | null>;
+  readonly payments_cursor: Generated<string | null>;
+  readonly activated_at: Generated<Date | null>;
+  readonly checked_at: DefaultTimestamp;
+  readonly created_at: Generated<Date>;
+  readonly updated_at: Generated<Date>;
+}
+
+// Written by the worker as payments are read; the forward columns move after.
+export interface ForwardingDepositsTable {
+  readonly principal_id: string;
+  readonly project_id: string;
+  readonly id: Generated<string>;
+  readonly account_id: string;
+  readonly network: string;
+  readonly chain: string;
+  readonly payment_id: string;
+  readonly tx_hash: Buffer;
+  readonly sender: string;
+  readonly asset: string;
+  readonly amount: Amount;
+  readonly scale: number;
+  readonly memo_type: string | null;
+  readonly memo: string | null;
+  readonly status: string;
+  readonly hold_reason: string | null;
+  readonly forward_envelope: Generated<string | null>;
+  readonly forward_expires_at: Generated<Date | null>;
+  readonly forward_tx_hash: Generated<Buffer | null>;
+  readonly submitted_at: Generated<Date | null>;
+  readonly forwarded_at: Generated<Date | null>;
+  readonly received_at: Timestamp;
+  readonly created_at: Generated<Date>;
+  readonly updated_at: Generated<Date>;
+}
+
 // The old console's registry and receipt log, for UJIRA_STORE=postgres.
 export interface ConsoleTenantsTable {
   readonly principal_id: string;
@@ -744,6 +797,8 @@ export interface Schema {
   'ujira.receipt_seal_batches': ReceiptSealBatchesTable;
   'ujira.payout_batches': PayoutBatchesTable;
   'ujira.payout_batch_items': PayoutBatchItemsTable;
+  'ujira.forwarding_accounts': ForwardingAccountsTable;
+  'ujira.forwarding_deposits': ForwardingDepositsTable;
   'ujira.console_tenants': ConsoleTenantsTable;
   'ujira.console_mandates': ConsoleMandatesTable;
   'ujira.receipt_log': ReceiptLogTable;
@@ -1219,6 +1274,51 @@ export const SCHEMA_COLUMNS = {
     item_index: true,
     payout_id: true,
     created_at: true,
+  },
+  'ujira.forwarding_accounts': {
+    principal_id: true,
+    project_id: true,
+    id: true,
+    network: true,
+    chain: true,
+    mandate_id: true,
+    owner_wallet: true,
+    address: true,
+    status: true,
+    open_tx_hash: true,
+    open_attempts: true,
+    faults: true,
+    payments_cursor: true,
+    activated_at: true,
+    checked_at: true,
+    created_at: true,
+    updated_at: true,
+  },
+  'ujira.forwarding_deposits': {
+    principal_id: true,
+    project_id: true,
+    id: true,
+    account_id: true,
+    network: true,
+    chain: true,
+    payment_id: true,
+    tx_hash: true,
+    sender: true,
+    asset: true,
+    amount: true,
+    scale: true,
+    memo_type: true,
+    memo: true,
+    status: true,
+    hold_reason: true,
+    forward_envelope: true,
+    forward_expires_at: true,
+    forward_tx_hash: true,
+    submitted_at: true,
+    forwarded_at: true,
+    received_at: true,
+    created_at: true,
+    updated_at: true,
   },
   'ujira.console_tenants': {
     principal_id: true,

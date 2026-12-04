@@ -61,6 +61,8 @@ describe('error codes', () => {
       WEBHOOK_ENDPOINT_DISABLED: 409,
       WEBHOOK_REPLAY_IN_FLIGHT: 409,
       WEBHOOK_REPLAY_LIMIT_REACHED: 409,
+      FORWARDING_NOT_ACTIVE: 409,
+      DEPOSIT_NOT_READY: 409,
       SIGNING_REQUEST_EXPIRED: 410,
       PAYLOAD_TOO_LARGE: 413,
       UNSUPPORTED_MEDIA_TYPE: 415,
@@ -83,7 +85,7 @@ describe('error codes', () => {
       CHAIN_UNAVAILABLE: 503,
       DB_UNAVAILABLE: 503,
     });
-    expect(API_ERROR_CODES).toHaveLength(54);
+    expect(API_ERROR_CODES).toHaveLength(56);
     expect(new ApiError('RATE_LIMITED', 'slow down').status).toBe(429);
   });
 

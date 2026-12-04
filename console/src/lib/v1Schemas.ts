@@ -114,6 +114,49 @@ export type V1Mandate = z.output<typeof mandateSchema>;
 export const mandatePageSchema = pageSchema(mandateSchema);
 export const mandateEnvelope = z.looseObject({ mandate: mandateSchema });
 
+/**
+ * The project's deposit address for exchanges. Its address shows only once the
+ * server has checked on chain that the mandate owner's wallet alone signs for it.
+ */
+export const forwardingAccountSchema = z.looseObject({
+  id,
+  network: text,
+  mandateId: id,
+  // opening, active or failed.
+  status: text,
+  address: nullableText,
+  owner: text,
+  minimum: tokenAmountSchema,
+  createdAt: timestamp,
+});
+export type ForwardingAccount = z.output<typeof forwardingAccountSchema>;
+export const forwardingAccountEnvelope = z.looseObject({
+  account: z.nullable(forwardingAccountSchema),
+});
+export const openedForwardingSchema = z.looseObject({ account: forwardingAccountSchema });
+
+export const forwardingDepositSchema = z.looseObject({
+  id,
+  // held, ready, submitted, forwarded or failed.
+  status: text,
+  // wrong_asset or below_minimum when held.
+  holdReason: nullableText,
+  amount: tokenAmountSchema,
+  // Shortened by the server.
+  from: text,
+  memo: z.nullable(z.looseObject({ type: text, value: text })),
+  txHash: text,
+  forwardTxHash: nullableText,
+  receivedAt: timestamp,
+  forwardedAt: z.nullable(timestamp),
+});
+export type ForwardingDeposit = z.output<typeof forwardingDepositSchema>;
+export const forwardingDepositPageSchema = pageSchema(forwardingDepositSchema);
+export const forwardedSchema = z.looseObject({
+  txHash: z.string().check(z.minLength(1)),
+  depositId: id,
+});
+
 export const recipientSchema = z.looseObject({
   id,
   // A recipient belongs to one mandate; its label is unique there, in any case.

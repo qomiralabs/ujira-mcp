@@ -181,11 +181,26 @@ export class SponsoredSubmitter {
     expected: SigningRequest,
     o: CallOptions,
   ): Promise<SubmitResult> {
+    let budget: FeeBudget;
+    try {
+      budget = this.budget(payer);
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error('no fee budget'));
+    }
+    return this.o.adapter.submitSigned(signedXdr, expected, o, budget);
+  }
+
+  /**
+   * What a sponsored send for `payer` is charged to: the principal's, the
+   * signed in member's and the service's day. Also for a send the adapter
+   * checks on terms other than a signing request's, such as a forward.
+   */
+  budget(payer: FeePayer): FeeBudget {
     const { wallet } = payer;
     // Every route that relays has already refused a caller with no wallet, so
     // reaching here without one is a bug, not a request to answer.
     if (wallet === null) {
-      return Promise.reject(new Error('a sponsored transaction needs the wallet that sends it'));
+      throw new Error('a sponsored transaction needs the wallet that sends it');
     }
     const tenant: ProjectContext = { principalId: payer.principalId, projectId: payer.projectId };
     const at = this.now();
@@ -253,6 +268,6 @@ export class SponsoredSubmitter {
         }
       },
     };
-    return this.o.adapter.submitSigned(signedXdr, expected, o, budget);
+    return budget;
   }
 }

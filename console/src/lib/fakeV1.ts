@@ -31,6 +31,8 @@ import { v1ErrorText, type MandateActionInput, type PrepareMandateInput, type V1
 import {
   apiKeySchema,
   embedSessionSchema,
+  forwardingAccountSchema,
+  forwardingDepositSchema,
   mandateSchema,
   overviewSchema,
   payoutSchema,
@@ -126,6 +128,12 @@ export interface FakeV1Api extends V1Api {
    * with the cap's reason and the seconds to the next UTC midnight.
    */
   readonly capFees: (reason: FeeSponsorCapReason | null) => void;
+  /**
+   * A payment reaches the project's exchange deposit address, as the worker
+   * would record it: USDC at or above the minimum is ready to move, anything
+   * else is held. Returns the deposit's id.
+   */
+  readonly depositArrives: (amount: bigint, asset?: string) => string;
 }
 
 /** The caps on the network fees UJIRA covers, as the server names them. */
@@ -256,7 +264,29 @@ interface WebhookDeliveryRow {
 
 type Pending =
   | { readonly kind: 'create'; readonly input: PrepareMandateInput; readonly principal: string }
-  | { readonly kind: 'action'; readonly mandateId: string; readonly action: MandateActionInput };
+  | { readonly kind: 'action'; readonly mandateId: string; readonly action: MandateActionInput }
+  | { readonly kind: 'forward'; readonly depositId: string };
+
+interface ForwardingRow {
+  readonly id: string;
+  readonly mandateId: string;
+  readonly owner: string;
+  readonly createdAt: string;
+  // The fake opens it on the first read after it was asked for, as the worker would.
+  address: string | null;
+}
+
+interface DepositRow {
+  readonly id: string;
+  readonly asset: string;
+  readonly amount: bigint;
+  readonly from: string;
+  readonly receivedAt: string;
+  status: 'held' | 'ready' | 'submitted' | 'forwarded' | 'failed';
+  readonly holdReason: 'wrong_asset' | 'below_minimum' | null;
+  forwardTxHash: string | null;
+  forwardedAt: string | null;
+}
 
 interface ProjectData {
   readonly mandates: Map<string, MandateRow>;
@@ -267,6 +297,8 @@ interface ProjectData {
   readonly deliveries: Map<string, WebhookDeliveryRow>;
   readonly invites: Map<string, InviteRow>;
   readonly idempotency: Map<string, { readonly body: string; readonly payoutId: string }>;
+  forwarding: ForwardingRow | null;
+  readonly deposits: Map<string, DepositRow>;
 }
 
 interface SigningRow {
@@ -390,6 +422,8 @@ export function createFakeV1Api(auth: FakeAuthApi, options: FakeV1Options = {}):
         deliveries: new Map(),
         invites: new Map(),
         idempotency: new Map(),
+        forwarding: null,
+        deposits: new Map(),
       };
       data.set(t.projectId, d);
       if (demo) seed(d, t.address);
@@ -802,6 +836,35 @@ export function createFakeV1Api(auth: FakeAuthApi, options: FakeV1Options = {}):
     addPayout(d, m, kofi, 'task-103', 900n * UNIT, iso(t0 + 2 * day + 3_600_000));
   }
 
+  function forwardingWire(account: ForwardingRow) {
+    return parse(forwardingAccountSchema, {
+      id: account.id,
+      network: FAKE_NETWORK,
+      mandateId: account.mandateId,
+      status: account.address === null ? 'opening' : 'active',
+      address: account.address,
+      owner: account.owner,
+      minimum: usdc(UNIT),
+      createdAt: account.createdAt,
+    });
+  }
+
+  function depositWire(deposit: DepositRow) {
+    const code = deposit.asset === FAKE_ASSET ? FAKE_ASSET : 'XLM';
+    return parse(forwardingDepositSchema, {
+      id: deposit.id,
+      status: deposit.status,
+      holdReason: deposit.holdReason,
+      amount: { ...usdc(deposit.amount), asset: code },
+      from: mask(deposit.from),
+      memo: null,
+      txHash: hex(32),
+      forwardTxHash: deposit.forwardTxHash,
+      receivedAt: deposit.receivedAt,
+      forwardedAt: deposit.forwardedAt,
+    });
+  }
+
   function newSigningRequest(
     t: FakeTenant,
     signer: string,
@@ -910,6 +973,17 @@ export function createFakeV1Api(auth: FakeAuthApi, options: FakeV1Options = {}):
   function apply(d: ProjectData, pending: Pending): Submitted {
     const txHash = hex(32);
     const at = iso();
+    if (pending.kind === 'forward') {
+      const deposit = d.deposits.get(pending.depositId);
+      const account = d.forwarding;
+      if (deposit?.status !== 'ready' || account === null) throw fail('DEPOSIT_NOT_READY', 409);
+      deposit.status = 'forwarded';
+      deposit.forwardTxHash = txHash;
+      deposit.forwardedAt = at;
+      const m = d.mandates.get(account.mandateId);
+      if (m !== undefined) m.balance += deposit.amount;
+      return parse(submittedSchema, { txHash, mandateId: null });
+    }
     if (pending.kind === 'create') {
       const l = pending.input.limits;
       const m: MandateRow = {
@@ -1535,6 +1609,78 @@ export function createFakeV1Api(auth: FakeAuthApi, options: FakeV1Options = {}):
     },
     // Like the server: the last 7 days of the principal's zone (UTC here), today
     // included, from inclusive and to exclusive; balances for the first 50 mandates.
+    forwardingAccount: () =>
+      step((_t, d) => {
+        const account = d.forwarding;
+        if (account === null) return null;
+        const wire = forwardingWire(account);
+        // Opened by the time anyone looks again, as the worker does within a minute.
+        account.address ??= strkey('G');
+        return wire;
+      }),
+    openForwarding: (mandateId) =>
+      step((_t, d) => {
+        writer();
+        const m = mandateOf(d, mandateId);
+        d.forwarding ??= {
+          id: crypto.randomUUID(),
+          mandateId: m.id,
+          owner: m.principal,
+          createdAt: iso(),
+          address: null,
+        };
+        return forwardingWire(d.forwarding);
+      }),
+    forwardingDeposits: (q) =>
+      step((_t, d) => {
+        const all = [...d.deposits.values()].sort((a, b) => (a.receivedAt < b.receivedAt ? 1 : -1));
+        return page(all.map(depositWire), q);
+      }),
+    prepareForward: (depositId) =>
+      step((t, d) => {
+        writer();
+        const deposit = d.deposits.get(depositId);
+        if (deposit === undefined) throw fail('NOT_FOUND', 404);
+        if (deposit.status === 'submitted') throw fail('SIGNING_REQUEST_USED', 409);
+        if (deposit.status !== 'ready') throw fail('DEPOSIT_NOT_READY', 409);
+        const account = d.forwarding;
+        if (account?.address == null) throw fail('FORWARDING_NOT_ACTIVE', 409);
+        const m = mandateOf(d, account.mandateId);
+        // The server names the request by the deposit, so a submit names the deposit.
+        const expiresAt = now() + SIGNING_MS;
+        const xdr = btoa(`fake forward ${depositId}`);
+        signing.set(depositId, {
+          projectId: t.projectId,
+          expiresAt,
+          signer: account.owner,
+          xdr,
+          pending: { kind: 'forward', depositId },
+          submitted: false,
+        });
+        return parse(signingRequestSchema, {
+          id: depositId,
+          network: FAKE_NETWORK,
+          xdr,
+          signer: account.owner,
+          action: 'forward',
+          summary: `Move ${formatAmount(deposit.amount, { decimals: FAKE_SCALE })} ${FAKE_ASSET} from your exchange deposit address into ${mask(m.contractId)}`,
+          expiresAt: iso(expiresAt),
+        });
+      }),
+    submitForward: (depositId, xdr) =>
+      step((t, d) => {
+        writer();
+        const key = `${t.projectId}:forward:${depositId}`;
+        const seen = submits.get(key);
+        if (seen !== undefined) {
+          if (seen.xdr !== xdr) throw fail('IDEMPOTENCY_KEY_REUSED', 422);
+          if ('error' in seen) throw seen.error;
+          return seen.answer;
+        }
+        const answer = relay(t, d, depositId, xdr);
+        submits.set(key, { xdr, answer });
+        return answer;
+      }),
     overview: (q) =>
       step((_t, d) => {
         const parsed = (raw: string | undefined) => {
@@ -1597,6 +1743,24 @@ export function createFakeV1Api(auth: FakeAuthApi, options: FakeV1Options = {}):
       else unread.delete(mandateId);
     },
     signingRequests: () => [...signing.values()].filter((r) => !r.submitted).length,
+    depositArrives: (amount, asset = FAKE_ASSET) => {
+      const d = project(auth.tenant());
+      const id = crypto.randomUUID();
+      const holdReason =
+        asset !== FAKE_ASSET ? 'wrong_asset' : amount < UNIT ? 'below_minimum' : null;
+      d.deposits.set(id, {
+        id,
+        asset,
+        amount,
+        from: strkey('G'),
+        receivedAt: iso(),
+        status: holdReason === null ? 'ready' : 'held',
+        holdReason,
+        forwardTxHash: null,
+        forwardedAt: null,
+      });
+      return id;
+    },
     setDestination: (address, state) => {
       chain.set(address, state);
     },

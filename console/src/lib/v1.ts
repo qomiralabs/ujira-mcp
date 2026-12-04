@@ -18,6 +18,10 @@ import {
   createdEmbedSessionSchema,
   createdRecipientSchema,
   embedSessionPageSchema,
+  forwardedSchema,
+  forwardingAccountEnvelope,
+  forwardingDepositPageSchema,
+  openedForwardingSchema,
   mandateEnvelope,
   mandatePageSchema,
   overviewSchema,
@@ -38,6 +42,8 @@ import {
   webhookEndpointWithSecretSchema,
   type ApiKey,
   type EmbedSession,
+  type ForwardingAccount,
+  type ForwardingDeposit,
   type Overview,
   type Page,
   type PayoutDetail,
@@ -110,6 +116,9 @@ const V1_ERRORS: Record<string, string> = {
   STEP_UP_FAILED: 'Your wallet did not confirm it. Try again.',
   MEMBER_EXISTS: 'That wallet is already in this organisation.',
   LAST_OWNER: 'An organisation keeps at least one owner. Make someone else owner first.',
+  FORWARDING_NOT_ACTIVE:
+    'The exchange deposit address is still being set up. Try again in a minute.',
+  DEPOSIT_NOT_READY: 'This deposit cannot be moved from here. Refresh to see why.',
   ORIGIN_NOT_ALLOWED: 'Open UJIRA from ujira.co to do this.',
   NOT_FOUND: 'We could not find that. Reload the page and try again.',
   PAYLOAD_TOO_LARGE: 'That request is too large to send.',
@@ -480,6 +489,15 @@ export interface V1Api {
   replayWebhookDelivery: (endpointId: string, id: string) => Promise<WebhookDelivery>;
   sendWebhookTest: (endpointId: string) => Promise<WebhookDelivery>;
   overview: (q?: { from?: string | undefined; to?: string | undefined }) => Promise<Overview>;
+  /** The project's deposit address for exchanges, or null when it has none. */
+  forwardingAccount: () => Promise<ForwardingAccount | null>;
+  /** Asks for it, forwarding into one mandate; asking again returns the one there is. */
+  openForwarding: (mandateId: string) => Promise<ForwardingAccount>;
+  forwardingDeposits: (q?: PageQuery) => Promise<Page<ForwardingDeposit>>;
+  /** The move of one deposit into the mandate, for the owner's wallet to sign. */
+  prepareForward: (depositId: string) => Promise<SigningRequest>;
+  /** Sends the signed move; a deposit moves once, so its id makes a safe retry key. */
+  submitForward: (depositId: string, xdr: string) => Promise<Submitted>;
 }
 
 const enc = encodeURIComponent;
@@ -659,5 +677,38 @@ export function createHttpV1Api(transport: V1Transport): V1Api {
         path: '/v1/stats/overview',
         query: { from: q?.from, to: q?.to },
       }),
+    forwardingAccount: async () =>
+      (await t.json(forwardingAccountEnvelope, { method: 'GET', path: '/v1/forwarding-account' }))
+        .account,
+    openForwarding: async (mandateId) =>
+      (
+        await t.json(openedForwardingSchema, {
+          method: 'POST',
+          path: '/v1/forwarding-account',
+          body: { mandateId },
+        })
+      ).account,
+    forwardingDeposits: (q) =>
+      t.json(forwardingDepositPageSchema, {
+        method: 'GET',
+        path: '/v1/forwarding-account/deposits',
+        query: pageQuery(q),
+      }),
+    prepareForward: async (depositId) =>
+      (
+        await t.json(signingRequestEnvelope, {
+          method: 'POST',
+          path: `/v1/forwarding-account/deposits/${enc(depositId)}/prepare`,
+        })
+      ).signingRequest,
+    submitForward: async (depositId, xdr) => {
+      const sent = await t.json(forwardedSchema, {
+        method: 'POST',
+        path: `/v1/forwarding-account/deposits/${enc(depositId)}/submit`,
+        body: { xdr },
+        idempotencyKey: `forward:${depositId}`,
+      });
+      return { txHash: sent.txHash, mandateId: null };
+    },
   };
 }

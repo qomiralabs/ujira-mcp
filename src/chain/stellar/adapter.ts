@@ -37,10 +37,15 @@ import {
   type DigestPublisher,
   type DigestRecord,
   type FeeBudget,
+  type ForwardingAccountState,
+  type ForwardingChain,
+  type ForwardRequest,
   type Hex32,
+  type IncomingPage,
   type LapsedCancel,
   type MandateAction,
   type NetworkId,
+  type OpenHooks,
   type PayoutIntent,
   type RequestedState,
   type SendHooks,
@@ -60,9 +65,20 @@ import {
 } from '../types.js';
 import { isAccountAddress, isContractAddress } from './addresses.js';
 import { address, bytes32, encodeAllowEntries, i128, nativeOf } from './codec.js';
+import {
+  buildOpenTransaction,
+  checkForwardTransaction,
+  forwardingFaults,
+  incomingFrom,
+} from './forwarding.js';
 import type { SorobanGateway } from './gateway.js';
 import { MandateClient } from './mandate-client.js';
-import { RestoreNeededError, type StellarNetworkPort, type Submitted } from './network.js';
+import {
+  isBadSequence,
+  RestoreNeededError,
+  type StellarNetworkPort,
+  type Submitted,
+} from './network.js';
 import { sendOwn } from './source-send.js';
 import {
   MAX_ALLOW_ENTRIES,
@@ -291,7 +307,7 @@ interface Plan {
   readonly summary: (signer: string) => string;
 }
 
-export class StellarChainAdapter implements ChainAdapter, DigestPublisher {
+export class StellarChainAdapter implements ChainAdapter, DigestPublisher, ForwardingChain {
   readonly version = CHAIN_ADAPTER_VERSION;
   readonly network: NetworkId;
   readonly passphrase: string;
@@ -714,56 +730,21 @@ export class StellarChainAdapter implements ChainAdapter, DigestPublisher {
     }
 
     const sponsor = this.o.feeSponsor;
-    let outgoing: Transaction | FeeBumpTransaction = signed;
-    let charge: { fee: SponsoredFee; budget: FeeBudget } | undefined;
-    if (sponsor !== undefined) {
+    let sent: Submitted;
+    if (sponsor === undefined) {
+      sent = await withDeadline(
+        o,
+        'submit the transaction',
+        () => this.o.chain.submit(signed),
+        (e) => toChainError(e, 'submit the transaction'),
+      );
+    } else {
       // An unmetered sponsor could be drained by one principal, so a sponsored
       // send always names what it is charged to.
       if (budget === undefined) {
         throw new ChainError('UNAVAILABLE', 'A sponsored transaction needs a fee budget');
       }
-      let bump: FeeBumpTransaction;
-      try {
-        bump = this.bump(signed, sponsor);
-      } catch (error) {
-        throw toChainError(error, 'sponsor the fee');
-      }
-      charge = {
-        fee: { innerTxHash: Buffer.from(hash).toString('hex'), maxFee: BigInt(bump.fee) },
-        budget,
-      };
-      outgoing = bump;
-      if (o.signal.aborted) {
-        throw new ChainError(
-          'TIMEOUT',
-          'submit the transaction did not finish before its deadline',
-        );
-      }
-      // Before anything leaves, so a refused fee sends nothing. The budget's
-      // own error is the answer, not a chain error.
-      await budget.reserve(charge.fee);
-    }
-
-    let sent: Submitted;
-    try {
-      sent = await withDeadline(
-        o,
-        'submit the transaction',
-        () => this.o.chain.submit(outgoing),
-        (e) => toChainError(e, 'submit the transaction'),
-      );
-    } catch (error) {
-      if (charge !== undefined && neverApplied(error)) {
-        // The transaction's own outcome is the answer; the budget reports its
-        // failures itself.
-        await charge.budget.release(charge.fee).catch(() => undefined);
-      }
-      throw error;
-    }
-    if (charge !== undefined) {
-      await charge.budget
-        .settle(charge.fee, sent.feeCharged ?? charge.fee.maxFee)
-        .catch(() => undefined);
+      sent = await this.sendBumped(signed, sponsor, budget, o);
     }
     if (sent.status === 'SUCCESS') {
       // The factory answers with the address it deployed. The hash check above
@@ -781,6 +762,304 @@ export class StellarChainAdapter implements ChainAdapter, DigestPublisher {
     }
     throw new ChainError('TX_FAILED', `The transaction failed on chain (${sent.hash})`, {
       txHash: sent.hash,
+    });
+  }
+
+  /**
+   * Sends a signed transaction inside a fee bump the sponsor pays, charged to
+   * `budget`, and waits until it is final. A fee bump takes no turn on the
+   * sponsor's account: the network never reads or moves its fee source's
+   * sequence number.
+   */
+  private async sendBumped(
+    signed: Transaction,
+    sponsor: TxSigner,
+    budget: FeeBudget,
+    o: CallOptions,
+    hooks?: SendHooks,
+  ): Promise<Submitted> {
+    let bump: FeeBumpTransaction;
+    try {
+      bump = this.bump(signed, sponsor);
+    } catch (error) {
+      throw toChainError(error, 'sponsor the fee');
+    }
+    const fee: SponsoredFee = {
+      innerTxHash: Buffer.from(signed.hash()).toString('hex'),
+      maxFee: BigInt(bump.fee),
+    };
+    if (o.signal.aborted) {
+      throw new ChainError('TIMEOUT', 'submit the transaction did not finish before its deadline');
+    }
+    // Before anything leaves, so a refused fee sends nothing. The budget's
+    // own error is the answer, not a chain error.
+    await budget.reserve(fee);
+    if (hooks?.beforeSend !== undefined) {
+      try {
+        await hooks.beforeSend(Buffer.from(bump.hash()).toString('hex'));
+      } catch (error) {
+        await budget.release(fee).catch(() => undefined);
+        throw new ChainError('UNAVAILABLE', 'The send could not be recorded, so nothing was sent', {
+          reason: 'before_send_failed',
+          cause: error,
+        });
+      }
+    }
+    let sent: Submitted;
+    try {
+      sent = await withDeadline(
+        o,
+        'submit the transaction',
+        () => this.o.chain.submit(bump),
+        (e) => toChainError(e, 'submit the transaction'),
+      );
+    } catch (error) {
+      if (neverApplied(error)) {
+        // The transaction's own outcome is the answer; the budget reports its
+        // failures itself.
+        await budget.release(fee).catch(() => undefined);
+      }
+      throw error;
+    }
+    await budget.settle(fee, sent.feeCharged ?? fee.maxFee).catch(() => undefined);
+    return sent;
+  }
+
+  // ---------------------------------------------------------------------
+  // Forwarding accounts
+
+  async openForwardingAccount(
+    owner: string,
+    o: CallOptions,
+    hooks: OpenHooks,
+  ): Promise<{ readonly address: string; readonly txHash: string }> {
+    const sponsor = this.o.feeSponsor;
+    if (sponsor === undefined) {
+      throw new ChainError('UNAVAILABLE', 'Opening a forwarding account needs the fee sponsor', {
+        reason: 'no_fee_sponsor',
+      });
+    }
+    const wallet = this.parseAccount(owner);
+    if (wallet === sponsor.publicKey) {
+      throw new ChainError('INVALID_ADDRESS', 'The owner must be a wallet of its own');
+    }
+    const what = 'open the forwarding account';
+    return withDeadline(
+      o,
+      what,
+      () =>
+        // Its source is the sponsor, so it takes the sponsor's turn like any
+        // other send from that account.
+        this.turns.run(
+          sponsor.publicKey,
+          async () => {
+            try {
+              return await this.openOnce(wallet, sponsor, hooks);
+            } catch (error) {
+              // Another sender took the sponsor's sequence number first. The
+              // network refused it before applying it, so one more try on a
+              // fresh load, with a fresh key, is safe.
+              if (!isBadSequence(error)) throw error;
+              this.o.log?.(logLine('fee_sponsor_sequence_retry', { reason: 'forwarding_open' }));
+              return this.openOnce(wallet, sponsor, hooks);
+            }
+          },
+          o.signal,
+        ),
+      (e) => toChainError(e, what),
+    );
+  }
+
+  private async openOnce(
+    owner: string,
+    sponsor: TxSigner,
+    hooks: OpenHooks,
+  ): Promise<{ readonly address: string; readonly txHash: string }> {
+    // Made here and dropped when this returns. It signs only this
+    // transaction, which takes all of its weight away, so it is never stored
+    // or logged and is worth nothing once the account exists.
+    const key = Keypair.random();
+    const forwarder = key.publicKey();
+    const tx = buildOpenTransaction({
+      sponsor: await this.o.chain.loadAccount(sponsor.publicKey),
+      forwarder,
+      owner,
+      asset: this.o.asset,
+      passphrase: this.passphrase,
+    });
+    tx.sign(key);
+    sponsor.sign(tx);
+    const txHash = Buffer.from(tx.hash()).toString('hex');
+    try {
+      await hooks.beforeSend({ address: forwarder, txHash });
+    } catch (error) {
+      throw new ChainError(
+        'UNAVAILABLE',
+        'The opening could not be recorded, so nothing was sent',
+        {
+          reason: 'before_send_failed',
+          cause: error,
+        },
+      );
+    }
+    const sent = await this.o.chain.submit(tx);
+    if (sent.status !== 'SUCCESS') {
+      throw new ChainError(
+        'TX_FAILED',
+        `Opening the forwarding account failed on chain (${sent.hash})`,
+        {
+          reason: 'forwarding_open_failed',
+          txHash: sent.hash,
+        },
+      );
+    }
+    this.o.log?.(
+      logLine('forwarding_account_opened', {
+        feeStroops: sent.feeCharged,
+        txHash: sent.hash,
+      }),
+    );
+    return { address: forwarder, txHash: sent.hash };
+  }
+
+  async forwardingAccount(
+    account: string,
+    owner: string,
+    o: CallOptions,
+  ): Promise<ForwardingAccountState> {
+    const forwarder = this.parseAccount(account);
+    const wallet = this.parseAccount(owner);
+    const read = this.o.chain.accountAuthority?.bind(this.o.chain);
+    if (read === undefined) {
+      throw new ChainError('UNAVAILABLE', 'This network port cannot read account signers');
+    }
+    return withDeadline(
+      o,
+      'read the forwarding account',
+      async (): Promise<ForwardingAccountState> => {
+        const view = await read(forwarder);
+        if (view === null) return { kind: 'missing' };
+        return { kind: 'present', faults: forwardingFaults(forwarder, view, wallet, this.o.asset) };
+      },
+      (e) => toChainError(e, 'read the forwarding account'),
+    );
+  }
+
+  async incomingPayments(
+    account: string,
+    cursor: string | null,
+    limit: number,
+    o: CallOptions,
+  ): Promise<IncomingPage> {
+    const forwarder = this.parseAccount(account);
+    const read = this.o.chain.payments?.bind(this.o.chain);
+    if (read === undefined) {
+      throw new ChainError('UNAVAILABLE', 'This network port cannot read payments');
+    }
+    return withDeadline(
+      o,
+      'read the payments',
+      async () =>
+        incomingFrom(await read(forwarder, cursor, limit), forwarder, this.o.asset, cursor),
+      (e) => toChainError(e, 'read the payments'),
+    );
+  }
+
+  async prepareForward(
+    p: {
+      readonly forwarder: string;
+      readonly signer: string;
+      readonly mandate: string;
+      readonly amount: bigint;
+    },
+    o: CallOptions,
+  ): Promise<ForwardRequest> {
+    const forwarder = this.parseAccount(p.forwarder);
+    const signer = this.parseAccount(p.signer);
+    const mandate = this.parseContract(p.mandate);
+    const amount = positive(p.amount, 'amount');
+    const want = { asset: this.o.asset.contract, forwarder, mandate, amount };
+    return withDeadline(
+      o,
+      'prepare forward',
+      async (): Promise<ForwardRequest> => {
+        const tx = invokeTx(
+          await this.o.chain.loadAccount(forwarder),
+          this.o.asset.contract,
+          'transfer',
+          [address(forwarder), address(mandate), i128(amount)],
+          this.passphrase,
+        );
+        const prepared = await this.prepareSponsored(tx, o.signal);
+        checkForwardTransaction(prepared, want);
+        return {
+          network: this.network,
+          xdr: prepared.toXdr(),
+          forwarder,
+          signer,
+          mandate,
+          amount,
+          summary: `Move ${this.usdc(amount)} from your exchange deposit address ${forwarder} into mandate ${mandate}`,
+          // Read after the transaction was built with its own bound of the
+          // same length, so it is never earlier than the point after which
+          // the transaction cannot land.
+          expiresAt: new Date(this.now() + SIGN_WINDOW_SECONDS * 1000).toISOString(),
+        };
+      },
+      (e) => toChainError(e, 'prepare forward'),
+    );
+  }
+
+  async submitForward(
+    signedXdr: string,
+    expected: ForwardRequest,
+    o: CallOptions,
+    budget: FeeBudget,
+    hooks?: SendHooks,
+  ): Promise<{ readonly txHash: string }> {
+    if (expected.network !== this.network) {
+      throw mismatch(`it was prepared for ${expected.network}`);
+    }
+    const expires = Date.parse(expected.expiresAt);
+    if (Number.isNaN(expires) || expires <= this.now()) {
+      throw mismatch('its signing request has expired; prepare it again');
+    }
+    const sponsor = this.o.feeSponsor;
+    if (sponsor === undefined) {
+      // The forwarding account holds no XLM, so nothing else could pay.
+      throw new ChainError('UNAVAILABLE', 'Forwarding needs the fee sponsor', {
+        reason: 'no_fee_sponsor',
+      });
+    }
+    const want = envelope(expected.xdr, this.passphrase);
+    const signed = envelope(signedXdr, this.passphrase);
+    const shape = {
+      asset: this.o.asset.contract,
+      forwarder: this.parseAccount(expected.forwarder),
+      mandate: this.parseContract(expected.mandate),
+      amount: positive(expected.amount, 'amount'),
+    };
+    // Both, so neither a stored request nor what came back can widen it.
+    checkForwardTransaction(want, shape);
+    checkForwardTransaction(signed, shape);
+    const hash = signed.hash();
+    if (!Buffer.from(hash).equals(Buffer.from(want.hash()))) {
+      throw mismatch('its operations, source, contract or arguments differ from the request');
+    }
+    // The owner signs for the forwarding account as its only signer; the
+    // network checks the weight, this checks it is the owner's key at all.
+    const key = Keypair.fromPublicKey(this.parseAccount(expected.signer));
+    if (!signed.signatures.some((s) => key.verify(hash, s.signature))) {
+      throw new ChainError(
+        'SIGNATURE_INVALID',
+        `The transaction is not signed by ${expected.signer}`,
+      );
+    }
+    const sent = await this.sendBumped(signed, sponsor, budget, o, hooks);
+    if (sent.status === 'SUCCESS') return { txHash: sent.hash };
+    throw new ChainError('TX_FAILED', `The forward failed on chain (${sent.hash})`, {
+      txHash: sent.hash,
+      ...(sent.reason === undefined ? {} : { reason: sent.reason }),
     });
   }
 

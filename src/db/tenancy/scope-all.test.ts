@@ -16,7 +16,7 @@
 //   every table as it was. A repository added to the registry fails here
 //   until its methods have cases too.
 
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
 
 import { sql, type Kysely } from 'kysely';
 import pg from 'pg';
@@ -34,6 +34,7 @@ import { embedSessions, embedSettings } from '../repositories/embed-sessions.js'
 import { entryPoints } from '../repositories/entry-points.js';
 import { recipientErasures } from '../repositories/erasure.js';
 import { feeSponsorships } from '../repositories/fee-sponsorships.js';
+import { forwardingAccounts, forwardingDeposits } from '../repositories/forwarding.js';
 import { idempotencyKeys } from '../repositories/idempotency.js';
 import { jobs, payoutJobQueue } from '../repositories/jobs.js';
 import { mandates } from '../repositories/mandates.js';
@@ -147,6 +148,9 @@ interface Rows {
   readonly nullifierHmac: string;
   // A third recipient on the mandate, erased.
   readonly erasedRecipientId: string;
+  // An active forwarding account with one held deposit.
+  readonly forwardingAccountId: string;
+  readonly forwardingDepositId: string;
 }
 
 interface Tenant {
@@ -350,6 +354,42 @@ async function rows(context: ProjectContext, wallet: string): Promise<Rows> {
   );
   const batchId = batch.rows[0]?.id;
   if (batchId === undefined) throw new Error('no batch written');
+  const forwardingAccountId = await db.tenant(context).transaction(async (tx) => {
+    const requested = await forwardingAccounts.request(tx, {
+      network: TESTNET,
+      mandateId: world.mandateId,
+      ownerWallet: testAccount(),
+    });
+    return requested.account.id;
+  });
+  const forwardingPayment = String(randomInt(1, 2 ** 47));
+  await db.withTenant('worker', { ...context, scope: 'project' }, async (tx) => {
+    await forwardingAccounts.recordOpening(tx, forwardingAccountId, {
+      address: testAccount(),
+      openTxHash: txHash(),
+    });
+    await forwardingAccounts.activate(tx, forwardingAccountId);
+    await forwardingDeposits.record(tx, {
+      accountId: forwardingAccountId,
+      network: TESTNET,
+      paymentId: forwardingPayment,
+      txHash: txHash(),
+      sender: testAccount(),
+      asset: 'native',
+      amount: 5n,
+      scale: 7,
+      memo: null,
+      status: 'held',
+      holdReason: 'wrong_asset',
+      receivedAt: new Date(),
+    });
+  });
+  const forwardingDeposit = await admin.query<{ id: string }>(
+    'select id from ujira.forwarding_deposits where payment_id = $1',
+    [forwardingPayment],
+  );
+  const forwardingDepositId = forwardingDeposit.rows[0]?.id;
+  if (forwardingDepositId === undefined) throw new Error('no forwarding deposit written');
   const payoutBatch = await db
     .tenant(context)
     .transaction(async (tx) => payoutBatches.create(tx, newBatch(world, 1), unwiredJobQueue));
@@ -371,6 +411,8 @@ async function rows(context: ProjectContext, wallet: string): Promise<Rows> {
     batchTaskId: batchTask,
     origin,
     erasedRecipientId,
+    forwardingAccountId,
+    forwardingDepositId,
   };
 }
 
@@ -1588,6 +1630,125 @@ const cases: Record<string, () => Promise<void>> = {
   },
 
   // Embed.
+  'forwardingAccounts.request': async () => {
+    await refused(async (tx) =>
+      forwardingAccounts.request(tx, {
+        network: TESTNET,
+        mandateId: a.first.world.mandateId,
+        ownerWallet: testAccount(),
+      }),
+    );
+  },
+  'forwardingAccounts.onNetwork': async () => {
+    const found = await acrossA(async (tx) => forwardingAccounts.onNetwork(tx, TESTNET));
+    expect([a.first.forwardingAccountId, a.second.forwardingAccountId]).toContain(found?.id);
+  },
+  'forwardingAccounts.byId': async () => {
+    await reaches(
+      async (tx, id) => forwardingAccounts.byId(tx, id),
+      (r) => r.forwardingAccountId,
+    );
+  },
+  'forwardingAccounts.recordOpening': async () => {
+    await refused(
+      async (tx) =>
+        forwardingAccounts.recordOpening(tx, a.first.forwardingAccountId, {
+          address: testAccount(),
+          openTxHash: txHash(),
+        }),
+      '25006',
+      'worker',
+    );
+  },
+  'forwardingAccounts.reopen': async () => {
+    await refused(
+      async (tx) => forwardingAccounts.reopen(tx, a.first.forwardingAccountId, txHash()),
+      '25006',
+      'worker',
+    );
+  },
+  'forwardingAccounts.activate': async () => {
+    await refused(
+      async (tx) => forwardingAccounts.activate(tx, a.first.forwardingAccountId),
+      '25006',
+      'worker',
+    );
+  },
+  'forwardingAccounts.fail': async () => {
+    await refused(
+      async (tx) => forwardingAccounts.fail(tx, a.first.forwardingAccountId, ['extra_signer']),
+      '25006',
+      'worker',
+    );
+  },
+  'forwardingAccounts.checked': async () => {
+    await refused(
+      async (tx) => forwardingAccounts.checked(tx, a.first.forwardingAccountId, '7'),
+      '25006',
+      'worker',
+    );
+  },
+  'forwardingDeposits.record': async () => {
+    await refused(
+      async (tx) =>
+        forwardingDeposits.record(tx, {
+          accountId: a.first.forwardingAccountId,
+          network: TESTNET,
+          paymentId: '9',
+          txHash: txHash(),
+          sender: testAccount(),
+          asset: 'native',
+          amount: 5n,
+          scale: 7,
+          memo: null,
+          status: 'held',
+          holdReason: 'wrong_asset',
+          receivedAt: new Date(),
+        }),
+      '25006',
+      'worker',
+    );
+  },
+  'forwardingDeposits.byId': async () => {
+    await reaches(
+      async (tx, id) => forwardingDeposits.byId(tx, id),
+      (r) => r.forwardingDepositId,
+    );
+  },
+  'forwardingDeposits.page': async () => {
+    spans(
+      ids(await acrossA(async (tx) => forwardingDeposits.page(tx, PAGE))),
+      (r) => r.forwardingDepositId,
+    );
+  },
+  'forwardingDeposits.submitted': async () => {
+    expect(
+      await acrossA(async (tx) =>
+        forwardingDeposits.submitted(tx, b.first.forwardingAccountId, 10),
+      ),
+    ).toEqual([]);
+  },
+  'forwardingDeposits.prepare': async () => {
+    await refused(async (tx) =>
+      forwardingDeposits.prepare(tx, a.first.forwardingDepositId, {
+        envelope: 'AAAAAgAAAAB=',
+        expiresAt: new Date(Date.now() + 300_000),
+      }),
+    );
+  },
+  'forwardingDeposits.submit': async () => {
+    await refused(async (tx) =>
+      forwardingDeposits.submit(tx, a.first.forwardingDepositId, txHash()),
+    );
+  },
+  'forwardingDeposits.settle': async () => {
+    await refused(
+      async (tx) =>
+        forwardingDeposits.settle(tx, a.first.forwardingDepositId, txHash(), 'forwarded'),
+      '25006',
+      'worker',
+    );
+  },
   'embedSessions.create': async () => {
     await refused(async (tx) =>
       embedSessions.create(tx, {

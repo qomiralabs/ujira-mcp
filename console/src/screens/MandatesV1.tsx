@@ -9,6 +9,7 @@ import { useState } from 'react';
 
 import { explorerContract, useApp } from '../app/context';
 import { useAction, useResource } from '../app/hooks';
+import { ExchangeDeposit } from '../components/ExchangeDeposit';
 import { FundingPanel } from '../components/FundingPanel';
 import { Link } from '../components/Link';
 import { MandateMeter } from '../components/MandateMeter';
@@ -476,6 +477,9 @@ export function MandateV1({ v1, projectId, id }: { v1: V1Api; projectId: string;
         <div className="mandate-col">
           <div className="slot slot-funding">
             <FundingPanel m={m} v1={v1} onChanged={mandate.reload} />
+          </div>
+          <div className="slot slot-exchange">
+            <ExchangeDeposit m={m} v1={v1} onChanged={mandate.reload} />
           </div>
           <div className="slot slot-rules">
             <Rules m={m} />

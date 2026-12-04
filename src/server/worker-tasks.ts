@@ -37,6 +37,7 @@ import { postgresAgentKeyStore } from '../keys/postgres-store.js';
 import { requireSealer } from '../keys/settings.js';
 import type { Sealer } from '../keys/sealer.js';
 import { errorCode, logLine, type Log } from '../log.js';
+import { loadForwardingSettings } from '../payouts/forwarding-settings.js';
 import { payoutSigners } from '../payouts/signers.js';
 import { PayoutWorkflow } from '../payouts/workflow.js';
 import { activeChannels, postgresChannelStore } from '../worker/channel-store.js';
@@ -46,6 +47,7 @@ import {
   loadChannelSettings,
   type ChannelHealth,
 } from '../worker/channel-upkeep.js';
+import { forwardingTask } from '../worker/forwarding-sweep.js';
 import type { PayoutTaskDefinition, ScheduledTask } from '../worker/index.js';
 import { payoutTasks } from '../worker/payout-tasks.js';
 import { receiptSealTask } from '../worker/receipt-seal-sweep.js';
@@ -235,4 +237,39 @@ export function channelTasksFromEnv(
 ): readonly ScheduledTask[] {
   const upkeep = channelUpkeepFromEnv(env, log, db, health);
   return upkeep === undefined ? [] : [channelUpkeepTask(upkeep)];
+}
+
+/**
+ * The forwarding sweep, which opens forwarding accounts with the fee sponsor
+ * as the payer of their reserves and reads deposits into them. None while
+ * UJIRA_FORWARDING is off. It sends from the sponsor's account, so it takes
+ * the sponsor's turns across every process that shares it, on the worker's
+ * own pool since this process may have no app login.
+ */
+export function forwardingTasksFromEnv(env: Env, log: Log, db: Database): readonly ScheduledTask[] {
+  const settings = loadForwardingSettings(env);
+  if (!settings.enabled) return [];
+  requireTestnet(env);
+  const sponsor = signerFromEnv(env, 'UJIRA_FEE_SPONSOR');
+  if (sponsor === undefined) {
+    throw new EngineError(
+      'config_invalid',
+      'UJIRA_FORWARDING=on needs the fee sponsor: set UJIRA_FEE_SPONSOR_SECRET or UJIRA_FEE_SPONSOR_KEY_FILE',
+    );
+  }
+  const { rpcUrl, network } = networkFromEnv(env);
+  const adapter = new StellarChainAdapter({
+    gateway: new RpcGateway({ rpcUrl, readSource: sponsor.publicKey }),
+    chain: network,
+    factory: TESTNET_FACTORY,
+    asset: { code: 'USDC', issuer: TESTNET_USDC_ISSUER, contract: TESTNET_USDC_CONTRACT },
+    feeSponsor: sponsor,
+    sponsorTurns: accountTurns({
+      shared: postgresSharedLock(db, ACCOUNT_TURN_HOLD_MS, 'worker'),
+    }),
+    log,
+  });
+  return [
+    forwardingTask(db, log, { chain: adapter, unit: { scale: 7, minimum: settings.minimum } }),
+  ];
 }

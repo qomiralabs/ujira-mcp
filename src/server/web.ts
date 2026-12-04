@@ -22,7 +22,7 @@ import type { Route } from '../api/route.js';
 import { loadRateLimitSettings, type RateLimitSettings } from '../auth/rate-limit.js';
 import { loadSignInSettings, type SignInSettings } from '../auth/settings.js';
 import type { WalletProofVerifier } from '../auth/wallet-message.js';
-import type { ChainAdapter, DigestPublisher } from '../chain/adapter.js';
+import type { ChainAdapter, DigestPublisher, ForwardingChain } from '../chain/adapter.js';
 import type { AgentAccounts } from '../chain/agent-accounts.js';
 import { createEngine, demoFeatures, loadSettings } from '../config.js';
 import { consoleFromEnv, loadConsoleSettings, sessionOwners } from '../console/index.js';
@@ -49,6 +49,7 @@ import {
 import { createHttpServer } from '../mcp/http.js';
 import { loadHttpSettings } from '../mcp/public.js';
 import { loadFeeSponsorSettings } from '../payouts/fee-sponsorship.js';
+import { loadForwardingSettings } from '../payouts/forwarding-settings.js';
 import type { Sealer } from '../keys/sealer.js';
 import { loadTenancyLimits } from '../tenancy/tenancy.js';
 import type { ChannelHealth } from '../worker/channel-upkeep.js';
@@ -119,13 +120,14 @@ function signInWiring(
   keys: SignInKeys,
   settings: Extract<SignInSettings, { readonly enabled: true }>,
   env: Env,
-  adapter: ChainAdapter & WalletProofVerifier & DigestPublisher,
+  adapter: ChainAdapter & WalletProofVerifier & DigestPublisher & ForwardingChain,
   network: 'testnet' | 'pubnet',
   executor: string,
   log: (line: string) => void,
   agentAccounts: AgentAccounts,
 ): SignInWiring {
   const { sealer, addressKey, rateLimits, self } = keys;
+  const forwarding = loadForwardingSettings(env);
   return v1Routes({
     db,
     adapter,
@@ -143,6 +145,7 @@ function signInWiring(
     // Seals are checked against every receipt key and the roots on chain.
     receiptKeys: receiptKeysFromEnv(env).known,
     digests: adapter,
+    ...(forwarding.enabled ? { forwarding: { chain: adapter, minimum: forwarding.minimum } } : {}),
   });
 }
 
@@ -263,6 +266,7 @@ export async function startWeb(
   const signInSettings = loadSignInSettings(env);
   // Read even while sign in is off, so a bad limit is found when it is set.
   loadRateLimitSettings(env);
+  loadForwardingSettings(env);
   const selfSettings = loadSelfSettings(env, settings.network);
   const postgresStore = settings.store === 'postgres';
   if (!postgresStore) {

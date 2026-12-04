@@ -40,6 +40,11 @@ export interface SignJob {
   /** Reads the result back from the server; true once it shows the change. */
   readonly confirm: (submitted: Submitted) => Promise<boolean>;
   readonly onDone?: (submitted: Submitted, caughtUp: boolean) => void;
+  /**
+   * Sends what the wallet signed. A request the signing routes made goes to
+   * the signed submit, the default; a forward has a submit of its own.
+   */
+  readonly submit?: (request: SigningRequest, signedXdr: string) => Promise<Submitted>;
 }
 
 export interface Signing {
@@ -144,7 +149,10 @@ export function useV1Signing(v1: V1Api): Signing {
         description: r.summary,
       });
       set({ kind: 'confirming', request: r });
-      const submitted = await v1.submitSigned(r.id, signed);
+      const submitted = await (current.submit ?? ((req, x) => v1.submitSigned(req.id, x)))(
+        r,
+        signed,
+      );
       const caughtUp = await current.confirm(submitted);
       running.current = false;
       set({ kind: 'done', txHash: submitted.txHash, caughtUp });

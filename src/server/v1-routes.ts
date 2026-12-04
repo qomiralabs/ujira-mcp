@@ -28,6 +28,7 @@ import type { Route } from '../api/route.js';
 import { apiKeyRoutes } from '../api/routes/api-keys.js';
 import { authRoutes } from '../api/routes/auth.js';
 import { embedSessionRoutes } from '../api/routes/embed-sessions.js';
+import { forwardingRoutes } from '../api/routes/forwarding.js';
 import {
   EMBED_WIDGET_PATHS,
   embedAuthenticate,
@@ -58,7 +59,7 @@ import { StepUp } from '../auth/step-up.js';
 import { createTokenAuthenticator } from '../auth/token-auth.js';
 import { tokenEnvironmentFor } from '../auth/token.js';
 import type { WalletProofVerifier } from '../auth/wallet-message.js';
-import type { ChainAdapter, DigestPublisher } from '../chain/adapter.js';
+import type { ChainAdapter, DigestPublisher, ForwardingChain } from '../chain/adapter.js';
 import type { AgentAccounts } from '../chain/agent-accounts.js';
 import { TESTNET_USDC_CONTRACT } from '../chain/stellar/testnet.js';
 import { payoutJobQueue, type Database } from '../db/index.js';
@@ -82,6 +83,8 @@ import {
   SponsoredSubmitter,
   type FeeSponsorSettings,
 } from '../payouts/fee-sponsorship.js';
+import { ForwardingService } from '../payouts/forwarding.js';
+import { databaseForwardingStore } from '../payouts/forwarding-store.js';
 import { MandateService } from '../payouts/mandates.js';
 import { createOverviewService } from '../payouts/overview.js';
 import { databaseOverviewStore } from '../payouts/overview-store.js';
@@ -143,6 +146,12 @@ export interface V1RoutesOptions {
   readonly receiptKeys?: readonly ReceiptKey[];
   /** Reads published seal batch roots back; without it a publication is left unchecked. */
   readonly digests?: Pick<DigestPublisher, 'network' | 'digestRecord'>;
+  /**
+   * Forwarding accounts for deposits from exchanges, served with the mandate
+   * routes when set: the chain side, and the smallest deposit forwarded, in
+   * minor units.
+   */
+  readonly forwarding?: { readonly chain: ForwardingChain; readonly minimum: bigint };
 }
 
 export interface SelfWiring {
@@ -289,6 +298,25 @@ export function v1Routes(o: V1RoutesOptions): V1Routes {
         log,
       }),
     );
+    if (o.forwarding !== undefined) {
+      // A forward is charged to the same daily allowances as every other
+      // transaction a principal signs through UJIRA.
+      const forwarding = new ForwardingService({
+        chain: o.forwarding.chain,
+        store: databaseForwardingStore(db),
+        budgets: (caller) => sponsored.budget(caller),
+        unit: { code: 'USDC', scale: 7, minimum: o.forwarding.minimum },
+        log,
+      });
+      routes.push(
+        ...forwardingRoutes({
+          authenticate,
+          service: forwarding,
+          idempotency: databaseIdempotencyStore(db),
+          log,
+        }),
+      );
+    }
   }
 
   const service = createRecipientService({

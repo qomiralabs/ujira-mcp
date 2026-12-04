@@ -611,6 +611,10 @@ input {
     order: 2;
   }
 
+  .slot-exchange {
+    order: 2;
+  }
+
   .slot-approvals {
     order: 2;
   }
@@ -1946,6 +1950,36 @@ input.mono {
   .deposit {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* Deposits from an exchange, newest first, each under a quiet rule. */
+
+.deposit-list {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.deposit-row {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+
+.deposit-row:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.deposit-row-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
 }
 
 /* Rules */

@@ -348,6 +348,21 @@ export {
   type ReceiptLegDetail,
 } from './repositories/receipts.js';
 export {
+  forwardingAccounts,
+  forwardingDeposits,
+  forwardingTargets,
+  MAX_DEPOSIT_PAGE,
+  MAX_FORWARDING_TARGETS,
+  type ForwardingAccount,
+  type ForwardingAccountStatus,
+  type ForwardingDeposit,
+  type ForwardingDepositStatus,
+  type ForwardingTarget,
+  type HoldReason,
+  type MemoType,
+  type NewForwardingDeposit,
+} from './repositories/forwarding.js';
+export {
   MAX_BATCH_PAGE,
   MAX_PUBLISH_ATTEMPTS,
   MAX_SEAL_BATCH,

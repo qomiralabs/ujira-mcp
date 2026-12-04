@@ -118,6 +118,8 @@ describe('grants on ujira', () => {
         'relation fee_sponsor_days SELECT',
         'relation fee_sponsorships INSERT',
         'relation fee_sponsorships SELECT',
+        'relation forwarding_accounts SELECT',
+        'relation forwarding_deposits SELECT',
         'relation mandates INSERT',
         'relation mandates SELECT',
         'relation member_invitations INSERT',
@@ -174,6 +176,8 @@ describe('grants on ujira', () => {
       ujira_worker: [
         ...REFERENCE,
         'relation agent_keys SELECT',
+        'relation forwarding_accounts SELECT',
+        'relation forwarding_deposits SELECT',
         'relation mandates SELECT',
         'relation outbox_events INSERT',
         'relation outbox_events SELECT',
@@ -193,6 +197,8 @@ describe('grants on ujira', () => {
         ...REFERENCE,
         'relation fee_sponsor_days SELECT',
         'relation fee_sponsorships SELECT',
+        'relation forwarding_accounts SELECT',
+        'relation forwarding_deposits SELECT',
         'relation mandates SELECT',
         'relation member_projects SELECT',
         'relation payout_methods SELECT',
@@ -643,6 +649,77 @@ describe('grants on ujira', () => {
     );
   });
 
+  it('lets the app ask for a forwarding account and send forwards, and the worker do the rest', async () => {
+    const columns = await client.query<{ grant: string }>(
+      `select format('%s %s %s.%s', grantee, privilege_type, table_name, column_name) as grant
+         from information_schema.column_privileges
+        where table_schema = 'ujira'
+          and table_name in ('forwarding_accounts', 'forwarding_deposits')
+          and grantee in ('ujira_app', 'ujira_worker', 'ujira_reader')
+          and privilege_type in ('INSERT', 'UPDATE')`,
+    );
+    const grants = (role: string, privilege: string, table: string, names: string[]) =>
+      names.map((name) => `${role} ${privilege} ${table}.${name}`);
+    const forward = ['forward_envelope', 'forward_expires_at', 'forward_tx_hash', 'status'];
+    // The opening state, the times and what a forward stamps are the database's own.
+    expect(columns.rows.map((row) => row.grant).sort()).toEqual(
+      [
+        ...grants('ujira_app', 'INSERT', 'forwarding_accounts', [
+          'chain',
+          'mandate_id',
+          'network',
+          'owner_wallet',
+          'principal_id',
+          'project_id',
+        ]),
+        ...grants('ujira_worker', 'UPDATE', 'forwarding_accounts', [
+          'address',
+          'checked_at',
+          'faults',
+          'open_attempts',
+          'open_tx_hash',
+          'payments_cursor',
+          'status',
+        ]),
+        ...grants('ujira_worker', 'INSERT', 'forwarding_deposits', [
+          'account_id',
+          'amount',
+          'asset',
+          'chain',
+          'hold_reason',
+          'memo',
+          'memo_type',
+          'network',
+          'payment_id',
+          'principal_id',
+          'project_id',
+          'received_at',
+          'scale',
+          'sender',
+          'status',
+          'tx_hash',
+        ]),
+        ...grants('ujira_app', 'UPDATE', 'forwarding_deposits', forward),
+        ...grants('ujira_worker', 'UPDATE', 'forwarding_deposits', forward),
+      ].sort(),
+    );
+    // The sweep's role sees which accounts have work and when each was looked at.
+    const sweep = await client.query<{ grant: string }>(
+      `select format('%s.%s', table_name, column_name) as grant
+         from information_schema.column_privileges
+        where table_schema = 'ujira'
+          and table_name in ('forwarding_accounts', 'forwarding_deposits')
+          and grantee = 'ujira_fn_reconcile'`,
+    );
+    expect(sweep.rows.map((row) => row.grant).sort()).toEqual([
+      'forwarding_accounts.checked_at',
+      'forwarding_accounts.id',
+      'forwarding_accounts.principal_id',
+      'forwarding_accounts.project_id',
+      'forwarding_accounts.status',
+    ]);
+  });
+
   it('lets only the worker read an agent secret, and the reader no personal data', async () => {
     const readable = async (role: string, table: string): Promise<string[]> => {
       const found = await client.query<{ column_name: string }>(
@@ -756,6 +833,7 @@ describe('grants on ujira', () => {
         ...CONTEXT,
         'function ujira.auth_challenges_delete_expired(integer)',
         'function ujira.embed_sessions_delete_expired(integer)',
+        'function ujira.forwarding_targets(integer)',
         'function ujira.idempotency_keys_delete_expired(integer)',
         'function ujira.rate_limit_buckets_delete_refilled(integer)',
         'function ujira.receipt_seal_targets(integer,integer)',
@@ -912,6 +990,7 @@ describe('roles', () => {
       'ujira.fee_sponsor_shared_add(uuid,date,bigint)': 'ujira_fn_caps',
       'ujira.fee_sponsor_shared_count()': 'ujira_fn_caps',
       'ujira.fee_sponsor_shared_lock(text,date)': 'ujira_fn_caps',
+      'ujira.forwarding_targets(integer)': 'ujira_fn_reconcile',
       'ujira.idempotency_keys_delete_expired(integer)': 'ujira_retention',
       'ujira.member_access_replace(uuid,uuid[],uuid)': 'ujira_fn_principals',
       'ujira.member_invitation_accept(bytea,bytea)': 'ujira_fn_principals',

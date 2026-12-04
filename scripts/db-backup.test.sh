@@ -95,8 +95,11 @@ backup_password=ujira-backup-test-not-secret
 sql "$bootstrap" "alter role ujira_backup password '$backup_password'" >/dev/null
 backup_url=$(url_for ujira_backup "$backup_password")
 
+# The seed seals recipient labels, so it needs both keys; throwaway ones do.
 UJIRA_DB_TLS=off UJIRA_DB_MIGRATOR_URL=$(login ujira_migrator) UJIRA_DB_APP_URL=$(login ujira_app) \
   UJIRA_DB_WORKER_URL=$(login ujira_worker) UJIRA_DB_READER_URL=$(login ujira_reader) \
+  UJIRA_KEY_ENCRYPTION_KEY="$(openssl rand -base64 32)" \
+  UJIRA_LABEL_HASH_KEY="1:$(openssl rand -base64 32)" \
   npm run --silent db:seed
 # The superuser, in the test database, for what only it can see or do.
 admin_db=$(node -e 'const u = new URL(process.argv[1]); u.pathname = "/ujira_render"; process.stdout.write(u.toString());' "$admin")

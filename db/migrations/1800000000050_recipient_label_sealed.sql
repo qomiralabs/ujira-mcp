@@ -34,6 +34,9 @@ alter table ujira.recipients
   add column label_hash ujira.hash32,
   add column label_key_version bigint;
 
+-- The previous release still writes the label on every insert, so dropping
+-- the requirement changes nothing for it; only this release leaves it null.
+-- squawk-ignore ban-drop-not-null
 alter table ujira.recipients alter column label drop not null;
 
 -- Not valid, so adding them reads no row. Every existing row has a plain

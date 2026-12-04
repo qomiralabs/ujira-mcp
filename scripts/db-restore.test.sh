@@ -114,6 +114,9 @@ node -e '
 ok 'restored the newest backup, every check passed and every table matches the source'
 
 [ -z "$(docker ps --all --quiet --filter name=ujira-restore-)" ] || fail 'a throwaway server was left running'
-[ -z "$(ls -A "$sandbox/tmp")" ] || fail "the restore left files behind: $(ls -A "$sandbox/tmp")"
+# tsx keeps its compile cache in the temporary directory too; that holds
+# compiled source, never data, so it is the one thing allowed to stay.
+left=$(ls -A "$sandbox/tmp" | grep -v '^tsx-' || true)
+[ -z "$left" ] || fail "the restore left files behind: $left"
 ok 'the throwaway server and the decrypted dump are gone'
 echo 'db-restore.test: every check passed'

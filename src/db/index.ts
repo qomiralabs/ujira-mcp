@@ -317,6 +317,14 @@ export {
   type PayoutTransition,
 } from './repositories/payouts.js';
 export {
+  accountSponsorships,
+  type AccountSponsorship,
+  type AccountSponsorshipStatus,
+  type NewAccountOpening,
+  type OpeningReservation,
+  type PreparedOpening,
+} from './repositories/account-sponsorships.js';
+export {
   payoutJob,
   unwiredJobQueue,
   type PayoutJob,

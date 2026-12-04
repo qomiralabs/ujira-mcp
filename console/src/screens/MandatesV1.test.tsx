@@ -494,6 +494,68 @@ describe('creating a mandate on /v1', () => {
     expect(screen.getByText('3 signatures: create, one for each person, then fund.')).toBeTruthy();
   });
 
+  it('opens the account of a wallet new to Stellar first, with the reserve paid by UJIRA', async () => {
+    const w = await world();
+    const v1 = createFakeV1Api(w.auth, {
+      delayMs: 0,
+      destinations: { [MOCK_WALLET]: 'no_account' },
+    });
+    const user = userEvent.setup();
+    render(tree(<CreateMandate />, { v1, session: sessionFor(w, w.main) }));
+    await user.type(await screen.findByLabelText('Name'), 'Grants round');
+    await user.click(screen.getByRole('button', { name: 'Review and sign' }));
+
+    expect(await screen.findByRole('heading', { name: 'Open your Stellar account' })).toBeTruthy();
+    expect(screen.getByText(/pays the 1\.5\d* XLM reserve, so you never need XLM/)).toBeTruthy();
+    // Nothing is prepared for the mandate while the wallet has no account.
+    expect(v1.signingRequests()).toBe(0);
+    await user.click(screen.getByRole('button', { name: 'Open my account' }));
+    expect(await screen.findByText(/UJIRA pays the 1\.5 XLM reserve/)).toBeTruthy();
+    await user.click(await screen.findByRole('button', { name: 'Sign in Demo wallet' }));
+
+    expect(await screen.findByRole('heading', { name: 'Sign step 1 of 2' })).toBeTruthy();
+    expect(await v1.accountSponsorship()).toMatchObject({
+      exists: true,
+      sponsorship: { status: 'created' },
+    });
+    await user.click(await screen.findByRole('button', { name: 'Sign in Demo wallet' }));
+    expect(await screen.findByRole('heading', { name: 'Sign step 2 of 2' })).toBeTruthy();
+  });
+
+  it('goes straight to the signatures for a wallet that has an account', async () => {
+    const w = await world();
+    const user = userEvent.setup();
+    render(tree(<CreateMandate />, { v1: w.v1, session: sessionFor(w, w.main) }));
+    await user.type(await screen.findByLabelText('Name'), 'Grants round');
+    await user.click(screen.getByRole('button', { name: 'Review and sign' }));
+    expect(await screen.findByRole('heading', { name: 'Sign step 1 of 2' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Open your Stellar account' })).toBeNull();
+  });
+
+  it('says so when this server cannot open accounts, and when the check fails', async () => {
+    const w = await world();
+    let fail = true;
+    const spy: V1Api = {
+      ...w.v1,
+      accountSponsorship: async () => {
+        if (fail) {
+          fail = false;
+          throw new ApiError('CHAIN_UNAVAILABLE', 'Stellar is not answering', 503);
+        }
+        const view = await w.v1.accountSponsorship();
+        return { ...view, exists: false, sponsorAvailable: false };
+      },
+    };
+    const user = userEvent.setup();
+    render(tree(<CreateMandate />, { v1: spy, session: sessionFor(w, w.main) }));
+    await user.type(await screen.findByLabelText('Name'), 'Grants round');
+    await user.click(screen.getByRole('button', { name: 'Review and sign' }));
+    const alert = await screen.findByRole('alert');
+    await user.click(within(alert).getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('UJIRA cannot open accounts here')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Open my account' })).toBeNull();
+  });
+
   it('refuses to sign with a wallet that is not the signer, and sends nothing', async () => {
     const w = await world();
     const user = userEvent.setup();

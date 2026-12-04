@@ -37,6 +37,8 @@ export type SignPhase =
 
 export interface SignJob {
   readonly prepare: () => Promise<SigningRequest>;
+  /** Sends what the wallet signed; the mandate submit unless the job names its own. */
+  readonly submit?: (signingRequestId: string, xdr: string) => Promise<Submitted>;
   /** Reads the result back from the server; true once it shows the change. */
   readonly confirm: (submitted: Submitted) => Promise<boolean>;
   readonly onDone?: (submitted: Submitted, caughtUp: boolean) => void;
@@ -144,7 +146,7 @@ export function useV1Signing(v1: V1Api): Signing {
         description: r.summary,
       });
       set({ kind: 'confirming', request: r });
-      const submitted = await v1.submitSigned(r.id, signed);
+      const submitted = await (current.submit ?? v1.submitSigned)(r.id, signed);
       const caughtUp = await current.confirm(submitted);
       running.current = false;
       set({ kind: 'done', txHash: submitted.txHash, caughtUp });

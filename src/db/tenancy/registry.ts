@@ -9,6 +9,7 @@
 // imports every module in the folder and fails on an export found in none of
 // these lists, so a new repository cannot go unregistered.
 
+import { accountSponsorships } from '../repositories/account-sponsorships.js';
 import { agentKeys } from '../repositories/agent-keys.js';
 import { audit } from '../repositories/audit.js';
 import { consoleMandates, receiptLog } from '../repositories/console-store.js';
@@ -70,6 +71,7 @@ export const CROSS_TENANT_SUITES = {
   identity: { walletChallenges, recipientIdentities, identityProviderEvents },
   jobs: { jobs, payoutJobQueue, unwiredJobQueue },
   erasure: { recipientErasures },
+  sponsorship: { accountSponsorships },
 } as const satisfies Readonly<Record<string, Repositories>>;
 
 export type SuiteName = keyof typeof CROSS_TENANT_SUITES;

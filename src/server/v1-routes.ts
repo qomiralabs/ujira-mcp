@@ -25,6 +25,7 @@ import type { V1Context } from '../api/context.js';
 import { databaseIdempotencyStore } from '../api/idempotency-store.js';
 import type { V1RateLimit } from '../api/rate-limit.js';
 import type { Route } from '../api/route.js';
+import { accountSponsorshipRoutes } from '../api/routes/account-sponsorship.js';
 import { apiKeyRoutes } from '../api/routes/api-keys.js';
 import { authRoutes } from '../api/routes/auth.js';
 import { embedSessionRoutes } from '../api/routes/embed-sessions.js';
@@ -58,7 +59,8 @@ import { StepUp } from '../auth/step-up.js';
 import { createTokenAuthenticator } from '../auth/token-auth.js';
 import { tokenEnvironmentFor } from '../auth/token.js';
 import type { WalletProofVerifier } from '../auth/wallet-message.js';
-import type { ChainAdapter, DigestPublisher } from '../chain/adapter.js';
+import type { AccountSponsor, ChainAdapter, DigestPublisher } from '../chain/adapter.js';
+import { OPENING_RESERVE_STROOPS } from '../chain/stellar/account-opening.js';
 import type { AgentAccounts } from '../chain/agent-accounts.js';
 import { TESTNET_USDC_CONTRACT } from '../chain/stellar/testnet.js';
 import { payoutJobQueue, type Database } from '../db/index.js';
@@ -76,6 +78,12 @@ import { postgresAgentKeyStore } from '../keys/postgres-store.js';
 import type { Sealer } from '../keys/sealer.js';
 import { v1McpRoutes } from '../mcp/v1.js';
 import { databaseMcpReads } from '../mcp/v1-reads.js';
+import {
+  AccountSponsorshipService,
+  databaseAccountSponsorshipStore,
+  DEFAULT_ACCOUNT_SPONSOR_SETTINGS,
+  type AccountSponsorSettings,
+} from '../payouts/account-sponsorship.js';
 import {
   databaseFeeLedger,
   DEFAULT_FEE_SPONSOR_SETTINGS,
@@ -123,6 +131,13 @@ export interface V1RoutesOptions {
   readonly executor?: string;
   /** The fee sponsor's daily caps; the defaults when left out. */
   readonly feeSponsor?: FeeSponsorSettings;
+  /**
+   * Opens accounts, reserves paid by its sponsor, for wallets that have none.
+   * The account sponsorship routes are served only with it.
+   */
+  readonly accountSponsor?: AccountSponsor;
+  /** The daily total of reserves the sponsor locks for new accounts; the default when left out. */
+  readonly accountSponsorship?: AccountSponsorSettings;
   /** How many principals a wallet may own and projects a principal may have; the defaults when left out. */
   readonly tenancyLimits?: TenancyLimits;
   readonly log: (line: string) => void;
@@ -285,6 +300,28 @@ export function v1Routes(o: V1RoutesOptions): V1Routes {
       ...mandateRoutes({
         authenticate,
         service: mandates,
+        idempotency: databaseIdempotencyStore(db),
+        log,
+      }),
+    );
+  }
+
+  if (o.accountSponsor !== undefined) {
+    // A wallet with no account could not sign a mandate into being, so the
+    // sponsor opens it first. Its fee counts against the same daily caps as
+    // every other transaction the sponsor pays for.
+    routes.push(
+      ...accountSponsorshipRoutes({
+        authenticate,
+        service: new AccountSponsorshipService({
+          sponsor: o.accountSponsor,
+          store: databaseAccountSponsorshipStore(db),
+          fees: databaseFeeLedger(db),
+          feeSettings: o.feeSponsor ?? DEFAULT_FEE_SPONSOR_SETTINGS,
+          settings: o.accountSponsorship ?? DEFAULT_ACCOUNT_SPONSOR_SETTINGS,
+          reserveStroops: OPENING_RESERVE_STROOPS,
+          log,
+        }),
         idempotency: databaseIdempotencyStore(db),
         log,
       }),

@@ -29,6 +29,7 @@ import type { FakeAuthApi, FakeTenant } from './fakeAuth';
 import { formatAmount } from './money';
 import { v1ErrorText, type MandateActionInput, type PrepareMandateInput, type V1Api } from './v1';
 import {
+  accountSponsorshipSchema,
   apiKeySchema,
   embedSessionSchema,
   mandateSchema,
@@ -346,6 +347,13 @@ export function createFakeV1Api(auth: FakeAuthApi, options: FakeV1Options = {}):
   let requests = 0;
   // Mandates whose chain read the overview misses, for tests.
   const unread = new Set<string>();
+  // Accounts opened with sponsored reserves, one per principal, and the
+  // openings waiting for a signature.
+  const opened = new Map<string, string>();
+  const openings = new Map<
+    string,
+    { projectId: string; signer: string; xdr: string; expiresAt: number; submitted: boolean }
+  >();
 
   const iso = (ms = now()) => new Date(ms).toISOString();
 
@@ -353,7 +361,7 @@ export function createFakeV1Api(auth: FakeAuthApi, options: FakeV1Options = {}):
     code: string,
     status: number,
     message = '',
-    limit?: { readonly retryAfterSeconds: number; readonly reason: string },
+    limit?: { readonly retryAfterSeconds?: number; readonly reason: string },
   ): ApiError {
     requests += 1;
     return new ApiError(
@@ -1100,6 +1108,77 @@ export function createFakeV1Api(auth: FakeAuthApi, options: FakeV1Options = {}):
     // The console keys each submit by its request, so a retry replays the first
     // answer, a refusal included, and never relays twice. A 5xx or a 429 is
     // not kept, since the server keeps only final answers.
+    accountSponsorship: () =>
+      step((t) => {
+        writer();
+        const txHash = opened.get(t.principalId);
+        return parse(accountSponsorshipSchema, {
+          account: t.address,
+          exists: chainSays(t.address) !== 'no_account',
+          sponsorAvailable: true,
+          reserveStroops: '15000000',
+          sponsorship: txHash === undefined ? null : { status: 'created', txHash },
+        });
+      }),
+    prepareAccountOpening: () =>
+      step((t) => {
+        writer();
+        if (opened.has(t.principalId)) {
+          throw fail('ACCOUNT_SPONSORSHIP_REFUSED', 409, '', { reason: 'ALREADY_SPONSORED' });
+        }
+        if (chainSays(t.address) !== 'no_account') {
+          throw fail('ACCOUNT_SPONSORSHIP_REFUSED', 409, '', { reason: 'ACCOUNT_EXISTS' });
+        }
+        // One opening per project, prepared again in place.
+        for (const [key, row] of openings) {
+          if (row.projectId === t.projectId && !row.submitted) openings.delete(key);
+        }
+        const id = crypto.randomUUID();
+        const expiresAt = now() + SIGNING_MS;
+        const xdr = btoa(`fake open_account ${id}`);
+        openings.set(id, {
+          projectId: t.projectId,
+          signer: t.address,
+          xdr,
+          expiresAt,
+          submitted: false,
+        });
+        return parse(signingRequestSchema, {
+          id,
+          network: FAKE_NETWORK,
+          xdr,
+          signer: t.address,
+          action: 'open_account',
+          summary:
+            'Open your Stellar account with a USDC trustline. UJIRA pays the 1.5 XLM reserve and the fee, never holds a key to your account, and nothing leaves your wallet.',
+          expiresAt: iso(expiresAt),
+        });
+      }),
+    submitAccountOpening: (signingRequestId, xdr) =>
+      step((t) => {
+        writer();
+        const row = openings.get(signingRequestId);
+        if (row?.projectId !== t.projectId) throw fail('NOT_FOUND', 404);
+        if (row.submitted) throw fail('SIGNING_REQUEST_USED', 409);
+        if (row.expiresAt <= now()) throw fail('SIGNING_REQUEST_EXPIRED', 410);
+        if (xdr !== row.xdr) throw fail('SIGNING_REQUEST_MISMATCH', 422);
+        if (row.signer !== t.address) throw fail('FORBIDDEN', 403);
+        if (opened.has(t.principalId)) {
+          throw fail('ACCOUNT_SPONSORSHIP_REFUSED', 409, '', { reason: 'ALREADY_SPONSORED' });
+        }
+        if (feeCap !== null) {
+          throw fail('RATE_LIMITED', 429, FEE_CAP_MESSAGES[feeCap], {
+            retryAfterSeconds: toNextUtcDay(),
+            reason: feeCap,
+          });
+        }
+        row.submitted = true;
+        const txHash = hex(32);
+        opened.set(t.principalId, txHash);
+        // The new account holds the USDC trustline, so it can take a deposit.
+        chain.delete(t.address);
+        return parse(submittedSchema, { txHash, mandateId: null });
+      }),
     submitSigned: (signingRequestId, xdr) =>
       step((t, d) => {
         writer();

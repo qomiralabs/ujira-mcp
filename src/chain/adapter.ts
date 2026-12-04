@@ -164,6 +164,66 @@ export interface FeeBudget {
   release(fee: SponsoredFee): Promise<void>;
 }
 
+/**
+ * A transaction that opens an account for a wallet that has none, with the
+ * reserves the network locks for it paid by the sponsor. The wallet owns the
+ * account outright: the sponsor is never a signer on it, and nothing in the
+ * transaction moves anything the wallet holds.
+ */
+export interface AccountOpeningRequest {
+  readonly network: NetworkId;
+  readonly xdr: string; // unsigned transaction envelope, base64
+  /** The wallet the new account belongs to, which signs first. */
+  readonly signer: string;
+  /** The account that pays the reserves and the fee, and signs once the wallet has. */
+  readonly sponsor: string;
+  readonly summary: string;
+  readonly expiresAt: string; // ISO 8601; the network refuses it after this
+  /** The transaction's hash, 64 hex digits, which the network will know it by. */
+  readonly txHash: Hex32;
+  /** What the sponsor locks for the account, in the network's smallest unit. */
+  readonly reserve: bigint;
+  /** The most the sponsor can be charged in fees for it. */
+  readonly maxFee: bigint;
+}
+
+export type AccountOpening =
+  /** The wallet already has an account, so there is nothing to sponsor. */
+  | { readonly kind: 'exists' }
+  | { readonly kind: 'request'; readonly request: AccountOpeningRequest };
+
+/** What a stored opening request is checked against at submit. */
+export type ExpectedOpening = Pick<
+  AccountOpeningRequest,
+  'network' | 'xdr' | 'signer' | 'expiresAt'
+>;
+
+/**
+ * Opens accounts for wallets that have none, the reserves paid by the
+ * adapter's sponsor. Apart from ChainAdapter, as DigestPublisher is, so only
+ * the code that onboards a principal needs it.
+ */
+export interface AccountSponsor {
+  readonly network: NetworkId;
+  /** False when the adapter has no sponsor, so nothing can be opened. */
+  readonly sponsorsAccounts: boolean;
+  accountExists(owner: string, o: CallOptions): Promise<boolean>;
+  prepareAccountOpening(owner: string, o: CallOptions): Promise<AccountOpening>;
+  /**
+   * Checks the signed envelope is the opening that was prepared, signed by
+   * the wallet, reserves its fee against `budget`, then signs it as the
+   * sponsor and sends it on the sponsor's turn. SIGNING_REQUEST_MISMATCH with
+   * reason sponsor_sequence_moved when the sponsor sent something else since
+   * it was prepared: nothing was sent, and it must be prepared again.
+   */
+  submitAccountOpening(
+    signedXdr: string,
+    expected: ExpectedOpening,
+    o: CallOptions,
+    budget: FeeBudget,
+  ): Promise<{ readonly txHash: string }>;
+}
+
 export interface ChainAdapter {
   readonly version: typeof CHAIN_ADAPTER_VERSION;
   readonly network: NetworkId;

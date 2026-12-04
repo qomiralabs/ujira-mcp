@@ -22,7 +22,7 @@ import type { Route } from '../api/route.js';
 import { loadRateLimitSettings, type RateLimitSettings } from '../auth/rate-limit.js';
 import { loadSignInSettings, type SignInSettings } from '../auth/settings.js';
 import type { WalletProofVerifier } from '../auth/wallet-message.js';
-import type { ChainAdapter, DigestPublisher } from '../chain/adapter.js';
+import type { AccountSponsor, ChainAdapter, DigestPublisher } from '../chain/adapter.js';
 import type { AgentAccounts } from '../chain/agent-accounts.js';
 import { createEngine, demoFeatures, loadSettings } from '../config.js';
 import { consoleFromEnv, loadConsoleSettings, sessionOwners } from '../console/index.js';
@@ -48,6 +48,7 @@ import {
 } from '../keys/settings.js';
 import { createHttpServer } from '../mcp/http.js';
 import { loadHttpSettings } from '../mcp/public.js';
+import { loadAccountSponsorSettings } from '../payouts/account-sponsorship.js';
 import { loadFeeSponsorSettings } from '../payouts/fee-sponsorship.js';
 import type { Sealer } from '../keys/sealer.js';
 import { loadTenancyLimits } from '../tenancy/tenancy.js';
@@ -119,7 +120,7 @@ function signInWiring(
   keys: SignInKeys,
   settings: Extract<SignInSettings, { readonly enabled: true }>,
   env: Env,
-  adapter: ChainAdapter & WalletProofVerifier & DigestPublisher,
+  adapter: ChainAdapter & WalletProofVerifier & DigestPublisher & AccountSponsor,
   network: 'testnet' | 'pubnet',
   executor: string,
   log: (line: string) => void,
@@ -133,6 +134,8 @@ function signInWiring(
     network,
     executor,
     feeSponsor: loadFeeSponsorSettings(env),
+    accountSponsor: adapter,
+    accountSponsorship: loadAccountSponsorSettings(env),
     tenancyLimits: loadTenancyLimits(env),
     log,
     sealer,

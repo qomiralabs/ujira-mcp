@@ -12,6 +12,7 @@ import * as z from 'zod/mini';
 
 import { ApiError, NETWORK_ERROR } from './api';
 import {
+  accountSponsorshipSchema,
   apiKeyEnvelope,
   apiKeyPageSchema,
   createdApiKeySchema,
@@ -36,6 +37,7 @@ import {
   webhookEndpointEnvelope,
   webhookEndpointPageSchema,
   webhookEndpointWithSecretSchema,
+  type AccountSponsorshipView,
   type ApiKey,
   type EmbedSession,
   type Overview,
@@ -91,6 +93,15 @@ const FEE_SPONSOR_CAPS: Readonly<Record<string, string>> = {
     "Your organisation's free network fees are used up until midnight UTC.",
   FEE_SPONSOR_MEMBER_CAP: "Your wallet's free network fees are used up until midnight UTC.",
   FEE_SPONSOR_GLOBAL_CAP: 'Free network fees are used up for everyone until midnight UTC.',
+};
+
+// Why UJIRA would not open an account for the wallet, by the server's reason.
+const SPONSORSHIP_REASONS: Readonly<Record<string, string>> = {
+  ACCOUNT_EXISTS: 'Your wallet already has a Stellar account.',
+  ALREADY_SPONSORED: 'UJIRA has already opened an account for your organisation or this wallet.',
+  SPONSOR_OFF: 'This server cannot open accounts. Add a little XLM to your wallet to start.',
+  ACCOUNT_SPONSOR_GLOBAL_CAP:
+    'UJIRA has opened all the free accounts it can today. Try again after midnight UTC.',
 };
 
 /** True when a refusal came from one of the daily caps on the network fees UJIRA covers. */
@@ -160,6 +171,11 @@ export function v1ErrorText(
       ? FEE_SPONSOR_CAPS[reason]
       : undefined;
   if (cap !== undefined) return cap;
+  const refusal =
+    (code === 'ACCOUNT_SPONSORSHIP_REFUSED' || code === 'RATE_LIMITED') && reason !== undefined
+      ? SPONSORSHIP_REASONS[reason]
+      : undefined;
+  if (refusal !== undefined) return refusal;
   if (code === 'RATE_LIMITED' && retryAfterSeconds !== undefined) {
     return `Too many tries. Try again in ${waitWords(retryAfterSeconds)}.`;
   }
@@ -480,6 +496,21 @@ export interface V1Api {
   replayWebhookDelivery: (endpointId: string, id: string) => Promise<WebhookDelivery>;
   sendWebhookTest: (endpointId: string) => Promise<WebhookDelivery>;
   overview: (q?: { from?: string | undefined; to?: string | undefined }) => Promise<Overview>;
+  /** Whether the signed in wallet has a Stellar account, and whether UJIRA can open one. */
+  accountSponsorship: () => Promise<AccountSponsorshipView>;
+  /** The opening of the wallet's account, reserves paid by UJIRA, for the wallet to sign. */
+  prepareAccountOpening: () => Promise<SigningRequest>;
+  submitAccountOpening: (signingRequestId: string, xdr: string) => Promise<Submitted>;
+}
+
+/**
+ * A retry key for one signed envelope. An opening prepared again keeps its id,
+ * so the key also carries the end of the envelope, its signature, with the
+ * characters a header key cannot hold swapped out.
+ */
+export function openingKey(signingRequestId: string, xdr: string): string {
+  const tail = xdr.slice(-64).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
+  return `open:${signingRequestId}:${tail}`;
 }
 
 const enc = encodeURIComponent;
@@ -530,6 +561,23 @@ export function createHttpV1Api(transport: V1Transport): V1Api {
           body: action,
         })
       ).signingRequest,
+    accountSponsorship: () =>
+      t.json(accountSponsorshipSchema, { method: 'GET', path: '/v1/account-sponsorship' }),
+    prepareAccountOpening: async () =>
+      (
+        await t.json(signingRequestEnvelope, {
+          method: 'POST',
+          path: '/v1/account-sponsorship/prepare',
+          body: {},
+        })
+      ).signingRequest,
+    submitAccountOpening: (signingRequestId, xdr) =>
+      t.json(submittedSchema, {
+        method: 'POST',
+        path: '/v1/account-sponsorship/submit',
+        body: { signingRequestId, xdr },
+        idempotencyKey: openingKey(signingRequestId, xdr),
+      }),
     submitSigned: (signingRequestId, xdr) =>
       t.json(submittedSchema, {
         method: 'POST',

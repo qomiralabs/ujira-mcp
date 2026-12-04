@@ -99,17 +99,43 @@ function loggerFor(log: (line: string) => void): Logger {
   });
 }
 
-function poolFor(config: QueueInstallConfig, size: number, log: (line: string) => void): pg.Pool {
+/** The library's own pool: the queue sizes it, so it is counted in the connection budget. */
+export function jobRunnerPoolSize(concurrency: number): number {
+  // Two connections more than the jobs it runs: one for LISTEN and one to
+  // complete and fail jobs while every other is busy.
+  return concurrency + 2;
+}
+
+/**
+ * The pool handed to the library, with a listener for both ways a connection
+ * can fail. Exported for its own tests.
+ *
+ * An idle connection the server ends is reported on the pool, which drops it
+ * and opens another on demand. A connection the library has checked out, such
+ * as the one it holds for LISTEN, reports on the client instead, where pg has
+ * taken its own listener off: the library notices on its next query and
+ * reconnects. Either way the line names a code, never the driver's message,
+ * which can carry a host or a login. Without these the library prints a
+ * warning at every start and installs listeners of its own that log the
+ * message whole.
+ */
+export function queuePool(
+  config: QueueInstallConfig,
+  size: number,
+  log: (line: string) => void,
+): pg.Pool {
   const pool = new pg.Pool({
     connectionString: config.worker.url.reveal(),
     max: size,
     connectionTimeoutMillis: config.acquireTimeoutMs,
     ...(config.tlsOptions === undefined ? {} : { ssl: config.tlsOptions }),
   });
-  // An idle connection the server ended is dropped by the pool and replaced
-  // on demand. Without a listener it would throw from the emitter instead.
-  pool.on('error', (error: Error) => {
-    log(`queue connection lost (${toUnavailable(error)?.reason ?? 'unknown'})`);
+  const lost = (state: 'idle' | 'in use') => (error: Error) => {
+    log(`queue connection lost while ${state} (${toUnavailable(error)?.reason ?? 'unknown'})`);
+  };
+  pool.on('error', lost('idle'));
+  pool.on('connect', (client: pg.PoolClient) => {
+    client.on('error', lost('in use'));
   });
   return pool;
 }
@@ -123,7 +149,7 @@ export async function installJobQueue(
   config: QueueInstallConfig,
   log: (line: string) => void = () => undefined,
 ): Promise<void> {
-  const pool = poolFor(config, config.worker.poolSize, log);
+  const pool = queuePool(config, config.worker.poolSize, log);
   try {
     await runMigrations({ pgPool: pool, schema: QUEUE_SCHEMA, logger: loggerFor(log) });
   } catch (error) {
@@ -216,12 +242,10 @@ export async function startJobRunner(
   config: DatabaseConfig,
   options: JobRunnerOptions,
 ): Promise<JobRunner> {
-  // The library asks for two connections more than the jobs it runs, one for
-  // LISTEN and one to complete and fail jobs while every other is busy.
   // Checked before a connection is opened, so a schedule naming no handler
   // refuses the role with nothing to close.
   const parsedCronItems = cronItemsOf(options.cron ?? [], options.tasks);
-  const pool = poolFor(config, options.concurrency + 2, options.log);
+  const pool = queuePool(config, jobRunnerPoolSize(options.concurrency), options.log);
   let runner: Awaited<ReturnType<typeof run>>;
   try {
     runner = await run({

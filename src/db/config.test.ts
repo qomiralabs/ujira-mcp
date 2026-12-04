@@ -5,11 +5,15 @@ import { describe, expect, it } from 'vitest';
 
 import {
   CONNECTION_BUDGET,
+  databaseServerBackends,
   loadDatabaseConfig,
   loadServiceDatabaseConfig,
+  onLoopback,
   POOL_DEFAULTS,
+  serverBackends,
   type DatabaseEnvironment,
 } from './config.js';
+import { ConnectionUrl } from './connection-url.js';
 import { DatabaseConfigError } from './errors.js';
 import { PINNED_TLS } from './tls.js';
 
@@ -130,15 +134,27 @@ describe('loadDatabaseConfig', () => {
     expect(config.worker.poolSize).toBe(3);
     expect(config.reader.poolSize).toBe(POOL_DEFAULTS.reader);
     expect(config.migration.poolSize).toBe(POOL_DEFAULTS.migration);
-    // Two pools take the size, and the reader and the migrator keep theirs.
-    const fixed = POOL_DEFAULTS.reader + POOL_DEFAULTS.migration;
-    const largest = Math.floor((CONNECTION_BUDGET.reservedForUs - fixed) / 2);
+  });
+
+  it('counts server backends against the budget: the direct pools, not the ones behind the pooler', () => {
+    // The app and the reader reach the server through the transaction
+    // pooler here, so only the worker pool and the migration step count.
+    const largest = CONNECTION_BUDGET.reservedForUs - POOL_DEFAULTS.migration;
     expect(() => loadDatabaseConfig({ ...URLS, UJIRA_DB_POOL_SIZE: String(largest + 1) })).toThrow(
-      DatabaseConfigError,
+      `this process can hold ${String(largest + 2)} direct database connections (one database ${String(largest + 1)}, migration step 1)`,
     );
     expect(() =>
       loadDatabaseConfig({ ...URLS, UJIRA_DB_POOL_SIZE: String(largest) }),
     ).not.toThrow();
+    // With the app on the server itself, the app and reader pools count too.
+    const direct = { ...URLS, UJIRA_DB_APP_URL: 'postgresql://app:s@pooler.example:5432/postgres' };
+    const fits = Math.floor(
+      (CONNECTION_BUDGET.reservedForUs - POOL_DEFAULTS.reader - POOL_DEFAULTS.migration) / 2,
+    );
+    expect(() => loadDatabaseConfig({ ...direct, UJIRA_DB_POOL_SIZE: String(fits + 1) })).toThrow(
+      DatabaseConfigError,
+    );
+    expect(() => loadDatabaseConfig({ ...direct, UJIRA_DB_POOL_SIZE: String(fits) })).not.toThrow();
   });
 
   it('lets the app and the reader use the transaction pooler, since they listen for nothing', () => {
@@ -317,8 +333,7 @@ describe('loadServiceDatabaseConfig', () => {
   });
 
   it('keeps the same connection budget, counting the migration step beside the services', () => {
-    const fixed = POOL_DEFAULTS.reader + POOL_DEFAULTS.migration;
-    const largest = Math.floor((CONNECTION_BUDGET.reservedForUs - fixed) / 2);
+    const largest = CONNECTION_BUDGET.reservedForUs - POOL_DEFAULTS.migration;
     expect(() =>
       loadServiceDatabaseConfig({ ...withoutMigrator, UJIRA_DB_POOL_SIZE: String(largest + 1) }),
     ).toThrow(DatabaseConfigError);
@@ -326,6 +341,30 @@ describe('loadServiceDatabaseConfig', () => {
       loadServiceDatabaseConfig({ ...withoutMigrator, UJIRA_DB_POOL_SIZE: String(largest) }).app
         .poolSize,
     ).toBe(largest);
+  });
+});
+
+describe('serverBackends', () => {
+  const connection = (url: string, poolSize: number) => ({ url: new ConnectionUrl(url), poolSize });
+
+  it.each([
+    ['PgBouncer', 'postgresql://a:s@db.example:6432/x', 0],
+    ['Supavisor', 'postgresql://a:s@db.example:6543/x', 0],
+    ['the server on 5432', 'postgresql://a:s@db.example:5432/x', 5],
+    ['the server on the default port', 'postgresql://a:s@db.example/x', 5],
+    ['a local Postgres on another port', 'postgresql://a:s@127.0.0.1:54329/x', 5],
+  ])('counts a pool of 5 reaching %s as %i', (_name, url, expected) => {
+    expect(serverBackends(connection(url, 5))).toBe(expected);
+  });
+
+  it('counts the three pools of one database', () => {
+    expect(databaseServerBackends(loadServiceDatabaseConfig(URLS))).toBe(POOL_DEFAULTS.worker);
+  });
+
+  it('tells a Postgres on this machine from a hosted one', () => {
+    expect(onLoopback(connection('postgresql://a:s@127.0.0.1:5432/x', 1))).toBe(true);
+    expect(onLoopback(connection('postgresql://a:s@LOCALHOST:5432/x', 1))).toBe(true);
+    expect(onLoopback(connection('postgresql://a:s@db.example:5432/x', 1))).toBe(false);
   });
 });
 

@@ -24,6 +24,7 @@ import { Heartbeats } from '../worker/heartbeat.js';
 import { startWorker } from '../worker/index.js';
 import { reconcileSweepTask } from '../worker/reconcile-sweep.js';
 import { retentionPruneTasks } from '../worker/retention-prunes.js';
+import { checkProcessConnectionBudget } from './connection-budget.js';
 import { parseRoles } from './roles.js';
 import { runServer, type RoleHandle } from './run.js';
 import { ListenError, startWeb, WEB_GRACE_MS } from './web.js';
@@ -48,6 +49,9 @@ function failed(error: unknown): never {
 
 try {
   const roles = parseRoles(process.env['UJIRA_ROLES']);
+  // Before the migrations, so a process that could exhaust the database
+  // changes nothing on its way to being refused.
+  checkProcessConnectionBudget(roles, process.env);
   await migrateBeforeStart(process.env, { log });
   const workerLog = prefixed('ujira-worker');
   // One record for both roles, so the web role's deep health check sees the

@@ -475,4 +475,27 @@ describe('running payout jobs', () => {
       expect.objectContaining({ task: 'payout.execute', attempts: 0, locked: false }),
     ]);
   });
+
+  it('starts and runs a job without the library warning about missing error handlers', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const tenant = await fixture.tenant('Quiet start');
+      const id = await payoutWithJob(tenant);
+      const ran: string[] = [];
+      const { runner } = await runnerFor(
+        advance((job) => {
+          ran.push(job.payoutId);
+          return Promise.resolve();
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(ran).toEqual([id]);
+      }, WAIT);
+      await runner.stop();
+      const warnings = warn.mock.calls.map((call) => call.map(String).join(' '));
+      expect(warnings.filter((line) => line.includes('err.red/wpeh'))).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });

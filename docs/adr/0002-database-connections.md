@@ -43,7 +43,7 @@ The service on Railway talks to a Render Postgres in the same metro. Three quest
 | Render restarts or fails over the database                     | As before: in flight transactions fail as `unavailable`, kept connections are dropped and replaced on demand.                                                                       |
 | PgBouncer's own pool for `ujira_app` is full                   | Transactions wait in PgBouncer, then the pool's acquire or the statement timeout answers 503. Its size is Render's and not visible to us; the observed server connections were 2.   |
 | A session level statement reaches the app path                 | Refused before it is sent by the guard in `src/db/session-state.ts`, as before. On this path it would reach another client: the spike measured two clients sharing one backend.     |
-| A process holds more connections than the budget check counted | Possible: see section 7. The worst case still fits the limit, and the follow up is section 12.                                                                                      |
+| A process holds more connections than the budget check counted | No longer: the check counts every pool the configured roles open, as server backends (section 7).                                                                                   |
 
 ## 6. What PgBouncer in transaction mode breaks, and where the code stands
 
@@ -75,7 +75,8 @@ What one container opens today, with the defaults and `UJIRA_ROLES` unset (web a
 - Server backends: the 21 direct ones, plus whatever PgBouncer opens for `ujira_app`, which is bounded by its own pool and not by ours.
 - During a deploy two containers overlap: 42 direct, plus the migration step (1 for the migrator, 2 for the queue install), plus Render's own (7 observed), plus PgBouncer's. About 52 before PgBouncer's share, under 100.
 - Measured now (2026-12-04 08:59 UTC): 12 in use. `ujira_app` 2 (PgBouncer's server connections), `ujira_worker` 2, `ujira_migrator` 1 (the spike itself), other 7.
-- The startup check in `config.ts` sums one database's pools (5 + 5 + 2 + 1 = 13) against the 30. A container opens three databases and the job runner, so the check undercounts. It still holds in practice because the pooler absorbs the app pools; the fix is section 12 (#263), not a bigger number.
+- The startup check (`src/server/connection-budget.ts`, before the migrations run) counts server backends for every pool the configured roles open: each database's pools that reach the server directly, the job runner's pool, and the migration step's 1. With the defaults that is 5 + 5 + 5 + 6 + 1 = 22 of the 30. A pool on the pooler port counts 0, so an app URL pointed at 5432 counts its app and reader pools too. `UJIRA_DB_POOL_SIZE` 8, or `UJIRA_WORKER_CONCURRENCY` 16 with the default pools, refuses to start, naming each share. A Postgres on loopback is not checked: it has no pooler and limits of its own. The settings loader keeps its own check for one database and the migration step, in the same terms, for the commands that open one database.
+- Until one database is shared per container (section 12), the ceiling stays 21 direct plus the migration step; the check now says so rather than undercounting.
 
 ## 8. Test strategy
 
@@ -140,7 +141,8 @@ The idle change, from the laptop with the production logins, an empty transactio
 ## 12. Consequences and follow up
 
 - A quiet service no longer pays a new connection on its next request. Each container keeps up to three idle client connections to PgBouncer (one per database it opens), which cost the server nothing, and direct connections stay open up to a minute after use, within the ceilings in section 7.
-- Follow up, #263: one database per container, shared by the web role, the deep health probe and the worker role, and a budget check that counts server backends (the direct pools and the job runner) rather than one database's pools. That brings the direct ceiling per container from 21 to 11 and makes the check true.
+- Done in #263: the budget check counts server backends (the direct pools and the job runner) for every pool the roles open, rather than one database's pools.
+- Follow up, #263: one database per container, shared by the web role, the deep health probe and the worker role, closed once when the process stops. That brings the direct ceiling per container from 21 to 11.
 
 ## 13. Revisit when
 

@@ -20,11 +20,17 @@ export {
   type TenantSession,
 } from './database.js';
 export {
+  checkConnectionBudget,
   CONNECTION_BUDGET,
+  databaseServerBackends,
   loadDatabaseConfig,
   loadQueueInstallConfig,
   loadServiceDatabaseConfig,
+  MIGRATION_STEP_SHARE,
+  onLoopback,
   POOL_DEFAULTS,
+  serverBackends,
+  type ConnectionShare,
   type DatabaseConfig,
   type DatabaseEnvironment,
   type FullDatabaseConfig,
@@ -35,6 +41,7 @@ export {
 export {
   ABORT_AFTER_MS,
   installJobQueue,
+  jobRunnerPoolSize,
   QUEUE_SCHEMA,
   startJobRunner,
   type CronJob,

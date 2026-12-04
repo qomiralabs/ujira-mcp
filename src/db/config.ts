@@ -97,8 +97,11 @@ export interface FullDatabaseConfig extends DatabaseConfig {
 
 // The Render basic_256mb plan allows 100 client connections; the server
 // reports max_connections 103, the rest kept for Render's own roles.
-// `reservedForUs` leaves room for Render's monitoring and PgBouncer's own
-// server connections, a second instance during a deploy, a migration
+// `reservedForUs` is what one process may hold as server backends: its
+// direct pools and the job runner's. Pools behind the transaction pooler
+// are not counted, since PgBouncer multiplexes them over a server pool of
+// its own. The rest leaves room for Render's monitoring and PgBouncer's
+// own server connections, a second instance during a deploy, a migration
 // running beside the services and a person with psql.
 export const CONNECTION_BUDGET = Object.freeze({
   maxConnections: 100,
@@ -292,6 +295,54 @@ export function loadServiceDatabaseConfig(env: DatabaseEnvironment): DatabaseCon
   return load(env, () => undefined);
 }
 
+/**
+ * The server backends one pool can hold: none behind the transaction pooler,
+ * which shares a server pool of its own between clients, else its size.
+ */
+export function serverBackends(connection: RoleConnection): number {
+  const port = new URL(connection.url.reveal()).port;
+  return TRANSACTION_POOLER_PORTS.has(port) ? 0 : connection.poolSize;
+}
+
+/** True for a Postgres on this machine: a test container or a developer's own. */
+export function onLoopback(connection: RoleConnection): boolean {
+  return LOOPBACK_HOSTS.has(new URL(connection.url.reveal()).hostname.toLowerCase());
+}
+
+/** The server backends one database from createDatabase can hold: its app, worker and reader pools. */
+export function databaseServerBackends(config: DatabaseConfig): number {
+  return serverBackends(config.app) + serverBackends(config.worker) + serverBackends(config.reader);
+}
+
+/** What one part of a process can hold, named the way an operator reads it. */
+export interface ConnectionShare {
+  readonly openedBy: string;
+  readonly backends: number;
+}
+
+/**
+ * Refuses a process whose parts can hold more server backends than the
+ * budget, naming each part's share so the message says where they go.
+ */
+export function checkConnectionBudget(shares: readonly ConnectionShare[]): void {
+  const total = shares.reduce((sum, share) => sum + share.backends, 0);
+  if (total <= CONNECTION_BUDGET.reservedForUs) return;
+  const parts = shares.map((share) => `${share.openedBy} ${String(share.backends)}`).join(', ');
+  fail(
+    `this process can hold ${String(total)} direct database connections (${parts}), over the ${String(CONNECTION_BUDGET.reservedForUs)} it may use of the database's ${String(CONNECTION_BUDGET.maxConnections)}; lower UJIRA_DB_POOL_SIZE or UJIRA_WORKER_CONCURRENCY`,
+  );
+}
+
+/**
+ * The migration step's share, counted even in a process that holds no
+ * migrator login: the step runs in the same deploy, beside a second
+ * instance, so the budget is the same either way.
+ */
+export const MIGRATION_STEP_SHARE: ConnectionShare = Object.freeze({
+  openedBy: 'migration step',
+  backends: POOL_DEFAULTS.migration,
+});
+
 function poolSizeOf(env: DatabaseEnvironment, role: Role): number {
   return SIZED_BY_POOL_SIZE.has(role)
     ? readInt(env, 'UJIRA_DB_POOL_SIZE', POOL_DEFAULTS[role])
@@ -313,18 +364,16 @@ function load<M extends RoleConnection | undefined>(
   const worker = connect('worker');
   const reader = connect('reader');
   const migration = migrator(connect);
-  // The migrator's pool is counted even in a process that holds no migrator
-  // login: the migration step uses it in the same deploy, beside a second
-  // instance, so the budget is the same either way.
-  const total = (Object.keys(POOL_DEFAULTS) as Role[]).reduce(
-    (sum, role) => sum + poolSizeOf(env, role),
-    0,
-  );
-  if (total > CONNECTION_BUDGET.reservedForUs) {
-    fail(
-      `the pool sizes add up to ${String(total)} connections, over the ${String(CONNECTION_BUDGET.reservedForUs)} this deployment may use of the database's ${String(CONNECTION_BUDGET.maxConnections)}`,
-    );
-  }
+  // One database and the migration step: what a command holds. A service
+  // opens more than one database and the job runner as well, which
+  // src/server/connection-budget.ts counts before any role starts.
+  checkConnectionBudget([
+    {
+      openedBy: 'one database',
+      backends: serverBackends(app) + serverBackends(worker) + serverBackends(reader),
+    },
+    MIGRATION_STEP_SHARE,
+  ]);
 
   const acquireTimeoutMs = readInt(
     env,

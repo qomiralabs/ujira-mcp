@@ -303,8 +303,8 @@ create policy erasure_delete on ujira.signing_requests for delete to ujira_app
 -- allowed is still allowed.
 -- squawk-ignore ban-drop-constraint
 alter table ujira.audit_log drop constraint audit_log_action_known;
--- squawk-ignore constraint-missing-not-valid
 alter table ujira.audit_log
+  -- squawk-ignore constraint-missing-not-valid
   add constraint audit_log_action_known check (
     action in (
       'session.signed_in',
@@ -368,12 +368,15 @@ begin
   if (after_erased_at is null) <> (after_id is null) then
     raise exception using errcode = '22023', message = 'a page starts after both a time and an id, or neither';
   end if;
+  -- Ordered by the millisecond, the finest time a caller's clock keeps, so a
+  -- page that starts after the time a caller was handed back never repeats
+  -- the row it ended on.
   return query
     select e.principal_id, e.project_id, e.id, e.recipient_id, e.erased_at
       from ujira.recipient_erasures as e
      where after_erased_at is null
-        or (e.erased_at, e.id) > (after_erased_at, after_id)
-     order by e.erased_at, e.id
+        or (date_trunc('milliseconds', e.erased_at), e.id) > (after_erased_at, after_id)
+     order by date_trunc('milliseconds', e.erased_at), e.id
      limit batch_size;
 end
 $fn$;

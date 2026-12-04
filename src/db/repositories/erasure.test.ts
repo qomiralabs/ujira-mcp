@@ -132,7 +132,9 @@ async function seed(name: string): Promise<Seeded> {
         testAccounts,
       );
     const unsigned = await request(`Allow ${unusedDestination} to be paid`);
-    const signed = await request(`Allow ${unusedDestination} to be paid, signed`);
+    // Signed, so it is the record of what the principal allowed, and it names
+    // the wallet the payout below pays.
+    const signed = await request(`Allow ${world.destination} to be paid, signed`);
     await signingRequests.markSubmitted(tx, signed.id, txHash());
     const session = await embedSessions.create(tx, {
       recipientId: world.recipientId,

@@ -15,6 +15,7 @@ import { afterAll, beforeAll, describe, expect, inject, it, vi } from 'vitest';
 
 import type { Database, ProjectContext } from '../database.js';
 import type { Schema } from '../schema.js';
+import { testWebhookSecret } from '../testing/accounts.js';
 import { insertMember, insertTenant } from '../testing/admin-tenants.js';
 import { caseProblems } from '../testing/cross-tenant.js';
 import { databaseAsServiceRoles } from '../testing/databases.js';
@@ -22,7 +23,12 @@ import { createTestDatabase, type TestDatabase } from '../testing/harness.js';
 import { audit } from '../repositories/audit.js';
 import { feeSponsorships } from '../repositories/fee-sponsorships.js';
 import { idempotencyKeys } from '../repositories/idempotency.js';
-import { outbox, webhookDeliveries, webhookEndpoints } from '../repositories/outbox.js';
+import {
+  outbox,
+  webhookDeliveries,
+  webhookDispatches,
+  webhookEndpoints,
+} from '../repositories/outbox.js';
 import { CROSS_TENANT_SUITES } from './registry.js';
 
 const adminUrl = inject('dbAdminUrl');
@@ -34,6 +40,8 @@ interface World {
   readonly wallet: string;
   readonly outboxEventId: string;
   readonly endpointId: string;
+  // A dispatch the fan out wrote for an event after the endpoint existed.
+  readonly dispatchId: string;
 }
 
 let database: TestDatabase;
@@ -70,7 +78,8 @@ async function world(name: string): Promise<World> {
     const event = await outbox.append(tx, { eventType: 'payout.held', payload: {} });
     const endpoint = await webhookEndpoints.create(tx, {
       url: `https://example.com/${randomUUID()}`,
-      secretRef: 'ref',
+      id: randomUUID(),
+      secret: testWebhookSecret(),
       eventTypes: ['payout.held'],
     });
     await webhookDeliveries.record(tx, {
@@ -80,13 +89,40 @@ async function world(name: string): Promise<World> {
       status: 'failed',
     });
     await audit.record(tx, { action: 'api_key.created', actor: { kind: 'system' } });
-    return { outboxEventId: event.id, endpointId: endpoint.id };
+    await outbox.append(tx, { eventType: 'payout.held', payload: {} });
+    const dispatched = await webhookDispatches.list(tx, endpoint.id, {}, { limit: 1 });
+    const dispatchId = dispatched.items[0]?.id;
+    if (dispatchId === undefined) throw new Error('the fan out wrote no dispatch');
+    return { outboxEventId: event.id, endpointId: endpoint.id, dispatchId };
   });
   return { tenant, wallet, ...made };
 }
 
 const asA = async <T>(work: (tx: Kysely<Schema>) => Promise<T>): Promise<T> =>
   db.tenant(a.tenant).transaction(work);
+const asWorkerA = async <T>(work: (tx: Kysely<Schema>) => Promise<T>): Promise<T> =>
+  db.withTenant('worker', { ...a.tenant, scope: 'project' }, work);
+
+async function dispatchOf(id: string): Promise<{ status: string; attempts: string } | undefined> {
+  const row = await admin.query<{ status: string; attempts: string }>(
+    'select status, attempts::text as attempts from ujira.webhook_dispatches where id = $1',
+    [id],
+  );
+  return row.rows[0];
+}
+
+// A fresh dispatch of B's, left as the fan out wrote it.
+async function pendingDispatchOfB(): Promise<string> {
+  return db.tenant(b.tenant).transaction(async (tx) => {
+    const event = await outbox.append(tx, { eventType: 'payout.held', payload: {} });
+    const row = await tx
+      .selectFrom('ujira.webhook_dispatches')
+      .select('id')
+      .where('event_id', '=', event.id)
+      .executeTakeFirstOrThrow();
+    return row.id;
+  });
+}
 const acrossA = async <T>(work: (tx: Kysely<Schema>) => Promise<T>): Promise<T> =>
   db.principal(a.tenant, 'app').transaction(work);
 
@@ -302,7 +338,8 @@ const cases: Record<string, () => Promise<void>> = {
     const created = await asA(async (tx) =>
       webhookEndpoints.create(tx, {
         url: `https://example.com/${randomUUID()}`,
-        secretRef: 'ref',
+        id: randomUUID(),
+        secret: testWebhookSecret(),
         eventTypes: ['payout.held'],
       }),
     );
@@ -358,6 +395,139 @@ const cases: Record<string, () => Promise<void>> = {
     expect(
       await acrossA(async (tx) => webhookDeliveries.forEvent(tx, a.endpointId, a.outboxEventId)),
     ).toHaveLength(1);
+  },
+  // Counts only the context's project, so B's endpoints never use up A's cap.
+  'webhookEndpoints.countLive': async () => {
+    const mine = await admin.query<{ count: string }>(
+      'select count(*)::text as count from ujira.webhook_endpoints where project_id = $1 and deleted_at is null',
+      [a.tenant.projectId],
+    );
+    expect(String(await asA(async (tx) => webhookEndpoints.countLive(tx)))).toBe(
+      mine.rows[0]?.count,
+    );
+  },
+  'webhookEndpoints.setEventTypes': async () => {
+    expect(
+      await asA(async (tx) => webhookEndpoints.setEventTypes(tx, b.endpointId, ['payout.paid'])),
+    ).toBe(false);
+    const row = await admin.query<{ event_types: string[] }>(
+      'select event_types from ujira.webhook_endpoints where id = $1',
+      [b.endpointId],
+    );
+    expect(row.rows[0]?.event_types).toEqual(['payout.held']);
+  },
+  'webhookEndpoints.rotateSecret': async () => {
+    const before = await admin.query(
+      'select secret_ref from ujira.webhook_endpoints where id = $1',
+      [b.endpointId],
+    );
+    expect(
+      await asA(async (tx) => webhookEndpoints.rotateSecret(tx, b.endpointId, testWebhookSecret())),
+    ).toBeUndefined();
+    const after = await admin.query(
+      'select secret_ref from ujira.webhook_endpoints where id = $1',
+      [b.endpointId],
+    );
+    expect(after.rows).toEqual(before.rows);
+  },
+  'webhookEndpoints.remove': async () => {
+    const waiting = await pendingDispatchOfB();
+    expect(await asA(async (tx) => webhookEndpoints.remove(tx, b.endpointId))).toBe(false);
+    const row = await admin.query<{ deleted: boolean }>(
+      'select deleted_at is not null as deleted from ujira.webhook_endpoints where id = $1',
+      [b.endpointId],
+    );
+    expect(row.rows).toEqual([{ deleted: false }]);
+    expect((await dispatchOf(waiting))?.status).toBe('pending');
+  },
+  'webhookEndpoints.signingSecrets': async () => {
+    expect(
+      await asWorkerA(async (tx) => webhookEndpoints.signingSecrets(tx, b.endpointId)),
+    ).toBeUndefined();
+    expect(
+      await asWorkerA(async (tx) => webhookEndpoints.signingSecrets(tx, a.endpointId)),
+    ).toBeDefined();
+  },
+  'webhookDispatches.list': async () => {
+    expect(
+      (await asA(async (tx) => webhookDispatches.list(tx, b.endpointId, {}, { limit: 100 }))).items,
+    ).toEqual([]);
+    const mine = await asA(async (tx) =>
+      webhookDispatches.list(tx, a.endpointId, {}, { limit: 100 }),
+    );
+    expect(mine.items.map((item) => item.id)).toContain(a.dispatchId);
+  },
+  'webhookDispatches.get': async () => {
+    expect(
+      await asA(async (tx) => webhookDispatches.get(tx, b.endpointId, b.dispatchId)),
+    ).toBeUndefined();
+    // A's endpoint with B's dispatch id finds nothing either.
+    expect(
+      await asA(async (tx) => webhookDispatches.get(tx, a.endpointId, b.dispatchId)),
+    ).toBeUndefined();
+  },
+  'webhookDispatches.replay': async () => {
+    await admin.query(`update ujira.webhook_dispatches set status = 'dead_letter' where id = $1`, [
+      b.dispatchId,
+    ]);
+    expect(await asA(async (tx) => webhookDispatches.replay(tx, b.endpointId, b.dispatchId))).toBe(
+      'not_found',
+    );
+    expect((await dispatchOf(b.dispatchId))?.status).toBe('dead_letter');
+  },
+  'webhookDispatches.sendTest': async () => {
+    const before = await admin.query<{ count: string }>(
+      'select count(*)::text as count from ujira.webhook_dispatches where endpoint_id = $1',
+      [b.endpointId],
+    );
+    expect(await asA(async (tx) => webhookDispatches.sendTest(tx, b.endpointId))).toBeUndefined();
+    const after = await admin.query<{ count: string }>(
+      'select count(*)::text as count from ujira.webhook_dispatches where endpoint_id = $1',
+      [b.endpointId],
+    );
+    expect(after.rows).toEqual(before.rows);
+  },
+  // Queues the context's own dispatches only, with the context's tenant in the job.
+  'webhookDispatches.enqueueDue': async () => {
+    const waiting = await pendingDispatchOfB();
+    await asWorkerA(async (tx) => webhookDispatches.enqueueDue(tx, 100));
+    expect((await dispatchOf(waiting))?.status).toBe('pending');
+    const jobs = await admin.query<{ payload: { principalId: string; dispatchId: string } }>(
+      `select p.payload
+         from graphile_worker.jobs as j
+         join graphile_worker._private_jobs as p on p.id = j.id
+        where j.task_identifier = 'webhook.deliver'`,
+    );
+    for (const job of jobs.rows) {
+      expect(job.payload.principalId).toBe(a.tenant.principalId);
+      expect(job.payload.dispatchId).not.toBe(waiting);
+    }
+  },
+  'webhookDispatches.forDelivery': async () => {
+    expect(
+      await asWorkerA(async (tx) => webhookDispatches.forDelivery(tx, b.dispatchId)),
+    ).toBeUndefined();
+  },
+  'webhookDispatches.recordAttempt': async () => {
+    const before = await dispatchOf(b.dispatchId);
+    expect(
+      await asWorkerA(async (tx) =>
+        webhookDispatches.recordAttempt(tx, b.dispatchId, {
+          status: 'succeeded',
+          responseStatus: 200,
+          errorCode: null,
+          durationMs: 1,
+        }),
+      ),
+    ).toBeUndefined();
+    expect(await dispatchOf(b.dispatchId)).toEqual(before);
+  },
+  'webhookDispatches.cancel': async () => {
+    const waiting = await pendingDispatchOfB();
+    expect(
+      await asWorkerA(async (tx) => webhookDispatches.cancel(tx, waiting, 'ENDPOINT_DISABLED')),
+    ).toBe(false);
+    expect((await dispatchOf(waiting))?.status).toBe('pending');
   },
 };
 

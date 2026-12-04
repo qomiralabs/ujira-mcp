@@ -62,9 +62,17 @@ export interface ScheduledTask {
   readonly heartbeat?: { readonly name: HeartbeatName; readonly maxAgeMs: number };
 }
 
+/** A task that is not about one payout, such as a webhook delivery, with its own handler. */
+export interface WorkerJob {
+  readonly task: string;
+  readonly handler: JobHandler;
+}
+
 export interface WorkerDependencies {
   /** The tasks this process runs. A job of any other task waits in the queue. */
   readonly tasks?: readonly PayoutTaskDefinition[];
+  /** As tasksFor, for the tasks that bring their own handler. */
+  readonly jobsFor?: (db: Database) => readonly WorkerJob[];
   /**
    * Builds the tasks over the worker's database, only once the queue is on,
    * so a deployment without a database needs none of their keys. A throw
@@ -124,9 +132,11 @@ export async function startWorker(
       ? createDatabase(config, {}, keys)
       : dependencies.openDatabase(config, keys);
   let tasks: readonly PayoutTaskDefinition[];
+  let jobs: readonly WorkerJob[];
   let scheduled: readonly ScheduledTask[];
   try {
     tasks = dependencies.tasks ?? dependencies.tasksFor?.(db) ?? [];
+    jobs = dependencies.jobsFor?.(db) ?? [];
     scheduled = dependencies.scheduledFor?.(db) ?? [];
   } catch (error) {
     await db.close();
@@ -137,6 +147,7 @@ export async function startWorker(
       definition.task,
       payoutJobHandler(db, definition, log),
     ]),
+    ...jobs.map((job): [string, JobHandler] => [job.task, job.handler]),
     ...scheduled.map((task): [string, JobHandler] => [task.schedule.task, scheduledHandler(task)]),
   ];
   const handlers: Record<string, JobHandler> = Object.fromEntries(entries);
@@ -147,7 +158,11 @@ export async function startWorker(
     ...(scheduled.length === 0 ? {} : { cron: scheduled.map((task) => task.schedule) }),
   };
   const named =
-    [...tasks.map((d) => d.task), ...scheduled.map((t) => t.schedule.task)].join(',') || 'none';
+    [
+      ...tasks.map((d) => d.task),
+      ...jobs.map((j) => j.task),
+      ...scheduled.map((t) => t.schedule.task),
+    ].join(',') || 'none';
   // From the start, not from the first run: a queue that cannot reach the
   // database is exactly when a missing sweep has to show.
   const beats = scheduled.flatMap((task) => (task.heartbeat === undefined ? [] : [task.heartbeat]));

@@ -56,6 +56,11 @@ describe('error codes', () => {
       SIGNING_REQUEST_USED: 409,
       MEMBER_EXISTS: 409,
       LAST_OWNER: 409,
+      WEBHOOK_URL_TAKEN: 409,
+      WEBHOOK_ENDPOINT_LIMIT_REACHED: 409,
+      WEBHOOK_ENDPOINT_DISABLED: 409,
+      WEBHOOK_REPLAY_IN_FLIGHT: 409,
+      WEBHOOK_REPLAY_LIMIT_REACHED: 409,
       SIGNING_REQUEST_EXPIRED: 410,
       PAYLOAD_TOO_LARGE: 413,
       UNSUPPORTED_MEDIA_TYPE: 415,
@@ -72,12 +77,13 @@ describe('error codes', () => {
       WALLET_PROOF_EXPIRED: 422,
       INVITATION_INVALID: 422,
       STEP_UP_FAILED: 422,
+      WEBHOOK_URL_REFUSED: 422,
       RATE_LIMITED: 429,
       INTERNAL: 500,
       CHAIN_UNAVAILABLE: 503,
       DB_UNAVAILABLE: 503,
     });
-    expect(API_ERROR_CODES).toHaveLength(48);
+    expect(API_ERROR_CODES).toHaveLength(54);
     expect(new ApiError('RATE_LIMITED', 'slow down').status).toBe(429);
   });
 

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Qomira Labs
 
-// The developers screen on /v1: the open project's API keys, each mandate's
-// MCP address, and examples to copy. A new key's whole text lives only in the
+// The developers screen on /v1: the open project's API keys, its webhook
+// endpoints, each mandate's MCP address, and examples to copy. A new key's whole text lives only in the
 // dialog that shows it, and is gone once that dialog closes. A key changes on
 // screen only once the server has answered.
 
@@ -15,6 +15,7 @@ import { Dialog } from '../components/controls/Dialog';
 import { Link } from '../components/Link';
 import { Select } from '../components/controls/Select';
 import { DemoServer, Tools } from '../components/McpTools';
+import { Webhooks } from '../components/Webhooks';
 import {
   ConfirmDialog,
   CopyButton,
@@ -593,13 +594,14 @@ export function DevelopersV1({
   return (
     <div className="stack">
       <ApiKeys v1={v1} projectId={projectId} role={role} />
+      <Webhooks v1={v1} projectId={projectId} role={role} />
       <MandateMcp mandates={mandates} chosen={chosen} onChoose={setChosenId} />
       <Examples m={sample} />
       <div className="grid-2">
         <Tools />
         <DemoServer />
       </div>
-      <SoonRow title="Build on UJIRA next" items={['Webhooks', 'TypeScript SDK']} />
+      <SoonRow title="Build on UJIRA next" items={['TypeScript SDK']} />
     </div>
   );
 }

@@ -190,17 +190,32 @@ export {
   type NewAuditEntry,
 } from './repositories/audit.js';
 export {
+  MAX_DISPATCH_ATTEMPTS,
+  MAX_DISPATCH_TARGET_PAGE,
   outbox,
+  WEBHOOK_DELIVER_MAX_ATTEMPTS,
+  WEBHOOK_DELIVER_TASK,
+  WEBHOOK_DISPATCH_STATUSES,
   webhookDeliveries,
+  webhookDispatches,
+  webhookDispatchTargets,
   webhookEndpoints,
   type NewOutboxEvent,
   type NewWebhookDelivery,
   type NewWebhookEndpoint,
   type OutboxEvent,
+  type ReplayResult,
+  type SealedWebhookSecret,
+  type WebhookAttemptOutcome,
   type WebhookDelivery,
   type WebhookDeliveryStatus,
+  type WebhookDeliveryTarget,
+  type WebhookDispatch,
+  type WebhookDispatchStatus,
+  type WebhookDispatchTarget,
   type WebhookEndpoint,
   type WebhookEndpointStatus,
+  type WebhookSigningSecrets,
 } from './repositories/outbox.js';
 export { RepositoryInputError, type AccountParser } from './repositories/values.js';
 export {

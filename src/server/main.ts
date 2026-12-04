@@ -19,12 +19,13 @@
 
 import { DatabaseConfigError, migrateBeforeStart, MigrationStartError } from '../db/index.js';
 import { EngineError } from '../errors.js';
-import { requireRecipientLabels } from '../keys/settings.js';
+import { requireRecipientLabels, requireSealer } from '../keys/settings.js';
 import { jsonLog } from '../log.js';
 import { Heartbeats } from '../worker/heartbeat.js';
 import { startWorker } from '../worker/index.js';
 import { reconcileSweepTask } from '../worker/reconcile-sweep.js';
 import { retentionPruneTasks } from '../worker/retention-prunes.js';
+import { webhookDeliveryJobs, webhookDispatchTask } from '../worker/webhook-tasks.js';
 import { checkProcessConnectionBudget } from './connection-budget.js';
 import { parseRoles } from './roles.js';
 import { runServer, type RoleHandle } from './run.js';
@@ -70,10 +71,13 @@ try {
             recipientLabels: requireRecipientLabels(process.env, 'the worker role'),
           }),
           tasksFor: (db) => payoutTasksFromEnv(process.env, workerLog, db),
+          jobsFor: (db) =>
+            webhookDeliveryJobs(db, requireSealer(process.env, 'the worker role'), workerLog),
           scheduledFor: (db) => [
             reconcileSweepTask(db, workerLog, heartbeats),
             ...retentionPruneTasks(db, workerLog, heartbeats),
             ...receiptSealTasksFromEnv(process.env, workerLog, db),
+            webhookDispatchTask(db, workerLog),
           ],
           heartbeats,
         })),

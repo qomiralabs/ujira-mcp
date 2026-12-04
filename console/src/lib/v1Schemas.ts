@@ -280,6 +280,57 @@ export const createdApiKeySchema = z.looseObject({
   secret: z.string().check(z.minLength(1)),
 });
 
+/** A webhook endpoint. Its signing secret is never in it. */
+export const webhookEndpointSchema = z.looseObject({
+  id,
+  url: text,
+  eventTypes: z.array(text),
+  status: text,
+  // Until when the secret a rotation replaced still signs, or null.
+  previousSecretExpiresAt: z.nullable(timestamp),
+  createdAt: timestamp,
+  updatedAt: timestamp,
+});
+export type WebhookEndpoint = z.output<typeof webhookEndpointSchema>;
+export const webhookEndpointPageSchema = pageSchema(webhookEndpointSchema);
+export const webhookEndpointEnvelope = z.looseObject({ endpoint: webhookEndpointSchema });
+export const webhookEndpointWithSecretSchema = z.looseObject({
+  endpoint: webhookEndpointSchema,
+  // The signing secret. This answer is the only time anyone sees it.
+  secret: z.string().check(z.minLength(1)),
+});
+
+/** One event's delivery to one endpoint. The event id stays the same on every attempt. */
+export const webhookDeliverySchema = z.looseObject({
+  id,
+  endpointId: id,
+  eventId: id,
+  eventType: text,
+  status: text,
+  attempts: count,
+  lastResponseStatus: z.nullable(z.int()),
+  lastErrorCode: nullableText,
+  lastAttemptAt: z.nullable(timestamp),
+  createdAt: timestamp,
+});
+export type WebhookDelivery = z.output<typeof webhookDeliverySchema>;
+export const webhookDeliveryPageSchema = pageSchema(webhookDeliverySchema);
+export const webhookDeliveryEnvelope = z.looseObject({ delivery: webhookDeliverySchema });
+
+export const webhookAttemptSchema = z.looseObject({
+  attempt: count,
+  status: text,
+  responseStatus: z.nullable(z.int()),
+  errorCode: nullableText,
+  durationMs: z.nullable(z.int()),
+  createdAt: timestamp,
+});
+export type WebhookAttempt = z.output<typeof webhookAttemptSchema>;
+export const webhookDeliveryDetailSchema = z.looseObject({
+  delivery: webhookDeliverySchema,
+  attempts: z.array(webhookAttemptSchema),
+});
+
 /** One mandate's money as the overview reads it from the chain. */
 export const overviewMandateSchema = z.looseObject({
   id,

@@ -11,6 +11,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 
 import type { Database, ProjectContext } from '../database.js';
+import { testWebhookSecret } from '../testing/accounts.js';
 import { insertTenant } from '../testing/admin-tenants.js';
 import { databaseAsServiceRoles } from '../testing/databases.js';
 import { createTestDatabase, type TestDatabase } from '../testing/harness.js';
@@ -113,7 +114,8 @@ describe('the outbox and deliveries', () => {
       const event = await outbox.append(tx, { eventType: 'payout.held', payload: { a: 1 } });
       const endpoint = await webhookEndpoints.create(tx, {
         url: `https://example.com/${randomUUID()}`,
-        secretRef: 'ref',
+        id: randomUUID(),
+        secret: testWebhookSecret(),
         eventTypes: ['payout.held'],
       });
       await webhookDeliveries.record(tx, {

@@ -30,6 +30,12 @@ import {
   recipientPageSchema,
   signingRequestEnvelope,
   submittedSchema,
+  webhookDeliveryDetailSchema,
+  webhookDeliveryEnvelope,
+  webhookDeliveryPageSchema,
+  webhookEndpointEnvelope,
+  webhookEndpointPageSchema,
+  webhookEndpointWithSecretSchema,
   type ApiKey,
   type EmbedSession,
   type Overview,
@@ -42,6 +48,9 @@ import {
   type V1Mandate,
   type V1Receipt,
   type V1Recipient,
+  type WebhookAttempt,
+  type WebhookDelivery,
+  type WebhookEndpoint,
 } from './v1Schemas';
 import { waitWords } from './words';
 
@@ -126,6 +135,13 @@ const V1_ERRORS: Record<string, string> = {
   SIGNATURE_INVALID: 'The signature does not match the wallet. Sign again.',
   CONTRACT_REFUSED: 'The mandate said no. Nothing moved.',
   TX_FAILED: 'Stellar refused it. Nothing moved.',
+  // Webhooks.
+  WEBHOOK_URL_REFUSED: 'Use an https address on the public internet.',
+  WEBHOOK_URL_TAKEN: 'This project already sends to that address.',
+  WEBHOOK_ENDPOINT_LIMIT_REACHED: 'This project has 10 endpoints. Delete one to add another.',
+  WEBHOOK_ENDPOINT_DISABLED: 'Turn the endpoint on first.',
+  WEBHOOK_REPLAY_IN_FLIGHT: 'This one is still being sent. Try again when it finishes.',
+  WEBHOOK_REPLAY_LIMIT_REACHED: 'This delivery has been sent as often as it can be.',
   RATE_LIMITED: 'Too many tries. Wait a minute and try again.',
   CHAIN_UNAVAILABLE: 'Stellar is not answering right now. Try again in a moment.',
   DB_UNAVAILABLE: 'UJIRA is busy for a moment. Try again shortly.',
@@ -399,6 +415,11 @@ export interface CreateApiKeyInput {
   readonly expiresInDays?: number | undefined;
 }
 
+export interface CreateWebhookInput {
+  readonly url: string;
+  readonly eventTypes: readonly string[];
+}
+
 /** The /v1 routes the console calls with a session. Sign in itself is in auth.ts. */
 export interface V1Api {
   mandates: (q?: PageQuery) => Promise<Page<V1Mandate>>;
@@ -435,6 +456,29 @@ export interface V1Api {
   createApiKey: (input: CreateApiKeyInput) => Promise<{ apiKey: ApiKey; secret: string }>;
   /** The key as the server holds it now, revoked. Revoking twice returns it as it is. */
   revokeApiKey: (id: string) => Promise<ApiKey>;
+  webhookEndpoints: (q?: PageQuery) => Promise<Page<WebhookEndpoint>>;
+  /** The signing secret comes back once and is never shown again. */
+  createWebhookEndpoint: (
+    input: CreateWebhookInput,
+  ) => Promise<{ endpoint: WebhookEndpoint; secret: string }>;
+  updateWebhookEndpoint: (
+    id: string,
+    change: { status?: 'enabled' | 'disabled'; eventTypes?: readonly string[] },
+  ) => Promise<WebhookEndpoint>;
+  /** The new secret comes back once; the old one keeps signing for a day. */
+  rotateWebhookSecret: (id: string) => Promise<{ endpoint: WebhookEndpoint; secret: string }>;
+  deleteWebhookEndpoint: (id: string) => Promise<void>;
+  webhookDeliveries: (
+    endpointId: string,
+    q?: PageQuery & { readonly status?: string | undefined },
+  ) => Promise<Page<WebhookDelivery>>;
+  webhookDelivery: (
+    endpointId: string,
+    id: string,
+  ) => Promise<{ delivery: WebhookDelivery; attempts: readonly WebhookAttempt[] }>;
+  /** Sends it again under the same event id, so the receiver can tell it is a repeat. */
+  replayWebhookDelivery: (endpointId: string, id: string) => Promise<WebhookDelivery>;
+  sendWebhookTest: (endpointId: string) => Promise<WebhookDelivery>;
   overview: (q?: { from?: string | undefined; to?: string | undefined }) => Promise<Overview>;
 }
 
@@ -553,6 +597,62 @@ export function createHttpV1Api(transport: V1Transport): V1Api {
       t.json(createdApiKeySchema, { method: 'POST', path: '/v1/api-keys', body: input }),
     revokeApiKey: async (id) =>
       (await t.json(apiKeyEnvelope, { method: 'DELETE', path: `/v1/api-keys/${enc(id)}` })).apiKey,
+    webhookEndpoints: (q) =>
+      t.json(webhookEndpointPageSchema, {
+        method: 'GET',
+        path: '/v1/webhook-endpoints',
+        query: pageQuery(q),
+      }),
+    createWebhookEndpoint: (input) =>
+      t.json(webhookEndpointWithSecretSchema, {
+        method: 'POST',
+        path: '/v1/webhook-endpoints',
+        body: input,
+      }),
+    updateWebhookEndpoint: async (id, change) =>
+      (
+        await t.json(webhookEndpointEnvelope, {
+          method: 'PATCH',
+          path: `/v1/webhook-endpoints/${enc(id)}`,
+          body: change,
+        })
+      ).endpoint,
+    rotateWebhookSecret: (id) =>
+      t.json(webhookEndpointWithSecretSchema, {
+        method: 'POST',
+        path: `/v1/webhook-endpoints/${enc(id)}/rotate-secret`,
+      }),
+    deleteWebhookEndpoint: async (id) => {
+      await t.json(z.looseObject({ deleted: z.literal(true) }), {
+        method: 'DELETE',
+        path: `/v1/webhook-endpoints/${enc(id)}`,
+      });
+    },
+    webhookDeliveries: (endpointId, q) =>
+      t.json(webhookDeliveryPageSchema, {
+        method: 'GET',
+        path: `/v1/webhook-endpoints/${enc(endpointId)}/deliveries`,
+        query: { ...pageQuery(q), status: q?.status },
+      }),
+    webhookDelivery: (endpointId, id) =>
+      t.json(webhookDeliveryDetailSchema, {
+        method: 'GET',
+        path: `/v1/webhook-endpoints/${enc(endpointId)}/deliveries/${enc(id)}`,
+      }),
+    replayWebhookDelivery: async (endpointId, id) =>
+      (
+        await t.json(webhookDeliveryEnvelope, {
+          method: 'POST',
+          path: `/v1/webhook-endpoints/${enc(endpointId)}/deliveries/${enc(id)}/replay`,
+        })
+      ).delivery,
+    sendWebhookTest: async (endpointId) =>
+      (
+        await t.json(webhookDeliveryEnvelope, {
+          method: 'POST',
+          path: `/v1/webhook-endpoints/${enc(endpointId)}/test`,
+        })
+      ).delivery,
     overview: (q) =>
       t.json(overviewSchema, {
         method: 'GET',

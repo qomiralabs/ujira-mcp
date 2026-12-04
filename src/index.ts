@@ -18,3 +18,9 @@ export * from './receipts/log.js';
 export * from './chain/stellar/gateway.js';
 export * from './chain/stellar/keys.js';
 export * from './mcp/server.js';
+export {
+  DEFAULT_TOLERANCE_SECONDS,
+  verifyWebhookSignature,
+  type VerifyOptions,
+  type VerifyResult,
+} from './webhooks/signing.js';

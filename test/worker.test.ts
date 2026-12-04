@@ -153,6 +153,25 @@ describe('startWorker with the queue on', () => {
     expect(db.closed()).toBe(1);
   });
 
+  it('hands a task that brings its own handler to the runner as it is', async () => {
+    const handler = () => Promise.resolve();
+    const seen: JobRunnerOptions[] = [];
+    const lines: string[] = [];
+    const worker = await startWorker(DB_ENV, (line) => lines.push(line), {
+      tasks: [advance],
+      jobsFor: () => [{ task: 'webhook.deliver', handler }],
+      openDatabase: fakeDatabase,
+      startRunner: (_config, options) => {
+        seen.push(options);
+        return Promise.resolve(fakeRunner());
+      },
+    });
+    expect(Object.keys(seen[0]?.tasks ?? {})).toEqual(['payout.advance', 'webhook.deliver']);
+    expect(seen[0]?.tasks['webhook.deliver']).toBe(handler);
+    expect(lines).toEqual(['ready, tasks payout.advance,webhook.deliver, concurrency 4']);
+    await worker.stop();
+  });
+
   it('runs with no tasks, leaving every job in the queue, at the default concurrency', async () => {
     const lines: string[] = [];
     const worker = await startWorker(DB_ENV, (line) => lines.push(line), {

@@ -4460,3 +4460,137 @@ ul.listbox {
 .date-foot .btn:only-child {
   margin-left: auto;
 }
+
+/* Developers on /v1: webhook endpoints and their deliveries */
+
+.hook-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hook-list,
+.hook-delivery-list {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.hook-row {
+  display: grid;
+  gap: 10px;
+  padding: 10px;
+  margin: 0 -10px;
+  border-radius: 14px;
+}
+
+.hook-row:hover {
+  background: var(--surface-2);
+}
+
+.hook-row-main {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 14px;
+}
+
+.hook-url {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.hook-area {
+  display: grid;
+  gap: 2px;
+}
+
+.hook-deliveries {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.hook-deliveries-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hook-deliveries-head h4 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.hook-filter {
+  min-width: 220px;
+  margin: 0;
+}
+
+.hook-delivery-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.hook-toggle {
+  justify-content: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.hook-toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+.hook-delivery-detail {
+  display: grid;
+  gap: 6px;
+  padding: 6px 0 8px 28px;
+}
+
+.hook-attempts {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.hook-attempts li {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) auto auto;
+  gap: 12px;
+  font-size: 13px;
+  padding: 6px 10px;
+  border-radius: var(--r-row);
+  background: var(--row-bg);
+}
+
+@media (max-width: 720px) {
+  .hook-row-main {
+    grid-template-columns: 40px minmax(0, 1fr) auto;
+  }
+
+  .hook-row-main > .btn:not(.btn-ghost) {
+    grid-column: 2 / 3;
+    justify-self: start;
+  }
+
+  .hook-delivery-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hook-toggle svg {
+    transition: none;
+  }
+}

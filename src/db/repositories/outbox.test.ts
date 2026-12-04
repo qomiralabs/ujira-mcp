@@ -10,6 +10,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, it, vi } from 'vitest';
 
 import type { Database, ProjectContext } from '../database.js';
+import { testWebhookSecret } from '../testing/accounts.js';
 import { insertTenant } from '../testing/admin-tenants.js';
 import { databaseAsServiceRoles } from '../testing/databases.js';
 import { createTestDatabase, roleUrl, type TestDatabase } from '../testing/harness.js';
@@ -185,24 +186,36 @@ describe('the outbox', () => {
 describe('webhook endpoints', () => {
   it('refuses a url that is not https, and a second endpoint on one url', async () => {
     const session = db.tenant(tenant);
-    const input = { secretRef: 'ref', eventTypes: ['payout.held'] };
+    const input = (url: string) => ({
+      id: randomUUID(),
+      url,
+      secret: testWebhookSecret(),
+      eventTypes: ['payout.held'],
+    });
     expect(
       await codeOf(
         session.transaction(async (tx) =>
-          webhookEndpoints.create(tx, { ...input, url: 'http://example.com/hook' }),
+          webhookEndpoints.create(tx, input('http://example.com/hook')),
         ),
       ),
     ).toBe('23514');
-    await session.transaction(async (tx) =>
-      webhookEndpoints.create(tx, { ...input, url: 'https://example.com/hook' }),
+    const first = await session.transaction(async (tx) =>
+      webhookEndpoints.create(tx, input('https://example.com/hook')),
     );
-    expect(
-      await codeOf(
-        session.transaction(async (tx) =>
-          webhookEndpoints.create(tx, { ...input, url: 'https://example.com/hook' }),
-        ),
-      ),
-    ).toBe('23505');
+    const again = session.transaction(async (tx) =>
+      webhookEndpoints.create(tx, input('https://example.com/hook')),
+    );
+    await expect(again).rejects.toMatchObject({
+      code: '23505',
+      constraint: 'webhook_endpoints_live_url',
+    });
+    // Once the first is deleted its URL is free again.
+    expect(await session.transaction(async (tx) => webhookEndpoints.remove(tx, first.id))).toBe(
+      true,
+    );
+    await session.transaction(async (tx) =>
+      webhookEndpoints.create(tx, input('https://example.com/hook')),
+    );
   });
 
   it('refuses an endpoint listening for nothing', async () => {
@@ -211,7 +224,8 @@ describe('webhook endpoints', () => {
         db.tenant(tenant).transaction(async (tx) =>
           webhookEndpoints.create(tx, {
             url: 'https://example.com/hook',
-            secretRef: 'ref',
+            id: randomUUID(),
+            secret: testWebhookSecret(),
             eventTypes: [],
           }),
         ),
@@ -224,7 +238,8 @@ describe('webhook endpoints', () => {
     const endpoint = await session.transaction(async (tx) =>
       webhookEndpoints.create(tx, {
         url: 'https://example.com/hook',
-        secretRef: 'ref',
+        id: randomUUID(),
+        secret: testWebhookSecret(),
         eventTypes: ['payout.held'],
       }),
     );
@@ -251,7 +266,8 @@ describe('webhook endpoints', () => {
         await session.transaction(async (tx) =>
           webhookEndpoints.create(tx, {
             url: `https://example.com/${randomUUID()}`,
-            secretRef: 'ref',
+            id: randomUUID(),
+            secret: testWebhookSecret(),
             eventTypes: ['payout.held'],
           }),
         ),
@@ -299,7 +315,8 @@ describe('webhook deliveries', () => {
       const event = await outbox.append(tx, { eventType: 'payout.held', payload: {} });
       const endpoint = await webhookEndpoints.create(tx, {
         url: `https://example.com/${randomUUID()}`,
-        secretRef: 'ref',
+        id: randomUUID(),
+        secret: testWebhookSecret(),
         eventTypes: ['payout.held'],
       });
       return { eventId: event.id, endpointId: endpoint.id };

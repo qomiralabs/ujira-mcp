@@ -89,24 +89,77 @@ describe('npm run db:migrate', () => {
   it('runs up and down from an empty Postgres with no error', async () => {
     const database = await empty('superuser');
     const env = { UJIRA_DB_TLS: 'off', UJIRA_DB_MIGRATOR_URL: database.url };
+    // The errors before the code, in every run here, so a failure shows what
+    // the run said rather than only that it exited 1.
     const up = capture();
-    expect(await main(['up'], env, up)).toBe(0);
+    const upCode = await main(['up'], env, up);
     expect(up.errors).toEqual([]);
+    expect(upCode).toBe(0);
     expect(up.lines.at(-1)).toMatch(
       new RegExp(String.raw`^db:migrate: up applied ${ALL} migration\(s\) recorded in `),
     );
     expect(await schemaExists(database.url)).toBe(true);
 
     const again = capture();
-    expect(await main(['up'], env, again)).toBe(0);
+    const againCode = await main(['up'], env, again);
+    expect(again.errors).toEqual([]);
+    expect(againCode).toBe(0);
     expect(again.lines.at(-1)).toBe(`db:migrate: nothing to do, ${MIGRATIONS_TABLE} is up to date`);
 
-    // The errors first, so a failing run shows what it said, not only its code.
     const down = capture();
     const code = await main(['down', ALL], env, down);
     expect(down.errors).toEqual([]);
     expect(code).toBe(0);
     expect(await schemaExists(database.url)).toBe(false);
+  });
+
+  it('runs up from empty while another database on the server holds the roles it sets up', async () => {
+    // Roles belong to the server. Another database migrating at the same time,
+    // as the other suites here do and as staging beside production would,
+    // changes the same role rows. A role row being changed in an open
+    // transaction makes a second change wait and then fail with "tuple
+    // concurrently updated", so a migration must not change a role that
+    // already holds what it sets. The other transaction here holds the rows
+    // of every role setting the migrations make, for as long as the run
+    // takes to reach them.
+    const database = await empty('roles-held');
+    const env = { UJIRA_DB_TLS: 'off', UJIRA_DB_MIGRATOR_URL: database.url };
+    const holder = new pg.Client({ connectionString: adminUrl });
+    const watcher = new pg.Client({ connectionString: adminUrl });
+    await holder.connect();
+    await watcher.connect();
+    try {
+      await holder.query('begin');
+      await holder.query('alter role ujira_backup connection limit 3');
+      await holder.query('alter role ujira_backup set default_transaction_read_only = on');
+      await holder.query(`alter role ujira_app set statement_timeout = '5s'`);
+      const up = capture();
+      let settled = false;
+      const run = main(['up'], env, up).finally(() => {
+        settled = true;
+      });
+      // Read through a call: the run sets it from a callback.
+      const running = (): boolean => !settled;
+      // Until the run either waits on a held row or finishes without needing one.
+      for (let waited = 0; running() && waited < 120_000; waited += 100) {
+        const { rows } = await watcher.query<{ n: number }>(
+          `select count(*)::int as n from pg_stat_activity
+            where datname = $1 and wait_event_type = 'Lock'`,
+          [database.name],
+        );
+        if ((rows[0]?.n ?? 0) > 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      await holder.query('commit');
+      const code = await run;
+      expect(up.errors).toEqual([]);
+      expect(code).toBe(0);
+      expect(await schemaExists(database.url)).toBe(true);
+    } finally {
+      await holder.query('rollback').catch(() => undefined);
+      await holder.end();
+      await watcher.end();
+    }
   });
 
   it('runs each file under its own login when a bootstrap URL is given', async () => {
@@ -117,12 +170,14 @@ describe('npm run db:migrate', () => {
       UJIRA_DB_MIGRATOR_URL: roleUrl(roleUrls, 'ujira_migrator', database.name),
     };
     const up = capture();
-    expect(await main(['up'], env, up)).toBe(0);
+    const upCode = await main(['up'], env, up);
     expect(up.errors).toEqual([]);
+    expect(upCode).toBe(0);
     expect(await schemaExists(database.url)).toBe(true);
     const down = capture();
-    expect(await main(['down', ALL], env, down)).toBe(0);
+    const downCode = await main(['down', ALL], env, down);
     expect(down.errors).toEqual([]);
+    expect(downCode).toBe(0);
     expect(await schemaExists(database.url)).toBe(false);
   });
 

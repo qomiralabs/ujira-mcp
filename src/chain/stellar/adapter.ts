@@ -49,6 +49,7 @@ import {
   type SubmitResult,
   type TransactionTransfers,
 } from '../adapter.js';
+import type { ChannelPool } from '../channels.js';
 import { accountTurns, type AccountTurns } from '../turns.js';
 import {
   PAYOUT_STATUS,
@@ -118,6 +119,14 @@ export interface StellarAdapterOptions {
    * account. Without it the adapter keeps turns of its own.
    */
   readonly sponsorTurns?: AccountTurns;
+  /**
+   * Channel accounts the executor's sends go out from, so payouts executing
+   * together do not queue on the executor's sequence number. The executor
+   * still signs as the operation's source; a channel pays only the network
+   * fee. Without a pool, or while it has no channels, the executor is the
+   * source as well.
+   */
+  readonly channels?: ChannelPool;
   /** Milliseconds since the epoch; the server clock unless a test sets one. */
   readonly now?: () => number;
   /** Where the adapter says what the sponsor paid outside any principal's allowance. */
@@ -890,7 +899,14 @@ export class StellarChainAdapter implements ChainAdapter, DigestPublisher {
       o,
       'execute the payout',
       async () => {
-        const sent = await m.execute(executor, id, beforeSend === undefined ? {} : { beforeSend });
+        const sent = await this.onChannel(
+          (source) =>
+            m.execute(executor, id, {
+              ...(beforeSend === undefined ? {} : { beforeSend }),
+              ...(source === undefined ? {} : { source }),
+            }),
+          o.signal,
+        );
         return { txHash: sent.txHash };
       },
       (e) =>
@@ -905,6 +921,15 @@ export class StellarChainAdapter implements ChainAdapter, DigestPublisher {
             )
           : toChainError(e, 'execute the payout'),
     );
+  }
+
+  /** Runs a send of the executor's on a free channel, or from the executor itself without one. */
+  private onChannel<T>(
+    send: (source: TxSigner | undefined) => Promise<T>,
+    signal: AbortSignal,
+  ): Promise<T> {
+    const pool = this.o.channels;
+    return pool === undefined ? send(undefined) : pool.run(send, signal);
   }
 
   async payoutState(contract: string, payoutId: Hex32, o: CallOptions): Promise<ChainPayoutState> {
@@ -989,7 +1014,10 @@ export class StellarChainAdapter implements ChainAdapter, DigestPublisher {
         const before = await this.lapseOf(m, id);
         if (before.kind !== 'lapsed') return before;
         try {
-          const sent = await m.cancel(caller, id);
+          const sent = await this.onChannel(
+            (source) => m.cancel(caller, id, source === undefined ? {} : { source }),
+            o.signal,
+          );
           return { kind: 'cancelled', txHash: sent.txHash };
         } catch (error) {
           if (!(error instanceof ContractRefusedError)) throw error;

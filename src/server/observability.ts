@@ -18,6 +18,7 @@ import {
   HeartbeatWatch,
   type WatchedAccount,
 } from '../worker/alerts.js';
+import type { ChannelHealth } from '../worker/channel-upkeep.js';
 import { Heartbeats } from '../worker/heartbeat.js';
 import { DeepHealth, databaseProbeFromEnv, type HealthReport } from './health.js';
 
@@ -38,6 +39,8 @@ export interface ObservabilityFromEnv {
   readonly log: Log;
   /** Shared with the worker role when one process runs both, so its beats are seen here. */
   readonly heartbeats?: Heartbeats;
+  /** The channel upkeep's record, shared with the worker role in the same way. */
+  readonly channels?: ChannelHealth;
 }
 
 /** The accounts whose XLM pays for UJIRA's own transactions, with their thresholds. */
@@ -67,6 +70,9 @@ export function observabilityFromEnv(o: ObservabilityFromEnv): Observability {
     ...(database.probe === undefined ? {} : { database: database.probe }),
     rpc: (call) => o.wiring.adapter.health(call),
     heartbeats,
+    ...(o.channels === undefined
+      ? {}
+      : { channels: () => o.channels?.state() ?? { status: 'not_configured' } }),
     log: o.log,
   });
   const usdc = { code: 'USDC', issuer: TESTNET_USDC_ISSUER };

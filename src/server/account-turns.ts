@@ -19,11 +19,14 @@ import { accountLocks, LockWaitTimeoutError, type Database } from '../db/index.j
 /**
  * The lock as a Postgres advisory lock, held in a transaction for as long as
  * the work runs. The work does not use the transaction; it only keeps it
- * open.
+ * open. `role` is the login it runs as: the worker holds its locks on its
+ * own pool, so a process without the app login can take them too. The lock
+ * is the same whichever login takes it.
  */
 export function postgresSharedLock(
   db: Database,
   holdMs: number = ACCOUNT_TURN_HOLD_MS,
+  role: 'app' | 'worker' = 'app',
 ): SharedLock {
   return async <T>(key: string, waitMs: number, work: () => Promise<T>): Promise<T> => {
     const run: { started: boolean; finished?: { value: T } } = { started: false };
@@ -34,7 +37,7 @@ export function postgresSharedLock(
         const value = await work();
         run.finished = { value };
         return value;
-      });
+      }, role);
     } catch (error) {
       // The work's own failure is the answer, and so is its success when only
       // the commit after it failed: the lock went with the connection, and

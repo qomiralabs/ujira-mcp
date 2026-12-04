@@ -123,7 +123,9 @@ export interface SendHooks {
    * Runs once the transaction is signed and before it is sent, with the hash
    * it lands under, so a caller can record the send before it can happen. A
    * throw sends nothing, and the call fails UNAVAILABLE with reason
-   * before_send_failed.
+   * before_send_failed. It may run once more with another hash: the network
+   * refused the first send before applying it, for a sequence number another
+   * sender took, so the first hash can never land and the second replaces it.
    */
   readonly beforeSend?: (txHash: Hex32) => Promise<void>;
 }

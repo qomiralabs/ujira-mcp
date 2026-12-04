@@ -56,6 +56,7 @@
     "v1:e2e": "tsx examples/v1-e2e.ts",
     "v1:e2e:db": "scripts/v1-e2e-db.sh",
     "v1:e2e:run": "scripts/v1-e2e-run.sh",
+    "channels:upkeep": "node dist/server/channels-main.js",
     "start": "node dist/server/main.js",
     "start:http": "node dist/mcp/http-main.js",
     "prepack": "npm run build"

@@ -73,6 +73,7 @@ export default defineConfig({
         'src/mcp/http-main.ts',
         'src/server/main.ts',
         'src/server/migrate-main.ts',
+        'src/server/channels-main.ts',
         // The only code that runs in the vitest global setup, in the main
         // process, where the workers' coverage cannot see it. Its behaviour is
         // covered by testing/harness.test.ts against the real container.

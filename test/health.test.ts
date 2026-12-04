@@ -25,6 +25,7 @@ import {
   type HealthReport,
 } from '../src/server/health.js';
 import { observabilityFromEnv } from '../src/server/observability.js';
+import { CHANNEL_UPKEEP_MAX_AGE_MS, ChannelHealth } from '../src/worker/channel-upkeep.js';
 import { Heartbeats, RECONCILE_MAX_AGE_MS, WORKER_MAX_AGE_MS } from '../src/worker/heartbeat.js';
 import { MANDATE } from './fake-rpc.js';
 
@@ -126,6 +127,44 @@ describe('the deep health states', () => {
 
     heartbeats.forget('worker');
     expect((await check.check()).checks.worker.status).toBe('not_configured');
+  });
+
+  it('reports the channel accounts, and is degraded while they are short, low, failing or stale', async () => {
+    let t = 0;
+    const channels = new ChannelHealth(() => t);
+    const { check, lines } = health({ channels: () => channels.state() }, () => t);
+    expect((await check.check()).checks.channels).toEqual({ status: 'not_configured' });
+
+    channels.expect(3);
+    channels.record({ active: 3, low: 0 });
+    let report = await check.check();
+    expect(report.status).toBe('ok');
+    expect(report.checks.channels).toMatchObject({ status: 'ok', desired: 3, active: 3, low: 0 });
+
+    channels.record({ active: 2, low: 1 });
+    report = await check.check();
+    expect(report.status).toBe('degraded');
+    expect(report.checks.channels).toMatchObject({ status: 'low', active: 2, low: 1 });
+    expect(lines.at(-1)).toContain('channels=low');
+
+    channels.record({ active: 0, low: 0, code: 'UNAVAILABLE' });
+    expect((await check.check()).checks.channels).toMatchObject({
+      status: 'failing',
+      code: 'UNAVAILABLE',
+    });
+
+    channels.record({ active: 3, low: 0 });
+    t = CHANNEL_UPKEEP_MAX_AGE_MS + 1;
+    report = await check.check();
+    expect(report.status).toBe('degraded');
+    expect(report.checks.channels.status).toBe('stale');
+  });
+
+  it('reports channels as not configured when this process has none', async () => {
+    const { check } = health();
+    const report = await check.check();
+    expect(report.status).toBe('ok');
+    expect(report.checks.channels).toEqual({ status: 'not_configured' });
   });
 
   it('bounds a probe that never answers', async () => {

@@ -21,6 +21,7 @@ import { DatabaseConfigError, migrateBeforeStart, MigrationStartError } from '..
 import { EngineError } from '../errors.js';
 import { requireRecipientLabels, requireSealer } from '../keys/settings.js';
 import { jsonLog } from '../log.js';
+import { ChannelHealth } from '../worker/channel-upkeep.js';
 import { Heartbeats } from '../worker/heartbeat.js';
 import { startWorker } from '../worker/index.js';
 import { reconcileSweepTask } from '../worker/reconcile-sweep.js';
@@ -30,7 +31,11 @@ import { checkProcessConnectionBudget } from './connection-budget.js';
 import { parseRoles } from './roles.js';
 import { runServer, type RoleHandle } from './run.js';
 import { ListenError, startWeb, WEB_GRACE_MS } from './web.js';
-import { payoutTasksFromEnv, receiptSealTasksFromEnv } from './worker-tasks.js';
+import {
+  channelTasksFromEnv,
+  payoutTasksFromEnv,
+  receiptSealTasksFromEnv,
+} from './worker-tasks.js';
 
 const prefixed = (service: string) =>
   jsonLog({ service, write: (json) => process.stdout.write(`${json}\n`) });
@@ -59,10 +64,12 @@ try {
   // One record for both roles, so the web role's deep health check sees the
   // sweep the worker role runs in this process.
   const heartbeats = new Heartbeats();
+  const channels = new ChannelHealth();
   await runServer({
     roles,
     factories: {
-      web: () => startWeb(process.env, prefixed('ujira-mcp-http'), WEB_GRACE_MS, heartbeats),
+      web: () =>
+        startWeb(process.env, prefixed('ujira-mcp-http'), WEB_GRACE_MS, heartbeats, channels),
       worker: async (): Promise<RoleHandle> => ({
         role: 'worker',
         ...(await startWorker(process.env, workerLog, {
@@ -78,6 +85,7 @@ try {
             ...retentionPruneTasks(db, workerLog, heartbeats),
             ...receiptSealTasksFromEnv(process.env, workerLog, db),
             webhookDispatchTask(db, workerLog),
+            ...channelTasksFromEnv(process.env, workerLog, db, channels),
           ],
           heartbeats,
         })),

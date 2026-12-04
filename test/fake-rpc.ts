@@ -13,7 +13,7 @@ import { Keypair, nativeToScVal, scValToNative, xdr } from '@stellar/stellar-sdk
 import { ContractRefusedError, EngineError } from '../src/errors.js';
 import { address, i128, struct, u64 } from '../src/chain/stellar/codec.js';
 import type {
-  InvokeHooks,
+  InvokeOptions,
   InvokeResult,
   SimulateResult,
   SorobanGateway,
@@ -88,6 +88,16 @@ export class FakeMandateRpc implements SorobanGateway {
   failOnChainOf: string | undefined;
   /** Every call fails as an RPC outage while set, and nothing lands. */
   down = false;
+  /**
+   * Makes the next invoke of this method be refused once for a sequence
+   * number another sender took: announced under one hash, refused before it
+   * applied, then built again and announced under a second.
+   */
+  refuseSequenceOf: string | undefined;
+  /** Makes the next invoke of this method be announced and then never reach the network. */
+  dropOf: string | undefined;
+  /** The channel each invoke went out from, or undefined for the signer itself, in order. */
+  sources: (string | undefined)[] = [];
   private seq = 0;
 
   private outage(): Promise<never> | undefined {
@@ -375,17 +385,28 @@ export class FakeMandateRpc implements SorobanGateway {
     method: string,
     args: readonly xdr.ScVal[],
     signer: TxSigner,
-    hooks: InvokeHooks = {},
+    hooks: InvokeOptions = {},
   ): Promise<InvokeResult> {
     this.calls.push(`invoke:${method}`);
+    this.sources.push(hooks.source?.publicKey);
     await (this.outage() ?? Promise.resolve());
     if (contractId !== MANDATE) throw new EngineError('rpc_unavailable', 'no such contract');
     const decoded = args.map((v) => scValToNative(v) as unknown);
     const refused = this.refusedInSimulation(method, decoded, signer);
     if (refused !== undefined) throw new ContractRefusedError(method, refused);
-    const txHash = this.nextHash();
+    let txHash = this.nextHash();
     // A throw here is the caller's, and nothing is sent.
     if (hooks.beforeSend !== undefined) await hooks.beforeSend(txHash);
+    if (this.refuseSequenceOf === method) {
+      this.refuseSequenceOf = undefined;
+      // Refused before it applied: the network never has this hash.
+      txHash = this.nextHash();
+      if (hooks.beforeSend !== undefined) await hooks.beforeSend(txHash);
+    }
+    if (this.dropOf === method) {
+      this.dropOf = undefined;
+      throw new EngineError('submission_unknown', `send ${method} lost its answer (${txHash})`);
+    }
     if (this.failOnChainOf === method) {
       this.failOnChainOf = undefined;
       this.txs.set(txHash, 'FAILED');

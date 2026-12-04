@@ -588,7 +588,8 @@ export class PayoutWorkflow {
   ): Promise<StepOutcome> {
     let txHash: string;
     // Set inside the hook, so read through an object rather than a narrowed local.
-    const hook = { recorded: false };
+    const hook: { recorded: string | undefined } = { recorded: undefined };
+    const sending = s.legs.filter((leg) => leg.status === 'planned');
     try {
       ({ txHash } = await this.o.chain.executePayout(
         s.mandate.contractAddress,
@@ -597,10 +598,21 @@ export class PayoutWorkflow {
         this.send(job),
         {
           beforeSend: async (hash) => {
-            hook.recorded = await store.apply(job.payoutId, {
-              legs: legsTo(s.legs, 'planned', 'submitted', hash),
-            });
-            if (!hook.recorded) throw new PayoutRetryError('STALE_PAYOUT');
+            // A second hash means the first send was refused before it was
+            // applied and can never land, so the legs move over to the new
+            // one before it goes out, in one write: a retry always looks up
+            // the hash that may still land, on whichever channel it went.
+            const legs =
+              hook.recorded === undefined
+                ? legsTo(sending, 'planned', 'submitted', hash)
+                : sending.flatMap((leg): LegChange[] => [
+                    { legId: leg.id, change: { from: 'submitted', to: 'planned' } },
+                    { legId: leg.id, change: { from: 'planned', to: 'submitted', txHash: hash } },
+                  ]);
+            if (!(await store.apply(job.payoutId, { legs }))) {
+              throw new PayoutRetryError('STALE_PAYOUT');
+            }
+            hook.recorded = hash;
           },
         },
       ));
@@ -624,7 +636,7 @@ export class PayoutWorkflow {
       return outcome;
     }
     // Recorded as sent before the send, unless the adapter offers no hook.
-    const status: LegStatus = hook.recorded ? 'submitted' : 'planned';
+    const status: LegStatus = hook.recorded === undefined ? 'planned' : 'submitted';
     const sent = s.legs.map((leg): PayoutLeg => ({ ...leg, status, txHash }));
     return this.paid(job, store, { ...s, legs: sent }, txHash);
   }

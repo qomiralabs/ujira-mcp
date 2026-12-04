@@ -51,6 +51,7 @@ import { loadHttpSettings } from '../mcp/public.js';
 import { loadFeeSponsorSettings } from '../payouts/fee-sponsorship.js';
 import type { Sealer } from '../keys/sealer.js';
 import { loadTenancyLimits } from '../tenancy/tenancy.js';
+import type { ChannelHealth } from '../worker/channel-upkeep.js';
 import type { Heartbeats } from '../worker/heartbeat.js';
 import { sponsorTurns } from './account-turns.js';
 import { observabilityFromEnv } from './observability.js';
@@ -249,6 +250,7 @@ export async function startWeb(
   log: (line: string) => void,
   graceMs: number = WEB_GRACE_MS,
   heartbeats?: Heartbeats,
+  channels?: ChannelHealth,
 ): Promise<RoleHandle> {
   // First, so a demo asked for on another network stops the server before anything else.
   const withDemo = demoFeatures(env);
@@ -318,6 +320,7 @@ export async function startWeb(
     wiring,
     log,
     ...(heartbeats === undefined ? {} : { heartbeats }),
+    ...(channels === undefined ? {} : { channels }),
   });
   // Before the console, which checks a mandate owner's session with the same
   // sign in service /v1 uses.

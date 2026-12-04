@@ -10,6 +10,7 @@ import {
   BASE_FEE,
   Contract,
   Networks,
+  Operation,
   TransactionBuilder,
   rpc,
   type Transaction,
@@ -38,9 +39,21 @@ export interface InvokeHooks {
   /**
    * Runs once the transaction is signed and before it is sent, with the hash
    * it lands under. A caller that must never lose track of a send records the
-   * hash here; a throw sends nothing.
+   * hash here; a throw sends nothing. It runs a second time, with a new hash,
+   * only when the network refused the first send for a sequence number
+   * another sender took: that one was never applied and never can be.
    */
   readonly beforeSend?: (txHash: string) => Promise<void>;
+}
+
+export interface InvokeOptions extends InvokeHooks {
+  /**
+   * A channel account that stands in as the transaction's source: it pays
+   * the fee and supplies the sequence number, and signs for that alone. The
+   * signer stays the source of the operation, so the contract sees the
+   * signer's authorization and never the channel's.
+   */
+  readonly source?: TxSigner;
 }
 
 export interface SorobanGateway {
@@ -56,13 +69,13 @@ export interface SorobanGateway {
     args: readonly xdr.ScVal[],
     source: string,
   ): Promise<SimulateResult>;
-  /** Simulates, signs with `signer`, sends and waits for the result. */
+  /** Simulates, signs with `signer` and any channel, sends and waits for the result. */
   invoke(
     contractId: string,
     method: string,
     args: readonly xdr.ScVal[],
     signer: TxSigner,
-    hooks?: InvokeHooks,
+    options?: InvokeOptions,
   ): Promise<InvokeResult>;
   /** What the network says about a transaction hash. */
   transaction(hash: string): Promise<TxLookup>;
@@ -134,17 +147,28 @@ export class RpcGateway implements SorobanGateway {
     this.pollMs = options.pollIntervalMs ?? DEFAULT_POLL_MS;
   }
 
+  /** One contract call; `caller`, when set, is the operation's source apart from the transaction's. */
   private build(
     source: Account,
     contractId: string,
     method: string,
     args: readonly xdr.ScVal[],
+    caller?: string,
   ): Transaction {
+    const op =
+      caller === undefined
+        ? new Contract(contractId).call(method, ...args)
+        : Operation.invokeContractFunction({
+            contract: contractId,
+            function: method,
+            args: [...args],
+            source: caller,
+          });
     return new TransactionBuilder(source, {
       fee: INCLUSION_FEE,
       networkPassphrase: this.passphrase,
     })
-      .addOperation(new Contract(contractId).call(method, ...args))
+      .addOperation(op)
       .setTimeout(TX_TIMEOUT_SECONDS)
       .build();
   }
@@ -195,20 +219,54 @@ export class RpcGateway implements SorobanGateway {
     method: string,
     args: readonly xdr.ScVal[],
     signer: TxSigner,
-    hooks: InvokeHooks = {},
+    options: InvokeOptions = {},
   ): Promise<InvokeResult> {
-    const account = await this.rpcCall(
-      () => this.server.getAccount(signer.publicKey),
-      'load the signing account',
-    );
-    const tx = this.build(account, contractId, method, args);
+    const channel = options.source;
+    const payer = channel ?? signer;
+    const caller = channel === undefined ? undefined : signer.publicKey;
+    const load = () =>
+      this.rpcCall(() => this.server.getAccount(payer.publicKey), 'load the signing account');
+    const tx = this.build(await load(), contractId, method, args, caller);
     const sim = await this.simulateRaw(tx, method);
     if (rpc.Api.isSimulationError(sim)) throw refusal(method, sim.error);
-    const prepared = rpc.assembleTransaction(tx, sim).build();
-    signer.sign(prepared);
+    // The footprint and the authorization do not depend on the sequence
+    // number, so a rebuild on a fresh load reuses this simulation.
+    const signed = (unsigned: Transaction): Transaction => {
+      const prepared = rpc.assembleTransaction(unsigned, sim).build();
+      payer.sign(prepared);
+      if (channel !== undefined) signer.sign(prepared);
+      return prepared;
+    };
+    let prepared = signed(tx);
+    let hash = await this.announce(prepared, options);
+    let sent = await this.send(prepared, hash, method);
+    if (isBadSequence(sent)) {
+      // Something outside the channel's turns took the sequence number, such
+      // as a send whose lease ran out and that landed late. The network
+      // refused this one before applying it, so one more on a fresh load is
+      // safe; a second refusal is thrown.
+      prepared = signed(this.build(await load(), contractId, method, args, caller));
+      hash = await this.announce(prepared, options);
+      sent = await this.send(prepared, hash, method);
+    }
+    if (sent !== 'ACCEPTED') {
+      throw new EngineError('tx_failed', `${method} was not accepted (${sent.status}, ${hash})`);
+    }
+    return this.confirm(hash, method);
+  }
+
+  private async announce(prepared: Transaction, hooks: InvokeHooks): Promise<string> {
     const hash = Buffer.from(prepared.hash()).toString('hex');
     if (hooks.beforeSend !== undefined) await hooks.beforeSend(hash);
+    return hash;
+  }
 
+  /** Sends until the network takes it or refuses it; the refusal is returned, not thrown. */
+  private async send(
+    prepared: Transaction,
+    hash: string,
+    method: string,
+  ): Promise<'ACCEPTED' | rpc.Api.SendTransactionResponse> {
     for (let attempt = 1; ; attempt++) {
       const sent = await this.rpcCall(
         () => this.server.sendTransaction(prepared),
@@ -220,14 +278,13 @@ export class RpcGateway implements SorobanGateway {
           cause: error,
         });
       });
-      if (sent.status === 'PENDING' || sent.status === 'DUPLICATE') break;
+      if (sent.status === 'PENDING' || sent.status === 'DUPLICATE') return 'ACCEPTED';
       if (sent.status === 'TRY_AGAIN_LATER' && attempt < SEND_ATTEMPTS) {
         await sleep(this.pollMs * attempt);
         continue;
       }
-      throw new EngineError('tx_failed', `${method} was not accepted (${sent.status}, ${hash})`);
+      return sent;
     }
-    return this.confirm(hash, method);
   }
 
   private async confirm(hash: string, method: string): Promise<InvokeResult> {
@@ -266,6 +323,11 @@ export function contractCodeInEvents(events: readonly { toJson(): unknown }[]): 
     if (match?.[1] !== undefined) return Number(match[1]);
   }
   return undefined;
+}
+
+/** The network refused the send because its sequence number was already used. */
+function isBadSequence(sent: 'ACCEPTED' | rpc.Api.SendTransactionResponse): boolean {
+  return sent !== 'ACCEPTED' && sent.errorResult?.result.type === 'txBadSeq';
 }
 
 function errorName(error: unknown): string {

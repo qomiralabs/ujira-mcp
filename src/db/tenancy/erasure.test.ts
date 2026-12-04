@@ -75,13 +75,14 @@ const foreign = (): readonly Rows[] => [b.first, b.second, a.second];
 
 async function stateOf(recipientId: string) {
   const found = await admin.query<{
-    label: string;
+    label: string | null;
+    sealed: string | null;
     status: string;
     erased_at: Date | null;
     emails: string;
     methods: string;
   }>(
-    `select r.label, r.status, r.erased_at,
+    `select r.label, encode(r.label_ciphertext, 'hex') as sealed, r.status, r.erased_at,
             (select count(*) from ujira.recipient_pii p where p.recipient_id = r.id)::text as emails,
             (select count(*) from ujira.payout_methods m where m.recipient_id = r.id)::text as methods
        from ujira.recipients r where r.id = $1`,
@@ -118,12 +119,9 @@ const cases: Record<string, () => Promise<void>> = {
       );
       expect(outcome).toEqual({ kind: 'not_found' });
       expect(await stateOf(other.recipientId)).toEqual(before);
-      expect(before).toMatchObject({
-        label: 'Ada',
-        status: 'active',
-        erased_at: null,
-        emails: '1',
-      });
+      expect(before).toMatchObject({ status: 'active', erased_at: null, emails: '1' });
+      // The label is sealed, and the same ciphertext is still there.
+      expect(before?.sealed).toMatch(/^[0-9a-f]{34,}$/);
     }
     const ledger = await admin.query<{ principal_id: string; project_id: string }>(
       'select principal_id, project_id from ujira.recipient_erasures where recipient_id = any($1)',

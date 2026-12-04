@@ -135,8 +135,7 @@ async function begin(client: pg.Client, readOnly: boolean): Promise<void> {
 
 // An erased recipient holds the erasure marker in the plain column and nothing
 // sealed, by design, and never changes again, so it is never pending.
-const PENDING =
-  '(erased_at is null and (label is not null or label_key_version <> $1::bigint))';
+const PENDING = '(erased_at is null and (label is not null or label_key_version <> $1::bigint))';
 
 async function pendingCount(client: pg.Client, version: number): Promise<number> {
   await begin(client, true);

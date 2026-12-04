@@ -372,7 +372,12 @@ describe('roles on Postgres', () => {
       as(owner, org.first)('PATCH', `/v1/members/${other.memberId}`, { role: 'admin' }),
       as(other, org.first)('PATCH', `/v1/members/${owner.memberId}`, { role: 'admin' }),
     ]);
-    expect(answers.map((a) => a.status).sort()).toEqual([200, 409]);
+    // The loser is refused either way: by the trigger when both read the other
+    // as an owner, or as no longer an owner itself when the winner committed
+    // before its transaction read.
+    const statuses = answers.map((a) => a.status).sort();
+    expect(statuses[0]).toBe(200);
+    expect([403, 409]).toContain(statuses[1]);
     const owners = {
       rows: await ownerQuery<{ count: string }>(
         database,

@@ -36,6 +36,16 @@ env:
   # The server and the console are checked on the Node line the image runs
   # (node:22-slim), at an exact release so a new one cannot change a result.
   NODE_VERSION: 22.23.5
+  # age is BSD 3-Clause licensed. Bump the version and its hash together, and
+  # only to a release at least 14 days old, in backup.yml too. The hash is the
+  # one GitHub lists for the release asset.
+  AGE_VERSION: 1.3.2
+  AGE_SHA256: cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10
+  # The local S3 compatible server the backup test writes to. MinIO no longer
+  # publishes images or binaries, so this is Chainguard's build of it, pinned
+  # by digest (the multi platform index of chainguard/minio:latest on
+  # 2026-12-03). It only ever holds throwaway test objects on loopback.
+  BACKUP_S3_IMAGE: chainguard/minio@sha256:33c0bd052ced5ed23feb802e08c43dc241129ceeccec4182be87fdfb7cccfcf7
 
 jobs:
   # Repository checks that need no tools beyond the runner's shell.
@@ -74,6 +84,12 @@ jobs:
         run: |
           scripts/check-db-suites.test.sh
           scripts/check-test-output.test.sh
+
+      # The nightly backup's incident issue: opened, commented on and closed
+      # as it should be, against a stand in for gh.
+      - name: Test the backup incident issue
+        if: ${{ !cancelled() }}
+        run: scripts/backup-incident.test.sh
 
   # Scans the whole history, not only the change, so it checks out every
   # commit. A key that was committed and later deleted, or added in a merge
@@ -273,6 +289,87 @@ jobs:
       - name: Stop the test Postgres
         if: ${{ always() }}
         run: docker rm --force rehearsal-db >/dev/null || true
+
+  # The nightly backup end to end, as .github/workflows/backup.yml runs it,
+  # against a throwaway Postgres migrated the way Render's is and a local S3
+  # compatible server: it refuses a login with more than read rights and a
+  # table that would hide rows, then dumps, encrypts, uploads, lists and
+  # prunes, and the stored object is checked by its checksum and decrypted.
+  # scripts/db-backup.test.sh holds the checks, so they run the same on a
+  # laptop. The passwords below guard loopback servers thrown away with the
+  # runner.
+  backups:
+    name: backups
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash --noprofile --norc -euo pipefail {0}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Install
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Install age
+        run: |
+          tarball="${RUNNER_TEMP}/age.tar.gz"
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 20 --max-time 180 -o "$tarball" "https://github.com/FiloSottile/age/releases/download/v${AGE_VERSION}/age-v${AGE_VERSION}-linux-amd64.tar.gz"
+          echo "${AGE_SHA256}  $tarball" | sha256sum --check --strict
+          mkdir -p "${RUNNER_TEMP}/age"
+          tar -xzf "$tarball" -C "${RUNNER_TEMP}/age" --strip-components=1 age/age age/age-keygen
+          rm "$tarball"
+          version=$("${RUNNER_TEMP}/age/age" --version)
+          [ "$version" = "v${AGE_VERSION}" ] || { echo "age is $version, not v${AGE_VERSION}" >&2; exit 1; }
+          echo "${RUNNER_TEMP}/age" >> "$GITHUB_PATH"
+
+      - name: Start the test Postgres and S3 server
+        run: |
+          image=$(node --input-type=module --eval \
+            "import { POSTGRES_IMAGE } from './src/db/testing/image.ts'; console.log(POSTGRES_IMAGE);")
+          [ -n "$image" ] || { echo "no POSTGRES_IMAGE in src/db/testing/image.ts" >&2; exit 1; }
+          for pulled in "$image" "$BACKUP_S3_IMAGE"; do
+            for attempt in 1 2 3 4 5; do
+              docker pull --quiet "$pulled" && break
+              [ "$attempt" -lt 5 ] || exit 1
+              sleep 10
+            done
+          done
+          docker run --detach --name backup-db --publish 127.0.0.1:5432:5432 \
+            --env POSTGRES_PASSWORD=backup-test-not-secret "$image" >/dev/null
+          docker run --detach --name backup-s3 --publish 127.0.0.1:9000:9000 \
+            --env MINIO_ROOT_USER=backup-test --env MINIO_ROOT_PASSWORD=backup-test-not-secret \
+            --tmpfs /data:rw,mode=1777 "$BACKUP_S3_IMAGE" server /data >/dev/null
+          for attempt in $(seq 1 60); do
+            docker exec backup-db pg_isready --host 127.0.0.1 --username postgres --quiet && break
+            [ "$attempt" -lt 60 ] || { docker logs backup-db; exit 1; }
+            sleep 1
+          done
+
+      - name: Back up, and check what was stored
+        env:
+          UJIRA_BACKUP_TEST_ADMIN_URL: postgresql://postgres:backup-test-not-secret@127.0.0.1:5432/postgres
+          BACKUP_S3_ENDPOINT: http://127.0.0.1:9000
+          R2_ACCESS_KEY_ID: backup-test
+          R2_SECRET_ACCESS_KEY: backup-test-not-secret
+        run: scripts/db-backup.test.sh
+
+      - name: Show the S3 server's log
+        if: ${{ failure() }}
+        run: docker logs backup-s3 2>&1 | tail -n 50
+
+      - name: Stop the test servers
+        if: ${{ always() }}
+        run: docker rm --force backup-db backup-s3 >/dev/null || true
 
   # The MCP server, the payout engine and the console API. The install is the
   # lockfile exactly, with no install scripts, the same way the image builds.

@@ -553,7 +553,7 @@ describe('grants on ujira', () => {
 });
 
 describe('roles', () => {
-  it('creates exactly the owner, the logins, the definer roles and the retention role', async () => {
+  it('creates exactly the owner, the logins, the definer roles, the retention role and the backup login', async () => {
     const roles = await client.query<{
       rolname: string;
       rolsuper: boolean;
@@ -567,6 +567,7 @@ describe('roles', () => {
     );
     expect(roles.rows.map((role) => role.rolname)).toEqual([
       'ujira_app',
+      'ujira_backup',
       'ujira_fn_audit',
       'ujira_fn_caps',
       'ujira_fn_console',
@@ -584,9 +585,16 @@ describe('roles', () => {
       'ujira_retention',
       'ujira_worker',
     ]);
-    // Only the logins a service connects with may log in. The rest hold rights
-    // that code borrows through a function they own, never a connection.
-    const logins = new Set(['ujira_app', 'ujira_migrator', 'ujira_reader', 'ujira_worker']);
+    // Only the logins a service or the backup job connects with may log in.
+    // The rest hold rights that code borrows through a function they own,
+    // never a connection.
+    const logins = new Set([
+      'ujira_app',
+      'ujira_backup',
+      'ujira_migrator',
+      'ujira_reader',
+      'ujira_worker',
+    ]);
     for (const role of roles.rows) {
       expect(role.rolsuper, role.rolname).toBe(false);
       expect(role.rolbypassrls, role.rolname).toBe(false);

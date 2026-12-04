@@ -1,0 +1,117 @@
+name: Backup
+
+# Each night, an encrypted copy of the product database goes to the off site
+# bucket (Cloudflare R2), and copies older than 30 days are deleted.
+# scripts/db-backup.sh holds the steps and docs/runbooks/backups.md the setup:
+# the secrets of the `backups` environment, the age keys and how to run it by
+# hand. A backup that does not succeed opens or comments on an issue labelled
+# incident, and the next one that succeeds closes it. Scheduled runs come from
+# the default branch only.
+on:
+  schedule:
+    # 03:17 UTC, in the quiet hours and off the hour when scheduled runs queue up.
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One backup at a time, and a run in progress is never cancelled.
+concurrency:
+  group: backup
+  cancel-in-progress: false
+
+env:
+  # The Node line the image runs, at an exact release, as in ci.yml.
+  NODE_VERSION: 22.23.5
+  # age is BSD 3-Clause licensed. Bump the version and its hash together, and
+  # only to a release at least 14 days old. The hash is the one GitHub lists
+  # for the release asset.
+  AGE_VERSION: 1.3.2
+  AGE_SHA256: cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10
+
+jobs:
+  # Holds the database and bucket secrets, and only a read token for the code.
+  backup:
+    name: backup
+    runs-on: ubuntu-24.04
+    environment: backups
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash --noprofile --norc -euo pipefail {0}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Install age
+        run: |
+          tarball="${RUNNER_TEMP}/age.tar.gz"
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 20 --max-time 180 -o "$tarball" "https://github.com/FiloSottile/age/releases/download/v${AGE_VERSION}/age-v${AGE_VERSION}-linux-amd64.tar.gz"
+          echo "${AGE_SHA256}  $tarball" | sha256sum --check --strict
+          mkdir -p "${RUNNER_TEMP}/age"
+          tar -xzf "$tarball" -C "${RUNNER_TEMP}/age" --strip-components=1 age/age
+          rm "$tarball"
+          version=$("${RUNNER_TEMP}/age/age" --version)
+          [ "$version" = "v${AGE_VERSION}" ] || { echo "age is $version, not v${AGE_VERSION}" >&2; exit 1; }
+          echo "${RUNNER_TEMP}/age" >> "$GITHUB_PATH"
+
+      # pg_dump runs from the pinned Postgres image. Pulling it here, with
+      # retries, makes a registry hiccup read as one failed pull.
+      - name: Pull the Postgres client image
+        run: |
+          image=$(node --input-type=module --eval \
+            "import { POSTGRES_IMAGE } from './src/db/testing/image.ts'; console.log(POSTGRES_IMAGE);")
+          [ -n "$image" ] || { echo "no POSTGRES_IMAGE in src/db/testing/image.ts" >&2; exit 1; }
+          for attempt in 1 2 3 4 5; do
+            docker pull --quiet "$image" && break
+            [ "$attempt" -lt 5 ] || exit 1
+            sleep 10
+          done
+
+      - name: Back up the database
+        env:
+          BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+          BACKUP_AGE_RECIPIENT: ${{ secrets.BACKUP_AGE_RECIPIENT }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: scripts/db-backup.sh
+
+  # Holds only the token that writes the incident issue, and no secret.
+  report:
+    name: report
+    needs: backup
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    defaults:
+      run:
+        shell: bash --noprofile --norc -euo pipefail {0}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/backup-incident.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Keep the incident issue in step
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.backup.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: scripts/backup-incident.sh "$RESULT" "$RUN_URL"

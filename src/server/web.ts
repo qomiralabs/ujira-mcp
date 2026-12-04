@@ -45,6 +45,7 @@ import { loadFeeSponsorSettings } from '../payouts/fee-sponsorship.js';
 import type { Sealer } from '../keys/sealer.js';
 import { loadTenancyLimits } from '../tenancy/tenancy.js';
 import type { Heartbeats } from '../worker/heartbeat.js';
+import { sponsorTurns } from './account-turns.js';
 import { observabilityFromEnv } from './observability.js';
 import type { RoleHandle } from './run.js';
 import { postgresStores } from './stores.js';
@@ -278,6 +279,7 @@ export async function startWeb(
     : undefined;
   const wiring = createEngine(settings, {
     log,
+    sponsorTurns: sponsorTurns(db),
     ...(demo === undefined ? {} : { extraRails: (mandate) => demo.rails(mandate) }),
     ...(stores === undefined ? {} : { receipts: (adapter) => stores.receipts(adapter) }),
   });

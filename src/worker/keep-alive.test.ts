@@ -96,11 +96,15 @@ class FakeKeeper implements EntryKeeper {
     return Promise.resolve({ txHash: this.hash() });
   }
 
+  /** Set when another sender from the payer's account restores them first. */
+  restoredElsewhere = false;
+
   restore(ids: readonly string[]) {
     this.take();
-    this.sent.push({ action: 'restore', ids: [...ids] });
     for (const id of ids)
       Object.assign(this.row(id), { state: 'live', ledgersLeft: MIN_PERSISTENT_TTL });
+    if (this.restoredElsewhere) return Promise.resolve({ txHash: null });
+    this.sent.push({ action: 'restore', ids: [...ids] });
     return Promise.resolve({ txHash: this.hash() });
   }
 }
@@ -187,6 +191,25 @@ describe('MandateKeepAlive', () => {
       ['extend', [`${M1}:instance`, `${M1}:code`, `${M1}:balance`, `${M1}:allowed`, `${M1}:daily`]],
     ]);
     expect(run).toMatchObject({ archived: 2, restored: 2, extended: 5 });
+    expect(keepAlive.warningsFor(M1)).toEqual([]);
+  });
+
+  it('sends no restore for entries another sender restored first, and still extends them', async () => {
+    const { keeper, lines, keepAlive } = world({
+      settings: { ...settings, maxTransactionsPerRun: 1 },
+    });
+    demo(keeper);
+    keeper.restoredElsewhere = true;
+
+    const run = await keepAlive.runOnce();
+
+    // The restore cost no transaction, so the one the run may send is the extension.
+    expect(keeper.sent.map((s) => s.action)).toEqual(['extend']);
+    expect(run).toMatchObject({ archived: 2, restored: 2, extended: 5, deferred: 0 });
+    expect(run.transactions).toHaveLength(1);
+    expect(lines).toContain(
+      `event=mandate_entry_already_restored contract=${M1} kinds=allowed,daily count=2`,
+    );
     expect(keepAlive.warningsFor(M1)).toEqual([]);
   });
 

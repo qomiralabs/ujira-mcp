@@ -109,6 +109,28 @@ export class RestoreNeededError extends ChainError {
   }
 }
 
+/**
+ * The network refused the transaction before applying it, so no fee was
+ * taken. `result` is the network's code, such as txBadSeq, which tells a
+ * sender whether building again on a fresh account can help.
+ */
+export class TxRejectedError extends ChainError {
+  readonly result: string;
+
+  constructor(result: string) {
+    super('TX_FAILED', `The network did not accept the transaction (${result})`, {
+      reason: 'tx_rejected',
+    });
+    this.name = 'TxRejectedError';
+    this.result = result;
+  }
+}
+
+/** Another transaction from the same source took the sequence number first. */
+export function isBadSequence(error: unknown): boolean {
+  return error instanceof TxRejectedError && error.result === 'txBadSeq';
+}
+
 /** A Horizon decimal amount as minor units, with integer math only. */
 export function decimalToMinor(value: string, decimals = 7): bigint {
   const match = /^(\d+)(?:\.(\d+))?$/.exec(value);
@@ -311,12 +333,7 @@ export class StellarNetwork implements StellarNetworkPort {
         await sleep((this.o.pollIntervalMs ?? 1_500) * attempt);
         continue;
       }
-      const result = sent.errorResult?.result.type ?? sent.status;
-      throw fail(
-        'TX_FAILED',
-        'tx_rejected',
-        `The network did not accept the transaction (${result})`,
-      );
+      throw new TxRejectedError(sent.errorResult?.result.type ?? sent.status);
     }
     return this.confirm(hash);
   }

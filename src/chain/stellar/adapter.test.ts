@@ -566,7 +566,6 @@ describe('signing requests', () => {
     const methods = Object.getOwnPropertyNames(StellarChainAdapter.prototype);
     expect(methods.filter((name) => /sponsor|bump/i.test(name))).toEqual([
       'prepareSponsored',
-      'sponsorTurn',
       'sponsorSend',
       'bump',
     ]);

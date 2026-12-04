@@ -28,6 +28,7 @@ import {
   TESTNET_USDC_CONTRACT,
   TESTNET_USDC_ISSUER,
 } from './chain/stellar/testnet.js';
+import { accountTurns, type AccountTurns } from './chain/turns.js';
 import { PayoutEngine } from './engine/engine.js';
 import { EngineError } from './errors.js';
 import { accountAddress, contractAddress, hex32, type Hex32 } from './ids.js';
@@ -221,6 +222,8 @@ export interface Wiring {
   readonly network: StellarNetworkPort;
   /** Makes, funds and signs with the per project agent keys. */
   readonly agentAccounts: AgentAccounts;
+  /** Turns on the fee sponsor's account; anything else in the process that sends from it takes these. */
+  readonly sponsorTurns: AccountTurns;
 }
 
 /**
@@ -238,6 +241,8 @@ export function createEngine(
     log?: Log;
     /** Builds the receipt log, when it is not the file: the server passes the Postgres one. */
     receipts?: (adapter: StellarChainAdapter) => ReceiptStore;
+    /** Turns on the fee sponsor's account; the server passes ones that hold across instances. */
+    sponsorTurns?: AccountTurns;
   } = {},
 ): Wiring {
   if (settings.store === 'postgres' && options.receipts === undefined) {
@@ -256,11 +261,13 @@ export function createEngine(
       horizonUrl: TESTNET_HORIZON_URL,
       friendbotUrl: TESTNET_FRIENDBOT_URL,
     });
+  const sponsorTurns = options.sponsorTurns ?? accountTurns();
   const adapter = new StellarChainAdapter({
     gateway,
     chain: network,
     factory: TESTNET_FACTORY,
     asset: { code: 'USDC', issuer: TESTNET_USDC_ISSUER, contract: TESTNET_USDC_CONTRACT },
+    sponsorTurns,
     ...(settings.feeSponsor === undefined ? {} : { feeSponsor: settings.feeSponsor }),
     ...(options.log === undefined ? {} : { log: options.log }),
   });
@@ -280,5 +287,5 @@ export function createEngine(
     ...(options.log === undefined ? {} : { log: options.log }),
   });
   const agentAccounts = new StellarAgentAccounts({ network: adapter.network, chain: network });
-  return { engine, mandate, adapter, gateway, receipts, network, agentAccounts };
+  return { engine, mandate, adapter, gateway, receipts, network, agentAccounts, sponsorTurns };
 }

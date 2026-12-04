@@ -46,6 +46,7 @@ import {
   type SubmitResult,
   type TransactionTransfers,
 } from '../adapter.js';
+import { accountTurns, type AccountTurns } from '../turns.js';
 import {
   PAYOUT_STATUS,
   type MandateConfigView,
@@ -58,6 +59,7 @@ import { address, bytes32, encodeAllowEntries, i128, nativeOf } from './codec.js
 import type { SorobanGateway } from './gateway.js';
 import { MandateClient } from './mandate-client.js';
 import { RestoreNeededError, type StellarNetworkPort, type Submitted } from './network.js';
+import { sendOwn } from './source-send.js';
 import {
   MAX_ALLOW_ENTRIES,
   SIGN_WINDOW_SECONDS,
@@ -102,6 +104,13 @@ export interface StellarAdapterOptions {
    * the fee was reserved against the budget.
    */
   readonly feeSponsor?: TxSigner;
+  /**
+   * Turns on the sponsor's account for the transactions it sends as their
+   * source. Share one with everything else in the process that sends from
+   * the sponsor, and give it a lock across processes when several share the
+   * account. Without it the adapter keeps turns of its own.
+   */
+  readonly sponsorTurns?: AccountTurns;
   /** Milliseconds since the epoch; the server clock unless a test sets one. */
   readonly now?: () => number;
   /** Where the adapter says what the sponsor paid outside any principal's allowance. */
@@ -181,8 +190,6 @@ export const SHARED_RENEW_BELOW_LEDGERS = 31 * LEDGERS_PER_DAY;
 // A week past that, so the sponsor pays for it about once a week rather than
 // on the first transaction of every day.
 export const SHARED_RENEW_TO_LEDGERS = 38 * LEDGERS_PER_DAY;
-/** Above the base fee, so a busy network still takes the renewal. */
-const RENEWAL_INCLUSION_FEE = String(Number(BASE_FEE) * 100);
 
 /** Contract instances and the Wasm they run, the entries the contracts extend on their own. */
 function isSharedKey(key: xdr.LedgerKey): boolean {
@@ -274,7 +281,7 @@ export class StellarChainAdapter implements ChainAdapter {
   readonly passphrase: string;
   private readonly o: StellarAdapterOptions;
   private readonly now: () => number;
-  private sponsorQueue: Promise<void> = Promise.resolve();
+  private readonly turns: AccountTurns;
   /** Counts the sponsor's own sends, so a prepare can tell one landed while it simulated. */
   private sharedSends = 0;
 
@@ -283,6 +290,7 @@ export class StellarChainAdapter implements ChainAdapter {
     this.network = options.network ?? 'stellar:testnet';
     this.passphrase = PASSPHRASES[this.network];
     this.now = options.now ?? Date.now;
+    this.turns = options.sponsorTurns ?? accountTurns();
   }
 
   /**
@@ -495,7 +503,7 @@ export class StellarChainAdapter implements ChainAdapter {
           plan.args(signer),
           this.passphrase,
         );
-        const prepared = await this.prepareSponsored(tx);
+        const prepared = await this.prepareSponsored(tx, o.signal);
         return {
           network: this.network,
           xdr: prepared.toXdr(),
@@ -515,9 +523,10 @@ export class StellarChainAdapter implements ChainAdapter {
    * the principal pays its own fee, rent and restores included, as any
    * Soroban caller does, so the first simulation is the answer.
    */
-  private async prepareSponsored(tx: Transaction): Promise<Transaction> {
+  private async prepareSponsored(tx: Transaction, signal: AbortSignal): Promise<Transaction> {
     const chain = this.o.chain;
-    if (this.o.feeSponsor === undefined || chain.ledgerEntries === undefined) {
+    const sponsor = this.o.feeSponsor;
+    if (sponsor === undefined || chain.ledgerEntries === undefined) {
       return chain.prepare(tx);
     }
     let seen = this.sharedSends;
@@ -529,12 +538,12 @@ export class StellarChainAdapter implements ChainAdapter {
       if (shared.length === 0) throw error;
       // Re-simulated even when another prepare got there first; if the
       // principal's own entries still need a restore, that answer stands.
-      await this.keepShared(shared);
+      await this.keepShared(shared, sponsor, signal);
       seen = this.sharedSends;
       prepared = await chain.prepare(tx);
     }
     const { keys, restoresShared } = sharedKeysOf(prepared);
-    const kept = await this.keepShared(keys);
+    const kept = await this.keepShared(keys, sponsor, signal);
     // The simulation priced the rent or the restore into the resource fee.
     // Once the sponsor has paid it, here or in a prepare running alongside
     // this one, the call is simulated again without it.
@@ -563,85 +572,85 @@ export class StellarChainAdapter implements ChainAdapter {
    *
    * None of it is counted against a principal: it is rent for what every
    * principal shares, and once paid it is not due again for a week, so no
-   * caller can make the sponsor pay it twice. Prepares running together take
-   * turns and each reads again on its turn, so the one that comes second
-   * finds the work done and sends nothing.
+   * caller can make the sponsor pay it twice. Prepares running together, in
+   * this process or another sharing the sponsor, take turns and each reads
+   * again on its turn, so the one that comes second finds the work done and
+   * sends nothing.
    */
-  private async keepShared(keys: readonly xdr.LedgerKey[]): Promise<boolean> {
+  private async keepShared(
+    keys: readonly xdr.LedgerKey[],
+    sponsor: TxSigner,
+    signal: AbortSignal,
+  ): Promise<boolean> {
     if (keys.length === 0) return false;
     const first = await this.sharedState(keys);
     if (first.archived.length === 0 && first.lapsing.length === 0) return false;
-    await this.sponsorTurn(async () => {
-      let state = await this.sharedState(keys);
-      if (state.archived.length > 0) {
-        const sent = await this.sponsorSend(
-          Operation.restoreFootprint({}),
-          new SorobanDataBuilder().setReadWrite(state.archived).build(),
-          'Restoring archived shared contract entries',
-          'shared_restore_failed',
-        );
-        this.o.log?.(
-          logLine('shared_entries_restored', {
-            count: state.archived.length,
-            feeStroops: sent.feeCharged,
-            txHash: sent.hash,
-          }),
-        );
-        // A restored entry comes back with the network's minimum time to
-        // live, which may still be under the line.
-        state = await this.sharedState(keys);
-      }
-      if (state.lapsing.length > 0) {
-        const sent = await this.sponsorSend(
-          Operation.extendFootprintTtl({ extendTo: SHARED_RENEW_TO_LEDGERS }),
-          new SorobanDataBuilder().setReadOnly(state.lapsing).build(),
-          'Renewing shared contract entries',
-          'shared_renewal_failed',
-        );
-        this.o.log?.(
-          logLine('shared_entries_renewed', {
-            count: state.lapsing.length,
-            ledgers: SHARED_RENEW_TO_LEDGERS,
-            feeStroops: sent.feeCharged,
-            txHash: sent.hash,
-          }),
-        );
-      }
-    });
+    // Each send builds on the sponsor's sequence number, so two at once would
+    // have one refused. A fee bump takes no turn: the network never reads or
+    // moves its fee source's sequence number.
+    await this.turns.run(
+      sponsor.publicKey,
+      async () => {
+        let state = await this.sharedState(keys);
+        if (state.archived.length > 0) {
+          const sent = await this.sponsorSend(
+            sponsor,
+            Operation.restoreFootprint({}),
+            new SorobanDataBuilder().setReadWrite(state.archived).build(),
+            'Restoring archived shared contract entries',
+            'shared_restore_failed',
+          );
+          this.o.log?.(
+            logLine('shared_entries_restored', {
+              count: state.archived.length,
+              feeStroops: sent.feeCharged,
+              txHash: sent.hash,
+            }),
+          );
+          // A restored entry comes back with the network's minimum time to
+          // live, which may still be under the line.
+          state = await this.sharedState(keys);
+        }
+        if (state.lapsing.length > 0) {
+          const sent = await this.sponsorSend(
+            sponsor,
+            Operation.extendFootprintTtl({ extendTo: SHARED_RENEW_TO_LEDGERS }),
+            new SorobanDataBuilder().setReadOnly(state.lapsing).build(),
+            'Renewing shared contract entries',
+            'shared_renewal_failed',
+          );
+          this.o.log?.(
+            logLine('shared_entries_renewed', {
+              count: state.lapsing.length,
+              ledgers: SHARED_RENEW_TO_LEDGERS,
+              feeStroops: sent.feeCharged,
+              txHash: sent.hash,
+            }),
+          );
+        }
+      },
+      signal,
+    );
     return true;
   }
 
-  /**
-   * One sponsor send at a time: each one builds on the sponsor's sequence
-   * number, so two at once would have one refused.
-   */
-  private sponsorTurn(work: () => Promise<void>): Promise<void> {
-    const turn = this.sponsorQueue.then(work);
-    this.sponsorQueue = turn.catch(() => undefined);
-    return turn;
-  }
-
-  /** A transaction of the sponsor's own, paid by it as the source. */
+  /** A transaction of the sponsor's own, paid by it as the source, sent on its turn. */
   private async sponsorSend(
+    sponsor: TxSigner,
     op: xdr.Operation,
     data: xdr.SorobanTransactionData,
     what: string,
     reason: string,
   ): Promise<Submitted> {
-    const sponsor = this.o.feeSponsor;
-    if (sponsor === undefined) throw new ChainError('UNAVAILABLE', `${what} needs a fee sponsor`);
-    const chain = this.o.chain;
-    const tx = new TransactionBuilder(await chain.loadAccount(sponsor.publicKey), {
-      fee: RENEWAL_INCLUSION_FEE,
-      networkPassphrase: this.passphrase,
-    })
-      .addOperation(op)
-      .setSorobanData(data)
-      .setTimeout(SIGN_WINDOW_SECONDS)
-      .build();
-    const ready = await chain.prepare(tx);
-    sponsor.sign(ready);
-    const sent = await chain.submit(ready);
+    const sent = await sendOwn(this.o.chain, sponsor, {
+      op,
+      data,
+      passphrase: this.passphrase,
+      timeoutSeconds: SIGN_WINDOW_SECONDS,
+      onStaleSequence: () => {
+        this.o.log?.(logLine('fee_sponsor_sequence_retry', { reason }));
+      },
+    });
     if (sent.status !== 'SUCCESS') {
       throw new ChainError(
         'TX_FAILED',

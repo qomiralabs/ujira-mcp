@@ -231,6 +231,8 @@ describe('StellarEntryKeeper.extend and restore', () => {
 
   it('restores with a read write footprint', async () => {
     const net = new FakeNetwork();
+    // Archived, as testnet answers it.
+    net.put(xdr.LedgerKey.fromXdr(TESTNET_KEYS.allowed, 'base64'), 0);
     const keeper = new StellarEntryKeeper({ network: net });
     await keeper.restore([TESTNET_KEYS.allowed], payer, o());
     const tx = net.prepared[0];

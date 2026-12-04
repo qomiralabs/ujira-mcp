@@ -55,6 +55,8 @@ export const TENANT_REPOSITORIES: Repositories = Object.assign(
 
 // Repositories that run under no tenant context, keyed module#export.
 export const OUTSIDE_TENANCY: Readonly<Record<string, string>> = {
+  'account-locks#accountLocks':
+    'a transaction level advisory lock in db.unscoped(), keyed by a chain account; it reads and writes no table',
   'entry-points#entryPoints':
     'runs in db.unscoped() before a tenant exists: creating a principal, and finding the tenant a key belongs to',
   'embed-sessions#embedTokens':
@@ -90,6 +92,7 @@ export const OUTSIDE_TENANCY: Readonly<Record<string, string>> = {
 // Exports that are not repositories: row mappers, page helpers, errors and
 // constants with functions in them. Keyed module#export.
 export const NOT_REPOSITORIES: Readonly<Record<string, string>> = {
+  'account-locks#LockWaitTimeoutError': 'an error class',
   'audit#AuditScopeError': 'an error class',
   'newest-first#newerThan': 'a page condition, run inside a repository query',
   'newest-first#olderThan': 'a page condition, run inside a repository query',

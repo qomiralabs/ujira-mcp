@@ -9,6 +9,7 @@ import { StellarChainAdapter } from '../chain/stellar/adapter.js';
 import { signerFromEnv } from '../chain/stellar/keys.js';
 import { TESTNET_FACTORY } from '../chain/stellar/testnet.js';
 import { StellarEntryKeeper } from '../chain/stellar/ttl.js';
+import type { AccountTurns } from '../chain/turns.js';
 import type { Settings, Wiring } from '../config.js';
 import type { ExtraRoutes } from '../mcp/http.js';
 import type { HttpSettings } from '../mcp/public.js';
@@ -61,6 +62,7 @@ function keepAliveFrom(
   registry: RegistryStore,
   adapter: StellarChainAdapter,
   chain: StellarConsoleChain,
+  turns: AccountTurns,
   log: (line: string) => void,
   env: Env,
 ): MandateKeepAlive | undefined {
@@ -72,7 +74,14 @@ function keepAliveFrom(
     recipientRef,
   }));
   return new MandateKeepAlive({
-    keeper: new StellarEntryKeeper({ network: chain.network, passphrase: adapter.passphrase }),
+    // The payer is the fee sponsor, so the pass takes the same turns as a
+    // sponsored prepare restoring or renewing shared entries.
+    keeper: new StellarEntryKeeper({
+      network: chain.network,
+      passphrase: adapter.passphrase,
+      turns,
+      log,
+    }),
     mandates: () => [
       { contract: base.mandateId, recipients: demoRecipients },
       ...registry.all().map((m) => ({
@@ -117,7 +126,16 @@ export function consoleFromEnv(o: ConsoleFromEnv): {
     asset: settings.usdc,
   });
   const registry = o.registry ?? ConsoleRegistry.open(registryPath(settings));
-  const keepAlive = keepAliveFrom(o.base, settings, registry, adapter, chain, o.log, env);
+  const keepAlive = keepAliveFrom(
+    o.base,
+    settings,
+    registry,
+    adapter,
+    chain,
+    o.wiring.sponsorTurns,
+    o.log,
+    env,
+  );
   const extension = o.extend?.({ settings, http: o.http, chain, registry });
   const routes = createConsole({
     settings,

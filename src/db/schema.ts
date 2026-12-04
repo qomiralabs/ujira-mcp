@@ -697,6 +697,14 @@ export interface ChannelAccountsTable {
   readonly updated_at: DefaultTimestamp;
 }
 
+// Written only through ops.record_backup_completion, which dates the row
+// itself, so nothing here is writable from the app.
+export interface BackupCompletionsTable {
+  readonly id: DatabaseOnly<string>;
+  readonly completed_at: DatabaseOnly<Date>;
+  readonly bytes: ColumnType<string, never, never>;
+}
+
 export interface Schema {
   'ujira.chains': ChainsTable;
   'ujira.currencies': CurrenciesTable;
@@ -751,6 +759,7 @@ export interface Schema {
   'demo.test_wallets': TestWalletsTable;
   'ops.security_events': SecurityEventsTable;
   'ops.channel_accounts': ChannelAccountsTable;
+  'ops.backup_completions': BackupCompletionsTable;
 }
 
 // Every column above, by table, for the schema test. Checked against the
@@ -1292,4 +1301,5 @@ export const SCHEMA_COLUMNS = {
     created_at: true,
     updated_at: true,
   },
+  'ops.backup_completions': { id: true, completed_at: true, bytes: true },
 } as const satisfies { readonly [T in keyof Schema]: Record<keyof Schema[T], true> };

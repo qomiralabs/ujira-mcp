@@ -116,6 +116,8 @@ export const OUTSIDE_TENANCY: Readonly<Record<string, string>> = {
   'rate-limits#rateLimitRetention':
     'the worker prune of refilled rate limit buckets, which are keyed by digests and hold no tenant rows',
   'security-events#securityEvents': 'ops.security_events, which holds no tenant data',
+  'channel-accounts#channelAccounts':
+    'ops.channel_accounts, the service own channel accounts for payout sends, which belong to no tenant; only the worker login reaches them, in db.unscoped(), and the app is refused, as channel-accounts.test.ts shows',
   'security-events#securityEventRetention':
     'the worker prune of old ops.security_events, which hold no tenant data',
 };

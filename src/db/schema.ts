@@ -660,6 +660,29 @@ export interface TestWalletsTable {
   readonly created_at: Timestamp;
 }
 
+// Operational records of the service, not of any tenant.
+export interface SecurityEventsTable {
+  readonly id: DatabaseOnly<string>;
+  readonly kind: string;
+  readonly email_hmac: Buffer | null;
+  readonly token_prefix: string | null;
+  readonly ip_hmac: Buffer | null;
+  readonly occurred_at: DefaultTimestamp;
+}
+
+export interface ChannelAccountsTable {
+  readonly id: Generated<string>;
+  readonly network: string;
+  readonly public_key: string;
+  readonly secret_ciphertext: Buffer;
+  readonly secret_nonce: Buffer;
+  readonly status: Generated<string>;
+  readonly balance_stroops: NullableInt8;
+  readonly balance_checked_at: NullableTimestamp;
+  readonly created_at: DefaultTimestamp;
+  readonly updated_at: DefaultTimestamp;
+}
+
 export interface Schema {
   'ujira.chains': ChainsTable;
   'ujira.currencies': CurrenciesTable;
@@ -711,6 +734,8 @@ export interface Schema {
   'ujira.receipt_log': ReceiptLogTable;
   'demo.faucet_claims': FaucetClaimsTable;
   'demo.test_wallets': TestWalletsTable;
+  'ops.security_events': SecurityEventsTable;
+  'ops.channel_accounts': ChannelAccountsTable;
 }
 
 // Every column above, by table, for the schema test. Checked against the
@@ -1220,5 +1245,25 @@ export const SCHEMA_COLUMNS = {
     secret_ciphertext: true,
     secret_nonce: true,
     created_at: true,
+  },
+  'ops.security_events': {
+    id: true,
+    kind: true,
+    email_hmac: true,
+    token_prefix: true,
+    ip_hmac: true,
+    occurred_at: true,
+  },
+  'ops.channel_accounts': {
+    id: true,
+    network: true,
+    public_key: true,
+    secret_ciphertext: true,
+    secret_nonce: true,
+    status: true,
+    balance_stroops: true,
+    balance_checked_at: true,
+    created_at: true,
+    updated_at: true,
   },
 } as const satisfies { readonly [T in keyof Schema]: Record<keyof Schema[T], true> };

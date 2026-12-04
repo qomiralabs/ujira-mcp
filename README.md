@@ -215,6 +215,23 @@ With the queue on, the worker runs `payout.advance`, `payout.execute`, `payout.r
 - **Dead letters.** A payout waiting on its approvers has no way to `needs_attention`, so its dead letter hands it to reconcile instead, which follows it until it is approved, rejected or lapses. A reconcile or cancel job that fails for the last time leaves the payout as it is for the next sweep.
 - **Heartbeat.** Each finished run beats the `reconcile` heartbeat, which the worker registers when the queue is on. Six minutes without one reads `stale` in `/healthz/deep` and writes `reconcile_stale`.
 
+### Channel accounts
+
+Every send from one account uses its next sequence number, so with the executor as the source payouts execute one per ledger. With `UJIRA_CHANNELS` above 0 the executes and lapsed cancels go out from channel accounts instead: a channel is the transaction's source and pays the network fee; the executor stays the source of the operation and signs it, so the mandate sees the executor's authorization exactly as before. A channel holds only XLM for fees and has no trustline, so no principal's funds ever reach one, and the mandate never sees it.
+
+- **One send per channel.** The pool picks channels round robin, from a different start in each process, and skips one another instance holds. A channel is held through a transaction level Postgres advisory lock on its account, from loading it until the send is final, so instances on one database never send from it at once. With every channel busy a send waits up to 30 seconds, then fails `UNAVAILABLE` with reason `account_busy` and sends nothing; the job retries.
+- **Lease.** A send that hangs lets its channel go after 3 minutes, here and in Postgres. Should it still land, the next send on that channel is refused with `txBadSeq` before anything applies; it is built again on a fresh load and sent once more, and the legs move to the new hash before it goes out.
+- **No double pay.** The hash is recorded on the legs before each send, whichever channel it uses, and a retry looks that hash up before sending anything; the contract executes a payout once at most.
+- **Keys.** Each channel key is sealed under `UJIRA_KEY_ENCRYPTION_KEY`, bound to its network and account, in `ops.channel_accounts`, which only the worker login can read. No log line carries a key; channels are named by id.
+- **Upkeep.** `channels.upkeep` runs every 5 minutes as a cron job in the worker role, on its own queue. It makes the channels that are missing (at most 10 a run), stores each key sealed before creating its account with `UJIRA_CHANNEL_FUND_STROOPS` from the fee sponsor, and tops a channel under `UJIRA_CHANNEL_LOW_STROOPS` back up to the float. Sends from the sponsor take turns on its account with the sponsored prepares. `npm run channels:upkeep` runs one pass now, with the worker's settings (`UJIRA_DB_WORKER_URL` and the keys below), and exits 1 if any channel failed.
+- **Health.** `/healthz/deep` reports `checks.channels` with the desired and active counts, how many are low and when the upkeep last ran: `low` when channels are missing or under the line, `failing` when the last run failed, `stale` after 15 minutes without a run, each answering `degraded`.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `UJIRA_CHANNELS` | `0` (off) | How many channel accounts to keep, 0 to 100. Testnet only. Needs `UJIRA_FEE_SPONSOR_SECRET` or `UJIRA_FEE_SPONSOR_KEY_FILE`, which funds them. |
+| `UJIRA_CHANNEL_FUND_STROOPS` | `50000000` (5 XLM) | What a new channel starts with, and what a top up brings one back to. |
+| `UJIRA_CHANNEL_LOW_STROOPS` | `20000000` (2 XLM) | A channel under this is topped up. Above the 1 XLM base reserve, and under the float. |
+
 
 ### Receipt seals
 
@@ -286,7 +303,7 @@ The mandate and key settings are the ones under Configure. These are for the HTT
 
 All lines pass through one sink (`src/log.ts`) that drops fields named like secrets or personal data (keys, tokens, signatures, envelopes, cookies, sessions, emails, labels, recipients, destinations, addresses) and scrubs every value and every free text line of Stellar secret seeds, API keys, bearer tokens, JWTs, credentials in URLs, emails, phone numbers, IP addresses and long base64 or hex runs such as signatures. Stellar account addresses are shortened to `GABC...WXYZ`; contract ids, transaction hashes and payout ids are kept.
 
-`GET /healthz` stays a shallow `{"status":"ok"}` for the platform's restart check. `GET /healthz/deep` asks the database (an empty transaction on the app login, when `UJIRA_DB_APP_URL` is set), the chain RPC, the worker heartbeat and the last reconcile and prune runs, each within 2 seconds, and shares one round of answers for 5 seconds. It answers `ok`; `degraded` with 200 when only the RPC fails or the worker, reconcile or a prune is late; and `down` with 503 when the database fails. A part the process does not run reads `not_configured` and does not lower the status. Answers name error codes only.
+`GET /healthz` stays a shallow `{"status":"ok"}` for the platform's restart check. `GET /healthz/deep` asks the database (an empty transaction on the app login, when `UJIRA_DB_APP_URL` is set), the chain RPC, the worker heartbeat, the last reconcile and prune runs and the channel accounts, each within 2 seconds, and shares one round of answers for 5 seconds. It answers `ok`; `degraded` with 200 when only the RPC fails or the worker, reconcile or a prune is late; and `down` with 503 when the database fails. A part the process does not run reads `not_configured` and does not lower the status. Answers name error codes only.
 
 Alert lines are written at level `error` with `alert` set to their name, so a log alert can match `@alert:executor_low`:
 

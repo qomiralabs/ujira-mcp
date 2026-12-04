@@ -7,8 +7,9 @@
 //
 //   ok        every configured part answers
 //   degraded  the chain RPC fails, or the worker, the reconcile sweep or a
-//             retention prune is late; /v1 still takes payouts, and jobs wait
-//             and retry
+//             retention prune is late, or the channel accounts are short,
+//             low on fees or not looked after; /v1 still takes payouts, and
+//             jobs wait and retry
 //   down      the database fails: nothing that moves money can be recorded
 //
 // A part this process does not use is `not_configured` and never lowers the
@@ -24,6 +25,7 @@ import {
   type Database,
 } from '../db/index.js';
 import { errorCode, logLine, type Log } from '../log.js';
+import type { ChannelReport } from '../worker/channel-upkeep.js';
 import {
   PRUNE_HEARTBEATS,
   type HeartbeatName,
@@ -54,6 +56,8 @@ export interface HealthReport {
     readonly reconcile: HeartbeatState;
     /** One per retention prune, by its heartbeat's name. */
     readonly prunes: Readonly<Record<PruneHeartbeat, HeartbeatState>>;
+    /** The channel accounts payouts execute from, as the last upkeep run found them. */
+    readonly channels: ChannelReport;
   };
 }
 
@@ -63,6 +67,8 @@ export interface DeepHealthOptions {
   /** The chain adapter's health call. Unset, the chain is not configured. */
   readonly rpc?: (o: CallOptions) => Promise<{ ok: boolean; latestLedger: number }>;
   readonly heartbeats: Heartbeats;
+  /** The channel upkeep's last word. Unset, channels are not configured. */
+  readonly channels?: () => ChannelReport;
   readonly log?: Log;
   /** Per probe. */
   readonly timeoutMs?: number;
@@ -165,14 +171,19 @@ export class DeepHealth {
       PRUNE_HEARTBEATS.map((name) => [name, this.heartbeat(name)]),
     ) as Record<PruneHeartbeat, HeartbeatState>;
     const stalePrunes = PRUNE_HEARTBEATS.filter((name) => prunes[name].status === 'stale');
+    const channels = this.o.channels?.() ?? { status: 'not_configured' };
+    const channelsShort = channels.status !== 'ok' && channels.status !== 'not_configured';
     const late =
-      worker.status === 'stale' || reconcile.status === 'stale' || stalePrunes.length > 0;
+      worker.status === 'stale' ||
+      reconcile.status === 'stale' ||
+      stalePrunes.length > 0 ||
+      channelsShort;
     const status: HealthStatus =
       database.status === 'failing' ? 'down' : rpc.status === 'failing' || late ? 'degraded' : 'ok';
     const report: HealthReport = {
       status,
       checkedAt: new Date(this.now()).toISOString(),
-      checks: { database, rpc, worker, reconcile, prunes },
+      checks: { database, rpc, worker, reconcile, prunes, channels },
     };
     if (status !== 'ok') {
       this.o.log?.(
@@ -186,6 +197,7 @@ export class DeepHealth {
           worker: worker.status,
           reconcile: reconcile.status,
           stalePrunes: stalePrunes.length === 0 ? undefined : stalePrunes.join(','),
+          channels: channelsShort ? channels.status : undefined,
         }),
       );
     }

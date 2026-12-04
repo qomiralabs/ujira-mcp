@@ -29,7 +29,7 @@ import {
   encodeAllowEntries,
   encodePayoutRequest,
 } from './codec.js';
-import type { InvokeHooks, SorobanGateway } from './gateway.js';
+import type { InvokeOptions, SorobanGateway } from './gateway.js';
 
 export type { RequestSimulation, StatusTx } from '../adapter.js';
 
@@ -112,24 +112,29 @@ export class MandateClient implements MandateContract {
   async execute(
     executor: TxSigner,
     payoutId: Hex32,
-    hooks?: InvokeHooks,
+    options?: InvokeOptions,
   ): Promise<{ readonly txHash: string }> {
     const sent = await this.gateway.invoke(
       this.contractId,
       'execute',
       [address(executor.publicKey), bytes32(payoutId)],
       executor,
-      hooks,
+      options,
     );
     return { txHash: sent.txHash };
   }
 
-  async cancel(caller: TxSigner, payoutId: Hex32): Promise<{ readonly txHash: string }> {
+  async cancel(
+    caller: TxSigner,
+    payoutId: Hex32,
+    options?: InvokeOptions,
+  ): Promise<{ readonly txHash: string }> {
     const sent = await this.gateway.invoke(
       this.contractId,
       'cancel',
       [address(caller.publicKey), bytes32(payoutId)],
       caller,
+      options,
     );
     return { txHash: sent.txHash };
   }

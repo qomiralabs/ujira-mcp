@@ -366,6 +366,13 @@ export {
   type UpsertResult,
 } from './repositories/console-store.js';
 export {
+  channelAccounts,
+  type ChannelAccount,
+  type ChannelStatus,
+  type NewChannelAccount,
+  type SealedChannelAccount,
+} from './repositories/channel-accounts.js';
+export {
   testWallets,
   type SealedTestWallet,
   type TestWalletAddress,

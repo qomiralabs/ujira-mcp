@@ -17,6 +17,7 @@ import {
   type ChainAdapter,
   type TxSigner,
 } from '../src/chain/adapter.js';
+import { channelPool } from '../src/chain/channels.js';
 import { StellarChainAdapter } from '../src/chain/stellar/adapter.js';
 import { address, bytes32 } from '../src/chain/stellar/codec.js';
 import {
@@ -65,6 +66,8 @@ interface WorldOptions {
   readonly allowed?: boolean;
   readonly agentKeyId?: string | null;
   readonly projectKeys?: ProjectKeySigner;
+  /** Channel accounts the executes go out from; none means the executor is the source. */
+  readonly channels?: readonly TxSigner[];
   /** Stands in for some adapter calls; the rest reach the real adapter. */
   readonly chain?: (
     real: StellarChainAdapter,
@@ -82,6 +85,9 @@ function world(o: WorldOptions) {
     factory: TESTNET_FACTORY,
     asset: { code: 'USDC', issuer: TESTNET_USDC_ISSUER, contract: TESTNET_USDC_CONTRACT },
     now: () => clock.now.getTime(),
+    ...(o.channels === undefined
+      ? {}
+      : { channels: channelPool({ load: () => Promise.resolve(o.channels ?? []), start: 0 }) }),
   });
   const destination = testSigner('ada').publicKey;
   const recipientRef = createHash('sha256').update('ada').digest('hex');
@@ -361,6 +367,89 @@ describe('an execute that has not settled', () => {
     w.store.legs = [{ ...first(w.store.legs), status: 'submitted', txHash: hash }];
     await expect(w.execute()).rejects.toBeInstanceOf(PayoutRetryError);
     expect(w.rpc.paid).toEqual([]);
+  });
+});
+
+describe('channel accounts', () => {
+  const channelA = testSigner('channel a');
+  const channelB = testSigner('channel b');
+
+  it('executes from a channel, with the executor still the one the mandate checks', async () => {
+    const w = world({ amount: 5n * UNIT, channels: [channelA, channelB] });
+    await w.advance();
+    expect(await w.execute()).toBe('paid');
+    // The request is the agent's own send; only the execute uses a channel.
+    expect(w.rpc.sources).toEqual([undefined, channelA.publicKey]);
+    expectPaidOnce(w);
+  });
+
+  it('moves the legs to the new hash when a send is refused for a used sequence number, and pays once', async () => {
+    const w = world({ amount: 6n * UNIT, legs: [4n * UNIT, 2n * UNIT], channels: [channelA] });
+    await w.advance();
+    w.rpc.refuseSequenceOf = 'execute';
+    expect(await w.execute()).toBe('paid');
+    expect(w.count('invoke:execute')).toBe(1);
+    const hashes = new Set(w.store.legs.map((leg) => leg.txHash));
+    expect(hashes.size).toBe(1);
+    const [hash] = [...hashes];
+    // The legs hold the hash that landed, not the one the network refused.
+    expect(w.rpc.txs.get(hash ?? '')).toBe('SUCCESS');
+    const recorded = w.store.writes.filter((write) =>
+      write.legs?.some((leg) => leg.change.to === 'submitted'),
+    );
+    expect(recorded).toHaveLength(2);
+    expect(recorded[1]?.legs?.map((leg) => [leg.change.from, leg.change.to])).toEqual([
+      ['submitted', 'planned'],
+      ['planned', 'submitted'],
+      ['submitted', 'planned'],
+      ['planned', 'submitted'],
+    ]);
+    expect(w.rpc.paid.map((leg) => leg.amount)).toEqual([4n * UNIT, 2n * UNIT]);
+  });
+
+  it('does not pay twice when a retry would go out on another channel', async () => {
+    const w = world({ amount: 5n * UNIT, channels: [channelA, channelB] });
+    await w.advance();
+    // The first send on channel A is recorded and then lost on its way.
+    w.rpc.dropOf = 'execute';
+    await expect(w.execute()).rejects.toMatchObject({ code: 'TIMEOUT' });
+    expect(w.rpc.sources.at(-1)).toBe(channelA.publicKey);
+    expect(w.store.legs[0]?.status).toBe('submitted');
+
+    // While that send could still land, the retry looks it up and sends nothing.
+    await expect(w.execute()).rejects.toMatchObject({ code: 'SETTLEMENT_PENDING' });
+    expect(w.count('invoke:execute')).toBe(1);
+
+    // Once it cannot, the retry goes out on channel B, and the mandate pays once.
+    w.tick(DEFAULT_SEND_WINDOW_MS + 1);
+    expect(await w.execute()).toBe('paid');
+    expect(w.rpc.sources.at(-1)).toBe(channelB.publicKey);
+    expect(w.count('invoke:execute')).toBe(2);
+    expectPaidOnce(w);
+  });
+
+  it('records a send that landed on one channel without sending again on another', async () => {
+    const w = world({ amount: 5n * UNIT, channels: [channelA, channelB] });
+    await w.advance();
+    w.rpc.loseAnswerOf = 'execute';
+    await expect(w.execute()).rejects.toMatchObject({ code: 'TIMEOUT' });
+    expect(await w.execute()).toBe('paid');
+    expect(w.count('invoke:execute')).toBe(1);
+    expectPaidOnce(w);
+  });
+
+  it('settles from the chain when a second execute on another channel is refused, paying once', async () => {
+    const w = world({ amount: 5n * UNIT, channels: [channelA, channelB] });
+    await w.advance();
+    expect(await w.execute()).toBe('paid');
+    // Even sent again from scratch, the contract executes a payout once at most.
+    await expect(
+      w.chain.executePayout(MANDATE, w.store.payout.onchainPayoutId, executor, {
+        signal: AbortSignal.timeout(5_000),
+        correlationId: 'again',
+      }),
+    ).rejects.toMatchObject({ code: 'CONTRACT_REFUSED' });
+    expect(w.rpc.paid).toHaveLength(1);
   });
 });
 

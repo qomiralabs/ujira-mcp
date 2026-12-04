@@ -48,6 +48,15 @@ describe('runSpike', () => {
     }
     expect(printed).toContain('login=ujira_app');
     expect(printed).toContain('login=ujira_worker');
+    for (const role of ['app', 'worker', 'migration']) {
+      expect(printed).toMatch(new RegExp(`spike: connect ${role} port=\\d+ p50=.* n=5\\b`));
+    }
+    // A plain Postgres has no pooler: two clients are always two backends.
+    expect(printed).toMatch(/spike: sharing app port=\d+ two_clients_one_backend=false/);
+    expect(printed).toMatch(/spike: sharing worker port=\d+ two_clients_one_backend=false/);
+    expect(printed).toMatch(
+      /spike: connections max_connections=\d+ budget=\d+ in_use=\d+ .*other=\d+/,
+    );
     expect(printed).toMatch(/spike: tenant app port=\d+ p50=/);
     expect(printed).toMatch(/spike: tenant worker port=\d+ p50=/);
     expect(printed).toMatch(/spike: listen worker port=\d+ delivered=true in /);

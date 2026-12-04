@@ -37,6 +37,14 @@ import {
 
 type Env = Readonly<Record<string, string | undefined>>;
 
+// Read as a stream: readFileSync(0) fails with EAGAIN when the pipe it is
+// given is non-blocking, as docker leaves it.
+async function readStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 function timingsOf(raw: string | undefined): [string, number][] {
   const timings: [string, number][] = [];
   for (const part of (raw ?? '').split(',')) {
@@ -60,7 +68,7 @@ async function main(argv: readonly string[], env: Env): Promise<number> {
       return 0;
     }
     case 'prepare': {
-      const sql = readFileSync(0, 'utf8');
+      const sql = await readStdin();
       const done = await prepareRestore(restoreTarget(env), database ?? '', sql);
       process.stdout.write(`db-restore: ${done}\n`);
       return 0;

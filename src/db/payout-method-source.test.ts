@@ -16,11 +16,12 @@ import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import type { Database, ProjectContext } from './database.js';
 import { MIGRATIONS_DIR, runMigrations } from './migrate.js';
 import { mandates } from './repositories/mandates.js';
-import { recipients } from './repositories/recipients.js';
 import { testAccount, testAccounts, testContract, testHex32 } from './testing/accounts.js';
 import { insertTenant } from './testing/admin-tenants.js';
 import { databaseAsServiceRoles } from './testing/databases.js';
 import { createTestDatabase, type TestDatabase } from './testing/harness.js';
+
+type Tx = Parameters<Parameters<ReturnType<Database['tenant']>['transaction']>[0]>[0];
 
 const adminUrl = inject('dbAdminUrl');
 const roleUrls = inject('dbRoleUrls');
@@ -69,12 +70,21 @@ describe('the payout method source migration', () => {
           testAccounts,
         ),
       );
+      // Recipients too, since the schema here is from before labels were sealed.
+      const insertRecipient = async (tx: Tx, label: string) =>
+        tx
+          .insertInto('ujira.recipients')
+          .values({
+            principal_id: tenant.principalId,
+            project_id: tenant.projectId,
+            mandate_id: mandate.id,
+            label,
+            recipient_ref: Buffer.from(testHex32(), 'hex'),
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
       const person = (label: string) =>
-        db
-          .tenant(tenant)
-          .transaction(async (tx) =>
-            recipients.create(tx, { mandateId: mandate.id, label, recipientRef: testHex32() }),
-          );
+        db.tenant(tenant).transaction(async (tx) => insertRecipient(tx, label));
       // Written as the code before the migration wrote them, without a source.
       const method = (recipientId: string, verified: boolean) =>
         db.tenant(tenant).transaction(async (tx) => {
@@ -94,11 +104,7 @@ describe('the payout method source migration', () => {
         });
 
       const owners = await db.tenant(tenant).transaction(async (tx) => {
-        const ada = await recipients.create(tx, {
-          mandateId: mandate.id,
-          label: 'Ada',
-          recipientRef: testHex32(),
-        });
+        const ada = await insertRecipient(tx, 'Ada');
         const row = await tx
           .insertInto('ujira.payout_methods')
           .values({

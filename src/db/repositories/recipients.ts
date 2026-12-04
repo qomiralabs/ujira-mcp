@@ -3,12 +3,25 @@
 
 // The people a mandate pays, their one optional piece of personal data, and the
 // destinations they are paid at. As everywhere, no method takes a tenant id.
+//
+// A label is stored sealed, with a keyed hash beside it for lookup and for its
+// uniqueness, through the protector the transaction carries. A row written
+// before labels were sealed keeps its plain label until the backfill reaches
+// it, so every read here takes either, and a lookup by name matches either.
+
+import { randomUUID } from 'node:crypto';
 
 import { sql, type Kysely } from 'kysely';
 
 import type { Schema } from '../schema.js';
 import { checkedLimit, pageOf, PageRequestError, type Page, type PageRequest } from './page.js';
-import { bytesHex32, hex32Bytes, type AccountParser } from './values.js';
+import {
+  isStorableLabel,
+  recipientLabelsOf,
+  type LabelHash,
+  type RecipientLabelProtector,
+} from './recipient-labels.js';
+import { bytesHex32, hex32Bytes, RepositoryInputError, type AccountParser } from './values.js';
 
 type Tx = Kysely<Schema>;
 
@@ -46,28 +59,65 @@ function recipientStatus(value: string): RecipientStatus {
 
 const recipientColumns = [
   'id',
+  'principal_id',
   'project_id',
   'mandate_id',
   'label',
+  'label_ciphertext',
+  'label_nonce',
   'recipient_ref',
   'status',
   'created_at',
 ] as const;
 
-function toRecipient(row: {
-  id: string;
-  project_id: string;
-  mandate_id: string;
-  label: string;
-  recipient_ref: Buffer;
-  status: string;
-  created_at: Date;
-}): Recipient {
+// The columns a label is read from, for the other repositories that show one.
+export interface LabelColumns {
+  readonly id: string;
+  readonly principal_id: string;
+  readonly project_id: string;
+  readonly label: string | null;
+  readonly label_ciphertext: Buffer | null;
+  readonly label_nonce: Buffer | null;
+}
+
+export const labelColumns = [
+  'id',
+  'principal_id',
+  'project_id',
+  'label',
+  'label_ciphertext',
+  'label_nonce',
+] as const;
+
+// The sealed label when there is one, else the plain label of a row the
+// backfill has not reached yet. The owner is read from the row itself, which
+// the policies have already held to the transaction's tenant.
+export function labelOf(labels: RecipientLabelProtector, row: LabelColumns): string {
+  if (row.label_ciphertext !== null && row.label_nonce !== null) {
+    return labels.open(
+      { principalId: row.principal_id, projectId: row.project_id, recipientId: row.id },
+      { ciphertext: row.label_ciphertext, nonce: row.label_nonce },
+    );
+  }
+  // The column checks make this unreachable.
+  if (row.label === null) throw new Error('a recipient row holds no label');
+  return row.label;
+}
+
+function toRecipient(
+  labels: RecipientLabelProtector,
+  row: LabelColumns & {
+    mandate_id: string;
+    recipient_ref: Buffer;
+    status: string;
+    created_at: Date;
+  },
+): Recipient {
   return {
     id: row.id,
     projectId: row.project_id,
     mandateId: row.mandate_id,
-    label: row.label,
+    label: labelOf(labels, row),
     recipientRef: bytesHex32(row.recipient_ref),
     status: recipientStatus(row.status),
     createdAt: row.created_at,
@@ -77,38 +127,76 @@ function toRecipient(row: {
 // The most a single read asks for by id, the size of the largest page.
 const MAX_RECIPIENTS_PER_READ = 100;
 
+// A project scope never has a null project. Scope all does, and every write
+// under it is refused before a row exists, so what it would seal is never kept.
+const NO_PROJECT = '00000000-0000-0000-0000-000000000000';
+
+async function currentTenant(db: Tx): Promise<{ principalId: string; projectId: string }> {
+  const { rows } = await sql<{ principal_id: string; project_id: string | null }>`
+    select ujira.current_principal_id() as principal_id, ujira.current_project_id() as project_id
+  `.execute(db);
+  const row = rows[0];
+  if (row === undefined) throw new Error('the tenant context query returned no row');
+  return { principalId: row.principal_id, projectId: row.project_id ?? NO_PROJECT };
+}
+
+function hashMatches(hashes: readonly LabelHash[]) {
+  return sql<boolean>`(${sql.join(
+    hashes.map(
+      (h) => sql`(label_key_version = ${String(h.version)}::bigint and label_hash = ${h.hash})`,
+    ),
+    sql` or `,
+  )})`;
+}
+
 export const recipients = {
   // A label already on the mandate, in any case, is refused, 23505, and so is
   // a recipient ref already on it. A mandate outside the transaction's project
-  // fails its key, 23503.
+  // fails its key, 23503. A label no row may hold is refused before any query.
   create: async (db: Tx, input: NewRecipient): Promise<Recipient> => {
+    const labels = recipientLabelsOf(db);
+    if (!isStorableLabel(input.label)) throw new RepositoryInputError('label');
+    const recipientRef = hex32Bytes(input.recipientRef, 'recipientRef');
+    const tenant = await currentTenant(db);
+    // Made here rather than by the database, so the sealed label can be bound
+    // to the row it belongs to before the row exists.
+    const id = randomUUID();
+    const sealed = labels.seal({ ...tenant, recipientId: id }, input.label);
+    const hashed = labels.hash({ ...tenant, mandateId: input.mandateId }, input.label);
     const row = await db
       .insertInto('ujira.recipients')
       .values({
         principal_id: CURRENT_PRINCIPAL,
         project_id: CURRENT_PROJECT,
+        id,
         mandate_id: input.mandateId,
-        label: input.label,
-        recipient_ref: hex32Bytes(input.recipientRef, 'recipientRef'),
+        label: null,
+        label_ciphertext: sealed.ciphertext,
+        label_nonce: sealed.nonce,
+        label_hash: hashed.hash,
+        label_key_version: String(hashed.version),
+        recipient_ref: recipientRef,
       })
       .returning(recipientColumns)
       .executeTakeFirstOrThrow();
-    return toRecipient(row);
+    return toRecipient(labels, row);
   },
 
   get: async (db: Tx, id: string): Promise<Recipient | undefined> => {
+    const labels = recipientLabelsOf(db);
     const row = await db
       .selectFrom('ujira.recipients')
       .select(recipientColumns)
       .where('id', '=', id)
       .executeTakeFirst();
-    return row === undefined ? undefined : toRecipient(row);
+    return row === undefined ? undefined : toRecipient(labels, row);
   },
 
   // Several at once, in no particular order, so a batch of payouts reads its
   // recipients in one query. An id the transaction cannot see is left out.
   getMany: async (db: Tx, ids: readonly string[]): Promise<Recipient[]> => {
     if (ids.length === 0) return [];
+    const labels = recipientLabelsOf(db);
     if (ids.length > MAX_RECIPIENTS_PER_READ) {
       throw new PageRequestError(
         `ask for at most ${String(MAX_RECIPIENTS_PER_READ)} recipients at a time`,
@@ -119,11 +207,12 @@ export const recipients = {
       .select(recipientColumns)
       .where('id', 'in', [...ids])
       .execute();
-    return rows.map(toRecipient);
+    return rows.map((row) => toRecipient(labels, row));
   },
 
   // Every recipient of the transaction's project, whichever mandate, in key order.
   listInProject: async (db: Tx, page: PageRequest): Promise<Page<Recipient>> => {
+    const labels = recipientLabelsOf(db);
     const limit = checkedLimit(page.limit);
     let query = db
       .selectFrom('ujira.recipients')
@@ -131,11 +220,16 @@ export const recipients = {
       .orderBy('id')
       .limit(limit + 1);
     if (page.after !== undefined) query = query.where('id', '>', page.after);
-    return pageOf((await query.execute()).map(toRecipient), limit, (recipient) => recipient.id);
+    return pageOf(
+      (await query.execute()).map((row) => toRecipient(labels, row)),
+      limit,
+      (recipient) => recipient.id,
+    );
   },
 
   // One mandate's recipients, in key order.
   list: async (db: Tx, mandateId: string, page: PageRequest): Promise<Page<Recipient>> => {
+    const labels = recipientLabelsOf(db);
     const limit = checkedLimit(page.limit);
     let query = db
       .selectFrom('ujira.recipients')
@@ -144,19 +238,41 @@ export const recipients = {
       .orderBy('id')
       .limit(limit + 1);
     if (page.after !== undefined) query = query.where('id', '>', page.after);
-    return pageOf((await query.execute()).map(toRecipient), limit, (recipient) => recipient.id);
+    return pageOf(
+      (await query.execute()).map((row) => toRecipient(labels, row)),
+      limit,
+      (recipient) => recipient.id,
+    );
   },
 
   // How an agent names someone. Case does not matter, as it does not for the
-  // uniqueness of labels.
+  // uniqueness of labels. The hash is the mandate's project's, so the mandate
+  // is read first; one the transaction cannot see has no recipients for it.
   findByLabel: async (db: Tx, mandateId: string, label: string): Promise<Recipient | undefined> => {
+    const labels = recipientLabelsOf(db);
+    const mandate = await db
+      .selectFrom('ujira.mandates')
+      .select(['principal_id', 'project_id'])
+      .where('id', '=', mandateId)
+      .executeTakeFirst();
+    if (mandate === undefined) return undefined;
+    const hashes = labels.lookupHashes(
+      { principalId: mandate.principal_id, projectId: mandate.project_id, mandateId },
+      label,
+    );
     const row = await db
       .selectFrom('ujira.recipients')
       .select(recipientColumns)
       .where('mandate_id', '=', mandateId)
-      .where(sql<string>`lower(label)`, '=', sql<string>`lower(${label}::text)`)
+      .where((eb) =>
+        eb.or([
+          hashMatches(hashes),
+          // A row the backfill has not sealed yet.
+          eb(sql<string>`lower(label)`, '=', sql<string>`lower(${label}::text)`),
+        ]),
+      )
       .executeTakeFirst();
-    return row === undefined ? undefined : toRecipient(row);
+    return row === undefined ? undefined : toRecipient(labels, row);
   },
 
   // True when the recipient was found and moved. A move the status machine

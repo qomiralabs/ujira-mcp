@@ -22,6 +22,8 @@ import {
   type PayoutLeg,
   type PayoutRow,
 } from './payouts.js';
+import { recipientLabelsOf } from './recipient-labels.js';
+import { labelColumns, labelOf } from './recipients.js';
 import { RepositoryInputError } from './values.js';
 
 type Tx = Kysely<Schema>;
@@ -66,6 +68,7 @@ function found<T>(value: T | undefined, what: string): T {
 // for the batch repository, which reads its payouts by batch.
 export async function viewsOf(db: Tx, rows: readonly PayoutRow[]): Promise<PayoutView[]> {
   if (rows.length === 0) return [];
+  const labels = recipientLabelsOf(db);
   const ids = rows.map((row) => row.id);
   const mandates = byId(
     await db
@@ -77,7 +80,7 @@ export async function viewsOf(db: Tx, rows: readonly PayoutRow[]): Promise<Payou
   const recipients = byId(
     await db
       .selectFrom('ujira.recipients')
-      .select(['id', 'label'])
+      .select(labelColumns)
       .where('id', 'in', [...new Set(rows.map((row) => row.recipient_id))])
       .execute(),
   );
@@ -110,7 +113,7 @@ export async function viewsOf(db: Tx, rows: readonly PayoutRow[]): Promise<Payou
       principalId: row.principal_id,
       payout: toPayout(row),
       mandate: { id: mandate.id, contractAddress: mandate.contract_address },
-      recipient: { id: recipient.id, label: recipient.label },
+      recipient: { id: recipient.id, label: labelOf(labels, recipient) },
       legs: legs.get(row.id) ?? [],
       receiptId: receipts.get(row.id) ?? null,
     };

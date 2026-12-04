@@ -288,7 +288,8 @@ for role in ujira_app ujira_worker; do
     --command "alter role $role login password '$pg_password'" >/dev/null
 done
 login_url() { echo "postgresql://$1:${pg_password}@127.0.0.1:5432/ujira"; }
-# With the queue on, the worker needs an executor key and the key encryption key.
+# With the queue on, the worker needs an executor key, the key encryption key
+# and the label hash key.
 worker_env="$work/worker.env"
 (
   umask 077
@@ -297,9 +298,10 @@ worker_env="$work/worker.env"
     import { Keypair } from '@stellar/stellar-sdk';
     process.stdout.write('UJIRA_EXECUTOR_SECRET=' + Keypair.random().secret() + '\n');
     process.stdout.write('UJIRA_KEY_ENCRYPTION_KEY=' + randomBytes(32).toString('base64') + '\n');
+    process.stdout.write('UJIRA_LABEL_HASH_KEY=1:' + randomBytes(32).toString('base64') + '\n');
   " >"$worker_env"
 )
-[ "$(grep -c '^UJIRA_' "$worker_env")" = "2" ] || fail "could not make the throwaway worker keys"
+[ "$(grep -c '^UJIRA_' "$worker_env")" = "3" ] || fail "could not make the throwaway worker keys"
 stateless="$run_id-stateless"
 start "$stateless" --env-file "$env_file" --env-file "$worker_env" --network "container:$pg" --read-only \
   -e UJIRA_STORE=postgres -e UJIRA_DB_TLS=off \

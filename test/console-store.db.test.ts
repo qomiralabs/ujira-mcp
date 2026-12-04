@@ -506,6 +506,7 @@ describe('the web role with UJIRA_STORE=postgres', () => {
         UJIRA_SIGN_IN: 'on',
         UJIRA_PUBLIC_ORIGIN: 'http://127.0.0.1',
         UJIRA_KEY_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+        UJIRA_LABEL_HASH_KEY: `1:${randomBytes(32).toString('base64')}`,
         UJIRA_DB_APP_URL: roleUrl(roleUrls, 'ujira_app', database.name),
         UJIRA_DB_WORKER_URL: roleUrl(roleUrls, 'ujira_worker', database.name),
         UJIRA_DB_READER_URL: roleUrl(roleUrls, 'ujira_reader', database.name),

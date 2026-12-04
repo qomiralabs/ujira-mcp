@@ -339,6 +339,7 @@ describe('startWeb', () => {
       UJIRA_DB_APP_URL: db,
       UJIRA_DB_WORKER_URL: db,
       UJIRA_KEY_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+      UJIRA_LABEL_HASH_KEY: `1:${randomBytes(32).toString('base64')}`,
     };
     const lines: string[] = [];
     const web = await startWeb(vars, (line) => lines.push(line), 1_000);
@@ -361,6 +362,7 @@ describe('startWeb', () => {
       UJIRA_DB_MIGRATOR_URL: db,
       UJIRA_DB_READER_URL: db,
       UJIRA_KEY_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+      UJIRA_LABEL_HASH_KEY: `1:${randomBytes(32).toString('base64')}`,
     };
     const port = Number(vars['PORT']);
     const lines: string[] = [];
@@ -411,6 +413,7 @@ describe('startWeb', () => {
       UJIRA_DB_MIGRATOR_URL: db,
       UJIRA_DB_READER_URL: db,
       UJIRA_KEY_ENCRYPTION_KEY: kek,
+      UJIRA_LABEL_HASH_KEY: `1:${randomBytes(32).toString('base64')}`,
     };
     const port = Number(vars['PORT']);
     const lines: string[] = [];
@@ -439,6 +442,7 @@ describe('startWeb', () => {
       UJIRA_DB_MIGRATOR_URL: db,
       UJIRA_DB_READER_URL: db,
       UJIRA_KEY_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+      UJIRA_LABEL_HASH_KEY: `1:${randomBytes(32).toString('base64')}`,
     };
     const owner = keypair('web-role-console-owner').publicKey();
     writeFileSync(
@@ -533,6 +537,52 @@ describe('startWeb', () => {
       code: 'config_invalid',
       message: expect.stringContaining('UJIRA_KEY_ENCRYPTION_KEY') as unknown,
     });
+    expect(await tryConnect(Number(vars['PORT']))).toBe('ECONNREFUSED');
+  });
+
+  it('refuses sign in without a label hash key, before it listens, and says how to make one', async () => {
+    const db = `postgresql://ujira_app:unused@127.0.0.1:${String(await freePort())}/ujira`;
+    const vars: Record<string, string> = {
+      ...(await env()),
+      UJIRA_KEEPALIVE: 'off',
+      UJIRA_SIGN_IN: 'on',
+      UJIRA_PUBLIC_ORIGIN: 'http://127.0.0.1',
+      UJIRA_DB_TLS: 'off',
+      UJIRA_DB_APP_URL: db,
+      UJIRA_DB_WORKER_URL: db,
+      UJIRA_DB_MIGRATOR_URL: db,
+      UJIRA_DB_READER_URL: db,
+      UJIRA_KEY_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+    };
+    await expect(startWeb(vars, () => undefined)).rejects.toMatchObject({
+      name: 'EngineError',
+      code: 'config_invalid',
+      message: expect.stringMatching(
+        /UJIRA_SIGN_IN=on needs UJIRA_LABEL_HASH_KEY.*openssl rand -base64 32/,
+      ) as unknown,
+    });
+    expect(await tryConnect(Number(vars['PORT']))).toBe('ECONNREFUSED');
+  });
+
+  it('refuses a malformed label hash key even with sign in off, and never repeats it', async () => {
+    const short = randomBytes(31).toString('base64');
+    const vars: Record<string, string> = {
+      ...(await env()),
+      UJIRA_KEEPALIVE: 'off',
+      UJIRA_LABEL_HASH_KEY: `1:${short}`,
+    };
+    const lines: string[] = [];
+    const failure = startWeb(vars, (line) => lines.push(line));
+    const error = await failure.then(
+      () => new Error('expected a refusal'),
+      (e: unknown) => e as Error,
+    );
+    expect(error).toMatchObject({ name: 'EngineError', code: 'config_invalid' });
+    expect(error.message).toContain('UJIRA_LABEL_HASH_KEY');
+    expect(`${error.message} ${String(error.stack)} ${JSON.stringify(error)}`).not.toContain(
+      short.slice(0, 12),
+    );
+    expect(lines.join(' ')).not.toContain(short.slice(0, 12));
     expect(await tryConnect(Number(vars['PORT']))).toBe('ECONNREFUSED');
   });
 

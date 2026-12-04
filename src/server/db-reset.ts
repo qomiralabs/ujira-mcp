@@ -16,6 +16,7 @@ import { pathToFileURL } from 'node:url';
 
 import { isAccountAddress } from '../chain/stellar/addresses.js';
 import { runDevelopmentReset, type AccountParser } from '../db/index.js';
+import { requireRecipientLabels } from '../keys/settings.js';
 
 export class SeedAddressError extends Error {
   override readonly name = 'SeedAddressError';
@@ -46,5 +47,6 @@ if (entry !== undefined && import.meta.url === pathToFileURL(entry).href) {
       },
     },
     stellarAccounts,
+    () => ({ recipientLabels: requireRecipientLabels(process.env, 'db:seed') }),
   );
 }

@@ -56,6 +56,11 @@ function keyFrom(base64: string): Buffer {
   return key;
 }
 
+/** The 32 bytes of a key given in strict base64; SealError KEY_INVALID otherwise. */
+export function decodeKey(base64: string): Buffer {
+  return keyFrom(base64);
+}
+
 export function createSealer(keyBase64: string): Sealer {
   const key = keyFrom(keyBase64);
   return {

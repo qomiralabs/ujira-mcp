@@ -50,6 +50,7 @@
     "db:reset": "tsx src/server/db-reset.ts reset",
     "db:seed": "tsx src/server/db-reset.ts seed",
     "db:import-files": "tsx src/server/import-file-stores.ts",
+    "db:backfill-recipient-labels": "tsx src/server/backfill-recipient-labels.ts",
     "demo": "tsx examples/demo.ts",
     "console:e2e": "tsx examples/console-e2e.ts",
     "v1:e2e": "tsx examples/v1-e2e.ts",

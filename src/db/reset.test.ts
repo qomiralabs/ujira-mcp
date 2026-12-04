@@ -14,7 +14,11 @@ import { isAccountAddress } from '../chain/stellar/addresses.js';
 import type { CliEnvironment, CliOutput } from './migrate-cli.js';
 import { recreateDatabase, ResetRefusedError, runDevelopmentReset } from './reset.js';
 import type { AccountParser } from './repositories/values.js';
+import { testRecipientLabels } from './testing/databases.js';
 import { createTestDatabase, roleUrl, type TestDatabase } from './testing/harness.js';
+
+// The seed writes recipients, whose labels are sealed.
+const testKeys = () => ({ recipientLabels: testRecipientLabels });
 
 const adminUrl = inject('dbAdminUrl');
 const roleUrls = inject('dbRoleUrls');
@@ -93,7 +97,7 @@ afterAll(async () => {
 describe('db:reset', () => {
   it('drops the database, migrates it from empty and seeds it', async () => {
     const output = capture();
-    expect(await runDevelopmentReset(['reset'], env, output, stellarAccounts)).toBe(0);
+    expect(await runDevelopmentReset(['reset'], env, output, stellarAccounts, testKeys)).toBe(0);
     expect(output.errors).toEqual([]);
     expect(output.lines[0]).toBe(`db:reset: dropped and created ${database.name}`);
     expect(output.lines).toContain(
@@ -107,14 +111,14 @@ describe('db:reset', () => {
 
   it('starts over when run again', async () => {
     const output = capture();
-    expect(await runDevelopmentReset(['reset'], env, output, stellarAccounts)).toBe(0);
+    expect(await runDevelopmentReset(['reset'], env, output, stellarAccounts, testKeys)).toBe(0);
     expect(await countOf('select count(*) from ujira.principals')).toBe(2);
     expect(await countOf('select count(*) from ujira.payouts')).toBe(21);
   });
 
   it('prints no URL or password', async () => {
     const output = capture();
-    await runDevelopmentReset(['reset'], env, output, stellarAccounts);
+    await runDevelopmentReset(['reset'], env, output, stellarAccounts, testKeys);
     for (const line of [...output.lines, ...output.errors]) {
       expect(line).not.toMatch(/postgres(ql)?:\/\//);
       expect(line).not.toContain(new URL(database.url).password);
@@ -125,7 +129,7 @@ describe('db:reset', () => {
 describe('db:seed', () => {
   it('finds every project already seeded and writes nothing', async () => {
     const output = capture();
-    expect(await runDevelopmentReset(['seed'], env, output, stellarAccounts)).toBe(0);
+    expect(await runDevelopmentReset(['seed'], env, output, stellarAccounts, testKeys)).toBe(0);
     expect(output.lines).toEqual([
       'db:seed: wrote 0 project(s), found 3 already seeded; the seed holds 2 principals, 3 projects, 4 mandates, 8 recipients and 21 payouts',
     ]);
@@ -151,6 +155,7 @@ describe('db:seed', () => {
         },
         output,
         refusing,
+        testKeys,
       );
       expect(code).toBe(1);
       expect(output.errors).toEqual(['db:seed: refused by the parser']);
@@ -168,7 +173,7 @@ describe('refusals', () => {
       UJIRA_DB_MIGRATOR_URL:
         'postgresql://ujira_migrator:not-a-password@dpg-example-a.virginia-postgres.render.com:5432/ujira',
     };
-    expect(await runDevelopmentReset(['reset'], hosted, output, stellarAccounts)).toBe(1);
+    expect(await runDevelopmentReset(['reset'], hosted, output, stellarAccounts, testKeys)).toBe(1);
     expect(output.errors).toEqual([
       'db:reset: refused: UJIRA_DB_MIGRATOR_URL names a hosted database (Render, Railway or Supabase), which is never reset',
     ]);
@@ -177,7 +182,7 @@ describe('refusals', () => {
   it('refuses a seed aimed at another database than the migrator', async () => {
     const output = capture();
     const split = { ...env, UJIRA_DB_APP_URL: roleUrl(roleUrls, 'ujira_app', 'ujira_other') };
-    expect(await runDevelopmentReset(['seed'], split, output, stellarAccounts)).toBe(1);
+    expect(await runDevelopmentReset(['seed'], split, output, stellarAccounts, testKeys)).toBe(1);
     expect(output.errors).toEqual([
       'db:seed: refused: UJIRA_DB_APP_URL names another database than UJIRA_DB_MIGRATOR_URL',
     ]);
@@ -191,14 +196,14 @@ describe('refusals', () => {
       UJIRA_DB_TLS: 'off',
       UJIRA_DB_MIGRATOR_URL: url.toString(),
     };
-    expect(await runDevelopmentReset(['reset'], pooled, output, stellarAccounts)).toBe(1);
+    expect(await runDevelopmentReset(['reset'], pooled, output, stellarAccounts, testKeys)).toBe(1);
     expect(output.errors[0]).toMatch(/^db:reset: refused: UJIRA_DB_MIGRATOR_URL must not use/);
   });
 
   it('prints the usage for anything else', async () => {
     for (const argv of [[], ['drop'], ['reset', 'now']]) {
       const output = capture();
-      expect(await runDevelopmentReset(argv, env, output, stellarAccounts)).toBe(1);
+      expect(await runDevelopmentReset(argv, env, output, stellarAccounts, testKeys)).toBe(1);
       expect(output.errors).toEqual(['db:reset: usage: npm run db:reset, or npm run db:seed']);
     }
   });

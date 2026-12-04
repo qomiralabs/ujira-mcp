@@ -32,13 +32,20 @@ import {
   DatabaseConfigError,
   loadServiceDatabaseConfig,
   type Database,
+  type RecipientLabelProtector,
 } from '../db/index.js';
 import { createDemo } from '../demo/index.js';
 import { postgresTestWallets } from '../demo/sealed-wallets.js';
 import { EngineError } from '../errors.js';
 import { loadSelfSettings, type SelfSettings } from '../identity/self/config.js';
 import type { AgentKeyService } from '../keys/agent-keys.js';
-import { requireSealer, requireSubkey, sealerFromEnv } from '../keys/settings.js';
+import {
+  labelHashKeysFromEnv,
+  requireRecipientLabels,
+  requireSealer,
+  requireSubkey,
+  sealerFromEnv,
+} from '../keys/settings.js';
 import { createHttpServer } from '../mcp/http.js';
 import { loadHttpSettings } from '../mcp/public.js';
 import { loadFeeSponsorSettings } from '../payouts/fee-sponsorship.js';
@@ -81,6 +88,8 @@ interface SignInKeys {
   readonly addressKey: Buffer;
   readonly rateLimits: RateLimitSettings;
   readonly self: SelfWiring | undefined;
+  // Recipients are served from a session, and their labels are sealed.
+  readonly recipientLabels: RecipientLabelProtector;
 }
 
 function signInKeys(env: Env, self: SelfSettings): SignInKeys {
@@ -95,6 +104,7 @@ function signInKeys(env: Env, self: SelfSettings): SignInKeys {
           nullifierKey: self.nullifierKey,
         }
       : undefined,
+    recipientLabels: requireRecipientLabels(env, 'UJIRA_SIGN_IN=on'),
   };
 }
 
@@ -245,6 +255,7 @@ export async function startWeb(
   // A malformed key encryption key refuses to start even while nothing uses
   // it yet, so it is found when it is set, not when it is first needed.
   sealerFromEnv(env);
+  labelHashKeysFromEnv(env);
   const settings = loadSettings(env);
   const http = loadHttpSettings(env);
   const signInSettings = loadSignInSettings(env);
@@ -261,7 +272,14 @@ export async function startWeb(
   // nothing open.
   const dbConfig = signInSettings.enabled || postgresStore ? databaseConfig(env) : undefined;
   const keys = signInSettings.enabled ? signInKeys(env, selfSettings) : undefined;
-  const db = dbConfig === undefined ? undefined : createDatabase(dbConfig);
+  const db =
+    dbConfig === undefined
+      ? undefined
+      : createDatabase(
+          dbConfig,
+          {},
+          keys === undefined ? {} : { recipientLabels: keys.recipientLabels },
+        );
   const stores = postgresStore && db !== undefined ? postgresStores({ db, settings }) : undefined;
   // With the Postgres store the demo's test wallets are sealed rows, and
   // test-wallets.json is neither read nor written.

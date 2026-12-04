@@ -26,7 +26,7 @@ import {
   DATABASE_ENVIRONMENT_KEYS,
   type DatabaseEnvironment,
 } from './config.js';
-import { createDatabase } from './database.js';
+import { createDatabase, type DatabaseKeys } from './database.js';
 import {
   main as migrate,
   migrationTransport,
@@ -216,8 +216,12 @@ function databaseEnvironment(env: CliEnvironment): DatabaseEnvironment {
   return Object.fromEntries(DATABASE_ENVIRONMENT_KEYS.map((key) => [key, env[key]]));
 }
 
-async function seed(env: CliEnvironment, accounts: AccountParser): Promise<SeedReport> {
-  const db = createDatabase(loadDatabaseConfig(databaseEnvironment(env)));
+async function seed(
+  env: CliEnvironment,
+  accounts: AccountParser,
+  keys: DatabaseKeys,
+): Promise<SeedReport> {
+  const db = createDatabase(loadDatabaseConfig(databaseEnvironment(env)), {}, keys);
   try {
     return await seedDevelopment(db, accounts);
   } finally {
@@ -233,6 +237,9 @@ export async function runDevelopmentReset(
   env: CliEnvironment,
   output: CliOutput,
   accounts: AccountParser,
+  // The seed writes recipients, whose labels are sealed. Read just before it,
+  // so a refused run never needs them.
+  keys: () => DatabaseKeys = () => ({}),
 ): Promise<number> {
   const [command, ...rest] = argv;
   const name = command === 'seed' ? 'db:seed' : 'db:reset';
@@ -258,7 +265,7 @@ export async function runDevelopmentReset(
       const migrated = await migrate(['up'], env, output);
       if (migrated !== 0) return migrated;
     }
-    const report = await seed(env, accounts);
+    const report = await seed(env, accounts, keys());
     output.out(
       `${name}: wrote ${String(report.projectsCreated)} project(s), found ${String(report.projectsFound)} already seeded; ` +
         `the seed holds ${String(report.principals)} principals, ${String(report.projects)} projects, ` +

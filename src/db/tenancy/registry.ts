@@ -13,6 +13,7 @@ import { agentKeys } from '../repositories/agent-keys.js';
 import { audit } from '../repositories/audit.js';
 import { consoleMandates, receiptLog } from '../repositories/console-store.js';
 import { embedSessions, embedSettings } from '../repositories/embed-sessions.js';
+import { recipientErasures } from '../repositories/erasure.js';
 import { feeSponsorships } from '../repositories/fee-sponsorships.js';
 import { idempotencyKeys } from '../repositories/idempotency.js';
 import { jobs, payoutJobQueue } from '../repositories/jobs.js';
@@ -68,6 +69,7 @@ export const CROSS_TENANT_SUITES = {
   console: { consoleMandates, receiptLog },
   identity: { walletChallenges, recipientIdentities, identityProviderEvents },
   jobs: { jobs, payoutJobQueue, unwiredJobQueue },
+  erasure: { recipientErasures },
 } as const satisfies Readonly<Record<string, Repositories>>;
 
 export type SuiteName = keyof typeof CROSS_TENANT_SUITES;
@@ -120,6 +122,10 @@ export const OUTSIDE_TENANCY: Readonly<Record<string, string>> = {
     'ops.channel_accounts, the service own channel accounts for payout sends, which belong to no tenant; only the worker login reaches them, in db.unscoped(), and the app is refused, as channel-accounts.test.ts shows',
   'security-events#securityEventRetention':
     'the worker prune of old ops.security_events, which hold no tenant data',
+  'erasure#erasureLedger':
+    'the erasure ledger a restore replays, in db.unscoped() as the worker: one definer function owned by the retention role, answering only ids and times, across every tenant by design',
+  'signing-requests#signingRequestRetention':
+    'the worker prune of signing requests never signed, thirty days after they lapsed, one definer function owned by the retention role, whose policies show it only those rows, across every tenant by design',
 };
 
 // Exports that are not repositories: row mappers, page helpers, errors and
@@ -127,6 +133,7 @@ export const OUTSIDE_TENANCY: Readonly<Record<string, string>> = {
 export const NOT_REPOSITORIES: Readonly<Record<string, string>> = {
   'account-locks#LockWaitTimeoutError': 'an error class',
   'audit#AuditScopeError': 'an error class',
+  'erasure#erasedLabel': 'builds the marker an erased label reads; reads nothing',
   'newest-first#newerThan': 'a page condition, run inside a repository query',
   'newest-first#olderThan': 'a page condition, run inside a repository query',
   'newest-first#pageKey': 'reads the page cursor off a row',

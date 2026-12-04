@@ -176,5 +176,18 @@ export const signingRequests = {
   },
 };
 
+// The hourly prune, as the worker. A request nobody signed names the
+// destinations it would have allowed; thirty days after it lapsed nobody can
+// use it, so each call removes one batch of those, across every tenant, and
+// says how many.
+export const signingRequestRetention = {
+  deleteLapsed: async (db: Tx, batchSize: number): Promise<number> => {
+    const result = await sql<{ removed: number }>`
+      select ujira.signing_requests_delete_lapsed(${batchSize}::integer)::integer as removed
+    `.execute(db);
+    return result.rows[0]?.removed ?? 0;
+  },
+};
+
 // For the cross-tenant matrix, which requires a case for each method here.
 export const signingRequestRepositories = { signingRequests } as const;

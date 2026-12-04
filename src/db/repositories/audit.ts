@@ -47,6 +47,7 @@ export const AUDIT_ACTIONS = Object.freeze([
   'project.payout_minimums_changed',
   'project.cashout_bearer_changed',
   'fee_terms.recorded',
+  'recipient.erased',
 ] as const);
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 

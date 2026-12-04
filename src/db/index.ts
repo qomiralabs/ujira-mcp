@@ -274,6 +274,19 @@ export {
   type LabelVerifyReport,
 } from './label-backfill.js';
 export {
+  erasedLabel,
+  erasureLedger,
+  MAX_LEDGER_PAGE,
+  recipientErasures,
+  type ErasureCounts,
+  type ErasureOutcome,
+  type ErasureRequest,
+  type ErasureRequester,
+  type LedgerCursor,
+  type LedgerEntry,
+  type RecipientErasure,
+} from './repositories/erasure.js';
+export {
   feeSponsorships,
   type FeeCap,
   type NewSponsoredFee,
@@ -282,6 +295,7 @@ export {
 } from './repositories/fee-sponsorships.js';
 export {
   SIGNING_ACTIONS,
+  signingRequestRetention,
   signingRequests,
   type NewSigningRequest,
   type SigningAction,

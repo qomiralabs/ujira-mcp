@@ -22,6 +22,7 @@ import { mandates } from './repositories/mandates.js';
 import { rateLimits } from './repositories/rate-limits.js';
 import { payoutMethods, recipients } from './repositories/recipients.js';
 import { authChallenges, sessions } from './repositories/sessions.js';
+import { signingRequests } from './repositories/signing-requests.js';
 import { walletChallenges } from './repositories/wallet-challenges.js';
 import { testAccount, testAccounts, testContract, testHex32 } from './testing/accounts.js';
 import { insertProject, insertTenant } from './testing/admin-tenants.js';
@@ -107,38 +108,58 @@ async function challengeLapsed(ids: readonly string[], ago: string): Promise<voi
 }
 
 async function holdings(context: ProjectContext): Promise<Holdings> {
-  const { recipientId, methodId } = await db.tenant(context).transaction(async (tx) => {
-    const mandate = await mandates.create(
-      tx,
-      {
-        name: 'Payroll',
-        network: 'stellar:testnet',
-        contractAddress: testContract(),
-        asset: 'USDC',
-        scale: 7,
-        agent: { address: testAccount() },
-        principalWallet: testAccount(),
-      },
-      testAccounts,
-    );
-    const recipient = await recipients.create(tx, {
-      mandateId: mandate.id,
-      label: `Ada ${randomUUID().slice(0, 8)}`,
-      recipientRef: testHex32(),
+  const { recipientId, methodId, unsignedRequestId } = await db
+    .tenant(context)
+    .transaction(async (tx) => {
+      const mandate = await mandates.create(
+        tx,
+        {
+          name: 'Payroll',
+          network: 'stellar:testnet',
+          contractAddress: testContract(),
+          asset: 'USDC',
+          scale: 7,
+          agent: { address: testAccount() },
+          principalWallet: testAccount(),
+        },
+        testAccounts,
+      );
+      const recipient = await recipients.create(tx, {
+        mandateId: mandate.id,
+        label: `Ada ${randomUUID().slice(0, 8)}`,
+        recipientRef: testHex32(),
+      });
+      const method = await payoutMethods.addWallet(
+        tx,
+        {
+          recipientId: recipient.id,
+          destination: testAccount(),
+          destinationCheck: { receivable: true },
+          verified: false,
+          addedBy: 'owner',
+        },
+        testAccounts,
+      );
+      // One request nobody signed, lapsed past its thirty days below.
+      const unsigned = await signingRequests.create(
+        tx,
+        {
+          mandateId: mandate.id,
+          action: 'allow_recipients',
+          network: 'stellar:testnet',
+          signer: testAccount(),
+          envelope: 'AAAAAgAAAAB=',
+          summary: 'Allow a wallet',
+          expiresAt: new Date(Date.now() + 600_000),
+        },
+        testAccounts,
+      );
+      return { recipientId: recipient.id, methodId: method.id, unsignedRequestId: unsigned.id };
     });
-    const method = await payoutMethods.addWallet(
-      tx,
-      {
-        recipientId: recipient.id,
-        destination: testAccount(),
-        destinationCheck: { receivable: true },
-        verified: false,
-        addedBy: 'owner',
-      },
-      testAccounts,
-    );
-    return { recipientId: recipient.id, methodId: method.id };
-  });
+  await admin.query(
+    `update ujira.signing_requests set expires_at = now() - interval '31 days' where id = $1`,
+    [unsignedRequestId],
+  );
 
   const neverUsed = await challenge(context, methodId);
   const spentUnproven = await challenge(context, methodId);
@@ -402,7 +423,8 @@ describe('the scheduled retention prunes', () => {
       expect(line).not.toMatch(UUID);
       removed[match?.[1] ?? line] = Number.parseInt(match?.[2] ?? '', 10);
     }
-    // Two lapsed challenges, two ended embed sessions and one lapsed key in
+    // Two lapsed challenges, two ended embed sessions, one unsigned signing
+    // request and one lapsed key in
     // each of three projects, and one of each shared row.
     expect(removed).toEqual({
       auth_challenge: 1,
@@ -411,6 +433,7 @@ describe('the scheduled retention prunes', () => {
       rate_limit_bucket: 1,
       security_event: 1,
       embed_session: 6,
+      signing_request: 3,
       idempotency_key: 3,
     });
 

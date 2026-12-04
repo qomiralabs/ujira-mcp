@@ -19,6 +19,7 @@ export const PRUNE_HEARTBEATS = [
   'rate_limit_bucket_prune',
   'security_event_prune',
   'embed_session_prune',
+  'signing_request_prune',
   'idempotency_key_prune',
 ] as const;
 export type PruneHeartbeat = (typeof PRUNE_HEARTBEATS)[number];

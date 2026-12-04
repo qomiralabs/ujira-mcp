@@ -312,6 +312,20 @@ export interface RecipientsTable {
   readonly status: Generated<string>;
   readonly created_at: Generated<Date>;
   readonly updated_at: Generated<Date>;
+  // Set once, by the erasure, which the database then stamps with its own time.
+  readonly erased_at: ColumnType<Date | null, never, Date | string>;
+}
+
+// One row per erased recipient, stamped by the database and never changed.
+export interface RecipientErasuresTable {
+  readonly principal_id: string;
+  readonly project_id: string;
+  readonly id: Generated<string>;
+  readonly recipient_id: string;
+  readonly requested_by: string;
+  readonly actor_kind: string;
+  readonly actor_id: string | null;
+  readonly erased_at: DatabaseOnly<Date>;
 }
 
 export interface RecipientPiiTable {
@@ -710,6 +724,7 @@ export interface Schema {
   'ujira.agent_keys': AgentKeysTable;
   'ujira.mandates': MandatesTable;
   'ujira.recipients': RecipientsTable;
+  'ujira.recipient_erasures': RecipientErasuresTable;
   'ujira.recipient_pii': RecipientPiiTable;
   'ujira.payout_methods': PayoutMethodsTable;
   'ujira.fee_sponsor_days': FeeSponsorDaysTable;
@@ -959,6 +974,17 @@ export const SCHEMA_COLUMNS = {
     status: true,
     created_at: true,
     updated_at: true,
+    erased_at: true,
+  },
+  'ujira.recipient_erasures': {
+    principal_id: true,
+    project_id: true,
+    id: true,
+    recipient_id: true,
+    requested_by: true,
+    actor_kind: true,
+    actor_id: true,
+    erased_at: true,
   },
   'ujira.recipient_pii': {
     principal_id: true,

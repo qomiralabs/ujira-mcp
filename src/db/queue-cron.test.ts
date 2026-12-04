@@ -66,7 +66,7 @@ describe('the schedule', () => {
         [0, 13, 23].every((hour) => item.match({ min, hour, date: 29, month: 11, dow: 0 })),
       ),
     );
-    expect(minutes).toEqual([[7], [17], [27], [32], [37], [47], [57]]);
+    expect(minutes).toEqual([[7], [17], [27], [32], [37], [47], [52], [57]]);
   });
 
   it('refuses a scheduled task that has no handler', () => {

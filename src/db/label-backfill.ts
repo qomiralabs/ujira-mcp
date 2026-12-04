@@ -133,7 +133,9 @@ async function begin(client: pg.Client, readOnly: boolean): Promise<void> {
   );
 }
 
-const PENDING = '(label is not null or label_key_version <> $1::bigint)';
+// An erased recipient holds the erasure marker in the plain column and nothing
+// sealed, by design, and never changes again, so it is never pending.
+const PENDING = '(erased_at is null and (label is not null or label_key_version <> $1::bigint))';
 
 async function pendingCount(client: pg.Client, version: number): Promise<number> {
   await begin(client, true);
@@ -334,6 +336,8 @@ export async function verifyLabels(
                   label_hash, label_key_version::text as label_key_version
              from ujira.recipients
             where id > $1::uuid
+              -- An erased recipient has no label left to check.
+              and erased_at is null
             order by id
             limit $2`,
           [after, size],

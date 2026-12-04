@@ -7,7 +7,9 @@
 //
 // Variables are not managed here: they hold the testnet keys and the mandate, and
 // stay in Railway. The image's own ENTRYPOINT and CMD start the server, so there is
-// no start command, and PORT=8080 comes from the Dockerfile.
+// no start command, and PORT=8080 comes from the Dockerfile. The service keeps
+// nothing on disk (UJIRA_STORE=postgres), so it mounts no volume and Railway
+// overlaps deploys.
 
 import { defineRailway, project, service, volume, type ProjectDefinition } from 'railway/iac';
 
@@ -20,7 +22,11 @@ type Definition = Omit<ProjectDefinition, 'name'> & { variables: { managed: bool
 export const partial = 'ujira-mcp';
 
 export default defineRailway(() => {
-  // Holds receipts.json (UJIRA_RECEIPTS_FILE) across deploys.
+  // Held the file store's JSON files before UJIRA_STORE=postgres. It is no
+  // longer mounted: with a volume attached Railway stops the old deployment
+  // before it starts the new one, so a deploy that fails its health check
+  // left the site down. Kept, detached, until its copy of the old files is
+  // deleted; docs/runbooks/stateless-deploys.md has the steps.
   const data = volume('ujira-mcp-volume', {
     region: 'us-east4-eqdc4a',
     sizeMB: 5000,
@@ -31,8 +37,17 @@ export default defineRailway(() => {
   const ujiraMcp = service('ujira-mcp', {
     build: { buildEnvironment: 'V3', builder: 'DOCKERFILE', dockerfilePath: 'Dockerfile' },
     deploy: {
+      // A new deployment takes traffic only once /healthz answers, within 60 s
+      // of its start, migrations included; until then the old one serves.
       healthcheckPath: '/healthz',
       healthcheckTimeout: 60,
+      // The old deployment keeps running this long after the new one is live,
+      // so requests it already holds finish while the edge moves over.
+      overlapSeconds: 20,
+      // Then it gets SIGTERM, and this long before SIGKILL: more than the
+      // server's own 20 s stop budget, so it stops the web role and hands the
+      // worker's jobs back to the queue cleanly.
+      drainingSeconds: 30,
       restartPolicyType: 'ON_FAILURE',
       restartPolicyMaxRetries: 10,
     },
@@ -41,7 +56,6 @@ export default defineRailway(() => {
       serviceDomains: { 'ujira-mcp-production.up.railway.app': {} },
       customDomains: { 'ujira.co': { port: 8080 }, 'www.ujira.co': { port: 8080 } },
     },
-    volumeMounts: { '/data': data },
   });
 
   const definition: Definition = {

@@ -51,6 +51,10 @@ FROM node:22.23.5-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b
 # a caller could then choose their own rate limit bucket whenever X-Real-IP
 # went missing. Behind another proxy, set UJIRA_CLIENT_IP_HEADER to the header
 # it overwrites; facing the internet directly, set UJIRA_TRUST_PROXY=0.
+# UJIRA_RECEIPTS_FILE is where the file store, the default, keeps its files,
+# and it needs a volume at /data. With UJIRA_STORE=postgres, as ujira.co runs,
+# nothing reads or writes /data and the container needs no volume, which lets
+# a host start the new release before it stops the old one.
 ENV NODE_ENV=production \
     PORT=8080 \
     UJIRA_NETWORK=testnet \
@@ -74,7 +78,9 @@ COPY --from=embed /embed/dist ./embed/dist
 COPY site ./site
 COPY docker/entrypoint.sh /usr/local/bin/ujira-entrypoint
 # setpriv is how the entrypoint drops to the node user; fail the build if the
-# base image ever stops shipping it rather than run the server as root.
+# base image ever stops shipping it rather than run the server as root. /data
+# is owned by node so that a new volume mounted there for the file store
+# starts out writable by the server.
 RUN chmod 0755 /usr/local/bin/ujira-entrypoint \
     && command -v setpriv \
     && mkdir -p /data \

@@ -157,7 +157,7 @@ UJIRA_MANDATE_FILE=/path/to/mandate.json UJIRA_AGENT_KEY_FILE=/path/to/agent.tom
 
 `node dist/mcp/http-main.js` (the `ujira-mcp-http` command) still starts the web role on its own.
 
-Or with Docker. The image runs the server as the `node` user and keeps receipts in `/data`, so mount a volume there:
+Or with Docker. The image runs the server as the `node` user and, with the file store (the default), keeps receipts and the console's files in `/data`, so mount a volume there. With `UJIRA_STORE=postgres` nothing is written to disk and no volume is needed:
 
 ```sh
 docker build -t ujira-mcp .
@@ -236,11 +236,11 @@ Seven more Graphile cron jobs in the worker role keep expired rows from piling u
 
 ### Deploy on Railway
 
-`.railway/railway.ts` is the service's Railway configuration as code: it builds the `Dockerfile`, checks `/healthz` (60 second timeout) before a deploy goes live, restarts the server on failure up to 10 times, mounts the volume at `/data` and serves `ujira.co` and `www.ujira.co` on port 8080. Variables, which hold the keys and the mandate, are left unmanaged and stay in Railway. It replaced `railway.json`, which Railway stops reading on 2026-12-01. After `npm ci`, preview a change with `railway config plan` and apply it with `railway config apply`; for your own deployment, change the project, volume and domain names in that file first. The server listens on `PORT`, 8080 in the image.
+`.railway/railway.ts` is the service's Railway configuration as code: it builds the `Dockerfile`, checks `/healthz` (60 second timeout) before a deploy goes live, keeps the old deployment running 20 seconds after the new one is live and then gives it 30 seconds to stop, restarts the server on failure up to 10 times, and serves `ujira.co` and `www.ujira.co` on port 8080. It mounts no volume: the live service runs `UJIRA_STORE=postgres` and keeps nothing on disk, so Railway overlaps deploys, and a deploy that never gets healthy leaves the old one serving. Moving a service off its volume is in `docs/runbooks/stateless-deploys.md`. Variables, which hold the keys and the mandate, are left unmanaged and stay in Railway. It replaced `railway.json`, which Railway stops reading on 2026-12-01. After `npm ci`, preview a change with `railway config plan` and apply it with `railway config apply`; for your own deployment, change the project, volume and domain names in that file first. The server listens on `PORT`, 8080 in the image.
 
 ```sh
 railway init
-railway volume add --mount-path /data
+railway volume add --mount-path /data   # only for the file store, UJIRA_STORE=file
 railway variables --set "UJIRA_MANDATE_JSON=$(cat mandate.json)"
 railway variables --set "UJIRA_AGENT_SECRET=..." --set "UJIRA_EXECUTOR_SECRET=..."
 railway up
@@ -259,7 +259,7 @@ The mandate and key settings are the ones under Configure. These are for the HTT
 | --- | --- | --- |
 | `PORT` | `8080` | Port to listen on. |
 | `UJIRA_HTTP_HOST` | `0.0.0.0` | Address to listen on. |
-| `UJIRA_RECEIPTS_FILE` | `/data/receipts.json` in the image | The shared receipt log. Put it on a volume. The server refuses to start if it cannot write there. |
+| `UJIRA_RECEIPTS_FILE` | `/data/receipts.json` in the image | The file store's receipt log. Put it on a volume. With the file store the server refuses to start if it cannot write there; with `UJIRA_STORE=postgres` it is never read or written. |
 | `UJIRA_PUBLIC_MAX_AMOUNT` | `100000000` (10 USDC) | The largest payout a caller may ask for, in minor units. Keep it below the mandate's approval threshold. |
 | `UJIRA_PAYOUTS_PER_HOUR` | `5` | `request_payout` calls an hour from one address (an IPv6 caller counts by its /64). |
 | `UJIRA_TOOL_CALLS_PER_MINUTE` | `120` | Tool calls a minute from everyone together. |
@@ -298,7 +298,7 @@ The faucet, test recipients, the recycler and the SDP rail are the demo's, so th
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `UJIRA_DATA_DIR` | the directory of `UJIRA_RECEIPTS_FILE`, else `./data` | Where the console registry (mandates it created, recipient names, last faucet top up per wallet) and the test recipients' keys (`test-wallets.json`, mode 600) are kept. Put it on a volume. With `UJIRA_STORE=postgres` the database holds both instead, the keys sealed under `UJIRA_KEY_ENCRYPTION_KEY`. |
+| `UJIRA_DATA_DIR` | the directory of `UJIRA_RECEIPTS_FILE`, else `./data` | Where the console registry (mandates it created, recipient names, last faucet top up per wallet) and the test recipients' keys (`test-wallets.json`, mode 600) are kept. Put it on a volume; with the file store the server refuses to start if it cannot write there. With `UJIRA_STORE=postgres` the database holds both instead, the keys sealed under `UJIRA_KEY_ENCRYPTION_KEY`, and the directory is never made, read or written. |
 | `UJIRA_TREASURY_SECRET` or `UJIRA_TREASURY_KEY_FILE` | none | Demo. The key that pays test USDC from the faucet. Without it the faucet and the recycler are off, and test recipients' keys are not kept. |
 | `UJIRA_FAUCET_AMOUNT` | `500000000` (50 USDC) | Demo. The faucet's target, in minor units: a top up sends the target minus what the wallet holds, and nothing when it holds the target or more. |
 | `UJIRA_FAUCET_COOLDOWN_SECONDS` | `600` | Demo. The least time between two top ups of one wallet. Earlier asks answer `faucet_cooldown` with `retryAfterSeconds`. |

@@ -259,6 +259,45 @@ describe('startWeb', () => {
     }
   });
 
+  // Root may write to any directory, so only a user can be refused one.
+  const asRoot = process.getuid?.() === 0;
+  const fix = 'mount a writable volume there, or set UJIRA_STORE=postgres';
+
+  it.skipIf(asRoot)(
+    'with the file store, refuses to start when the receipts directory cannot be made, naming the setting and never the path',
+    async () => {
+      const vars = await env();
+      const locked = join(vars['UJIRA_DATA_DIR'] ?? '', 'locked');
+      mkdirSync(locked, { mode: 0o555 });
+      const receipts = join(locked, 'volume', 'receipts.json');
+      for (const store of [{}, { UJIRA_STORE: 'file' }]) {
+        await expect(
+          startWeb({ ...vars, ...store, UJIRA_RECEIPTS_FILE: receipts }, () => undefined),
+        ).rejects.toMatchObject({
+          code: 'config_invalid',
+          message: `UJIRA_STORE=file cannot write to the directory of UJIRA_RECEIPTS_FILE: ${fix}`,
+        });
+      }
+      expect(await tryConnect(Number(vars['PORT']))).toBe('ECONNREFUSED');
+    },
+  );
+
+  it.skipIf(asRoot)(
+    'with the file store, refuses to start on a data directory it cannot write to',
+    async () => {
+      const vars = await env();
+      const readOnly = join(vars['UJIRA_DATA_DIR'] ?? '', 'read-only');
+      mkdirSync(readOnly, { mode: 0o555 });
+      await expect(
+        startWeb({ ...vars, UJIRA_DATA_DIR: readOnly }, () => undefined),
+      ).rejects.toMatchObject({
+        code: 'config_invalid',
+        message: `UJIRA_STORE=file cannot write to UJIRA_DATA_DIR (by default the directory of UJIRA_RECEIPTS_FILE): ${fix}`,
+      });
+      expect(await tryConnect(Number(vars['PORT']))).toBe('ECONNREFUSED');
+    },
+  );
+
   it('rejects with the system code when the port is taken, and stops its timers', async () => {
     const keepStop = vi.spyOn(MandateKeepAlive.prototype, 'stop');
     const vars = await env();

@@ -8,7 +8,7 @@
 // the console from Postgres when UJIRA_STORE=postgres.
 
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -388,6 +388,74 @@ describe('the web role with UJIRA_STORE=postgres', () => {
     } finally {
       await web.stop();
     }
+  });
+
+  it('starts and serves with no data directory, and writes nothing to a read only one', async () => {
+    const on = await freshDatabase();
+    if (database === undefined) throw new Error('no database');
+    const owner = account();
+    const m = { id: contract(), principal: owner, createdAt: at(1), createTx: hash() };
+    const agent = keypair('postgres-store-agent');
+    await (
+      await PostgresRegistry.open({ db: on, tenants: tenantsOn(on), agent: agent.publicKey() })
+    ).addMandate(m);
+
+    const d = mkdtempSync(join(tmpdir(), 'ujira-pg-web-'));
+    dirs.push(d);
+    // The image keeps the files under /data; with no volume there is nothing there.
+    const missing = join(d, 'data');
+    // A volume left behind, mounted read only.
+    const readOnly = join(d, 'read-only');
+    mkdirSync(readOnly, { mode: 0o555 });
+    const base = {
+      UJIRA_MANDATE_ID: MANDATE,
+      UJIRA_AGENT_SECRET: agent.secret(),
+      UJIRA_RECEIPTS_FILE: join(missing, 'receipts.json'),
+      UJIRA_CONSOLE_DIR: join(d, 'console'),
+      UJIRA_SITE_DIR: join(d, 'site'),
+      UJIRA_HTTP_HOST: '127.0.0.1',
+      UJIRA_KEEPALIVE: 'off',
+      // The demo with a treasury, as ujira.co runs it, keeps test wallets.
+      UJIRA_NETWORK: 'testnet',
+      UJIRA_DEMO_FEATURES: 'on',
+      UJIRA_TREASURY_SECRET: keypair('postgres-store-treasury').secret(),
+      UJIRA_KEY_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+      UJIRA_STORE: 'postgres',
+      // The logins the live service holds: no reader, and no migrator, which
+      // the image's entrypoint takes away before the server starts.
+      UJIRA_DB_APP_URL: roleUrl(roleUrls, 'ujira_app', database.name),
+      UJIRA_DB_WORKER_URL: roleUrl(roleUrls, 'ujira_worker', database.name),
+      UJIRA_DB_TLS: 'off',
+    };
+    for (const dataDir of [{}, { UJIRA_DATA_DIR: readOnly }]) {
+      const port = await freePort();
+      const lines: string[] = [];
+      const web = await startWeb(
+        { ...base, ...dataDir, PORT: String(port) },
+        (line) => lines.push(line),
+        1_000,
+      );
+      try {
+        expect(lines).toEqual(
+          expect.arrayContaining([
+            'store: postgres',
+            expect.stringMatching(/^demo on: faucet on,/),
+          ]),
+        );
+        expect((await fetch(`http://127.0.0.1:${String(port)}/healthz`)).status).toBe(200);
+        const answer = await fetch(
+          `http://127.0.0.1:${String(port)}/api/mandates?principal=${owner}`,
+        );
+        expect(answer.status).toBe(200);
+        expect(await answer.json()).toEqual({
+          mandates: [{ id: m.id, createdAt: m.createdAt, createTx: m.createTx }],
+        });
+      } finally {
+        await web.stop();
+      }
+    }
+    expect(existsSync(missing)).toBe(false);
+    expect(readdirSync(readOnly)).toEqual([]);
   });
 
   it('with sign in on, lists and pays only for sessions that may act for the mandate', async () => {

@@ -46,20 +46,40 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
+// Stand ins that send the script down its root path while a user runs it:
+// `id` says root, `setpriv` runs the command after its `--`, and `mkdir` and
+// `chown` only record what they were asked, one line each, in $DIRS.
+const AS_ROOT: Readonly<Record<string, string>> = {
+  id: '#!/bin/sh\necho 0\n',
+  setpriv: '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n',
+  mkdir: '#!/bin/sh\necho "mkdir $*" >> "$DIRS"\n',
+  chown: '#!/bin/sh\necho "chown $*" >> "$DIRS"\n',
+};
+
+// As AS_ROOT, on a volume mounted read only: chown fails.
+const AS_ROOT_READ_ONLY: Readonly<Record<string, string>> = {
+  ...AS_ROOT,
+  chown: '#!/bin/sh\necho "chown: Read-only file system" >&2\nexit 1\n',
+};
+
 function run(
   args: readonly string[],
   env: Record<string, string>,
-): { status: number | null; calls: Call[] } {
+  fakes: Readonly<Record<string, string>> = {},
+): { status: number | null; calls: Call[]; dirs: string[]; stderr: string } {
   const dir = mkdtempSync(join(tmpdir(), 'ujira-entrypoint-'));
   dirs.push(dir);
-  const fake = join(dir, 'node');
-  writeFileSync(fake, FAKE_NODE);
-  chmodSync(fake, 0o755);
+  for (const [name, script] of Object.entries({ ...fakes, node: FAKE_NODE })) {
+    writeFileSync(join(dir, name), script);
+    chmodSync(join(dir, name), 0o755);
+  }
   const calls = join(dir, 'calls');
+  const made = join(dir, 'dirs');
   const result = spawnSync('sh', [ENTRYPOINT, ...args], {
-    env: { PATH: `${dir}:/usr/bin:/bin`, CALLS: calls, ...env },
+    env: { PATH: `${dir}:/usr/bin:/bin`, CALLS: calls, DIRS: made, ...env },
     encoding: 'utf8',
   });
+  const madeText = existsSync(made) ? readFileSync(made, 'utf8') : '';
   const text = existsSync(calls) ? readFileSync(calls, 'utf8') : '';
   const records = text
     .split('--\n')
@@ -72,7 +92,12 @@ function run(
           .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]),
       ),
     );
-  return { status: result.status, calls: records };
+  return {
+    status: result.status,
+    calls: records,
+    dirs: madeText.split('\n').filter((line) => line !== ''),
+    stderr: result.stderr,
+  };
 }
 
 const SERVER = ['node', 'dist/server/main.js'];
@@ -148,3 +173,63 @@ describe.skipIf(asRoot || process.platform !== 'linux')('docker/entrypoint.sh', 
     ]);
   });
 });
+
+describe.skipIf(asRoot || process.platform !== 'linux')(
+  'docker/entrypoint.sh started as root',
+  () => {
+    it('hands the file store its default directory, /data, before the server starts', () => {
+      const { status, calls, dirs: made } = run(SERVER, {}, AS_ROOT);
+      expect(status).toBe(0);
+      expect(made).toEqual(['mkdir -p /data', 'chown node:node /data']);
+      expect(calls.map((call) => call['args'])).toEqual(['dist/server/main.js']);
+    });
+
+    it('hands over the receipts directory and the data directory when they are set apart', () => {
+      const { dirs: made } = run(
+        SERVER,
+        {
+          UJIRA_STORE: 'file',
+          UJIRA_RECEIPTS_FILE: '/srv/receipts/receipts.json',
+          UJIRA_DATA_DIR: '/srv/console',
+        },
+        AS_ROOT,
+      );
+      expect(made).toEqual([
+        'mkdir -p /srv/receipts',
+        'chown node:node /srv/receipts',
+        'mkdir -p /srv/console',
+        'chown node:node /srv/console',
+      ]);
+    });
+
+    it('with UJIRA_STORE=postgres, makes and touches no directory, so no volume is needed', () => {
+      const {
+        status,
+        calls,
+        dirs: made,
+      } = run(
+        SERVER,
+        {
+          UJIRA_STORE: 'postgres',
+          UJIRA_RECEIPTS_FILE: '/data/receipts.json',
+          UJIRA_DATA_DIR: '/data',
+          UJIRA_DB_MIGRATOR_URL: MIGRATOR,
+        },
+        AS_ROOT,
+      );
+      expect(status).toBe(0);
+      expect(made).toEqual([]);
+      expect(calls.map((call) => call['args'])).toEqual([
+        'dist/server/migrate-main.js',
+        'dist/server/main.js',
+      ]);
+    });
+
+    it('leaves a directory it cannot hand over to the server, which refuses and names the setting', () => {
+      const { status, calls, stderr } = run(SERVER, {}, AS_ROOT_READ_ONLY);
+      expect(status).toBe(0);
+      expect(stderr).toBe('');
+      expect(calls.map((call) => call['args'])).toEqual(['dist/server/main.js']);
+    });
+  },
+);

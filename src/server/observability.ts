@@ -68,6 +68,7 @@ export function observabilityFromEnv(o: ObservabilityFromEnv): Observability {
   const database = databaseProbeFromEnv(o.env);
   const health = new DeepHealth({
     ...(database.probe === undefined ? {} : { database: database.probe }),
+    ...(database.backup === undefined ? {} : { backup: database.backup }),
     rpc: (call) => o.wiring.adapter.health(call),
     heartbeats,
     ...(o.channels === undefined

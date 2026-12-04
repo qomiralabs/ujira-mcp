@@ -99,6 +99,29 @@ describe('what counts as down or degraded', () => {
     });
   });
 
+  it('is degraded when the newest backup is stale, naming the backup', () => {
+    const backup = (status: string) => ({
+      status,
+      lastAt: '2026-11-30T03:17:00.000Z',
+      ageSeconds: 147_000,
+      maxAgeSeconds: 93_600,
+    });
+    const stale = json(200, deepBody('degraded', { backup: backup('stale') }));
+    expect(judgeDeep(stale)).toEqual({ reasons: ['status degraded', 'backup stale'], down: false });
+    expect(assessAnswers(AT, SHALLOW_OK, stale).health).toBe('degraded');
+    const failing = json(
+      200,
+      deepBody('degraded', { backup: { ...backup('failing'), code: 'ECONNRESET' } }),
+    );
+    expect(judgeDeep(failing).reasons).toEqual(['status degraded', 'backup failing (ECONNRESET)']);
+    expect(judgeDeep(json(200, deepBody('ok', { backup: backup('ok') }))).reasons).toEqual([]);
+    expect(
+      judgeDeep(json(200, deepBody('ok', { backup: backup('not_configured') }))).reasons,
+    ).toEqual([]);
+    // A server from before the backup part answers without one, and passes.
+    expect(judgeDeep(DEEP_OK).reasons).toEqual([]);
+  });
+
   it('is degraded when the chain RPC fails, with its code', () => {
     const deep = json(200, deepBody('degraded', { rpc: { status: 'failing', code: 'TIMEOUT' } }));
     expect(assessAnswers(AT, SHALLOW_OK, deep).health).toBe('degraded');

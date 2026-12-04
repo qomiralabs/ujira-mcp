@@ -9,7 +9,9 @@
 //   degraded  the chain RPC fails, or the worker, the reconcile sweep or a
 //             retention prune is late, or the channel accounts are short,
 //             low on fees or not looked after; /v1 still takes payouts, and
-//             jobs wait and retry
+//             jobs wait and retry. Also when the newest off site backup is
+//             more than 26 hours old: nothing is wrong with serving, but one
+//             more lost night would be.
 //   down      the database fails: nothing that moves money can be recorded
 //
 // A part this process does not use is `not_configured` and never lowers the
@@ -19,6 +21,7 @@
 
 import { callOptions, type CallOptions } from '../chain/adapter.js';
 import {
+  backupCompletions,
   createDatabase,
   DatabaseConfigError,
   loadServiceDatabaseConfig,
@@ -46,6 +49,19 @@ export interface RpcReport extends ProbeReport {
   readonly latestLedger?: number;
 }
 
+/**
+ * The newest off site backup the backup job recorded. Its time and age only:
+ * never the bucket, the key or anything that reaches them.
+ */
+export interface BackupReport {
+  readonly status: 'ok' | 'stale' | 'failing' | 'not_configured';
+  /** ISO 8601, or null before the first backup or when it could not be read. */
+  readonly lastAt: string | null;
+  readonly ageSeconds: number | null;
+  readonly maxAgeSeconds: number;
+  readonly code?: string;
+}
+
 export interface HealthReport {
   readonly status: HealthStatus;
   readonly checkedAt: string;
@@ -58,12 +74,18 @@ export interface HealthReport {
     readonly prunes: Readonly<Record<PruneHeartbeat, HeartbeatState>>;
     /** The channel accounts payouts execute from, as the last upkeep run found them. */
     readonly channels: ChannelReport;
+    readonly backup: BackupReport;
   };
 }
 
 export interface DeepHealthOptions {
   /** Resolves when the database answers. Unset, the database is not configured. */
   readonly database?: () => Promise<void>;
+  /**
+   * When the newest backup was recorded, or null before the first. Unset, the
+   * process has no database to read it from.
+   */
+  readonly backup?: () => Promise<Date | null>;
   /** The chain adapter's health call. Unset, the chain is not configured. */
   readonly rpc?: (o: CallOptions) => Promise<{ ok: boolean; latestLedger: number }>;
   readonly heartbeats: Heartbeats;
@@ -79,6 +101,8 @@ export interface DeepHealthOptions {
 
 export const PROBE_TIMEOUT_MS = 2_000;
 export const HEALTH_CACHE_MS = 5_000;
+/** The backup runs nightly; two hours of slack covers a slow or queued run. */
+export const BACKUP_MAX_AGE_MS = 26 * 60 * 60 * 1000;
 
 class ProbeTimeout extends Error {
   readonly code = 'TIMEOUT';
@@ -159,12 +183,30 @@ export class DeepHealth {
     return { status: 'ok', ms: result.ms, latestLedger: result.value.latestLedger };
   }
 
+  private async backup(): Promise<BackupReport> {
+    const maxAgeSeconds = Math.floor(BACKUP_MAX_AGE_MS / 1000);
+    const read = this.o.backup;
+    const none = { lastAt: null, ageSeconds: null, maxAgeSeconds };
+    if (read === undefined) return { status: 'not_configured', ...none };
+    const result = await this.timed(read);
+    if (!result.ok) return { status: 'failing', ...none, code: result.code };
+    // Before the first recorded backup there is nothing to be late against.
+    if (result.value === null) return { status: 'not_configured', ...none };
+    const age = this.now() - result.value.getTime();
+    return {
+      status: age > BACKUP_MAX_AGE_MS ? 'stale' : 'ok',
+      lastAt: result.value.toISOString(),
+      ageSeconds: Math.max(0, Math.floor(age / 1000)),
+      maxAgeSeconds,
+    };
+  }
+
   private heartbeat(name: HeartbeatName): HeartbeatState {
     return this.o.heartbeats.state(name);
   }
 
   private async run(): Promise<HealthReport> {
-    const [database, rpc] = await Promise.all([this.database(), this.rpc()]);
+    const [database, rpc, backup] = await Promise.all([this.database(), this.rpc(), this.backup()]);
     const worker = this.heartbeat('worker');
     const reconcile = this.heartbeat('reconcile');
     const prunes = Object.fromEntries(
@@ -177,13 +219,15 @@ export class DeepHealth {
       worker.status === 'stale' ||
       reconcile.status === 'stale' ||
       stalePrunes.length > 0 ||
-      channelsShort;
+      channelsShort ||
+      backup.status === 'stale' ||
+      backup.status === 'failing';
     const status: HealthStatus =
       database.status === 'failing' ? 'down' : rpc.status === 'failing' || late ? 'degraded' : 'ok';
     const report: HealthReport = {
       status,
       checkedAt: new Date(this.now()).toISOString(),
-      checks: { database, rpc, worker, reconcile, prunes, channels },
+      checks: { database, rpc, worker, reconcile, prunes, channels, backup },
     };
     if (status !== 'ok') {
       this.o.log?.(
@@ -198,6 +242,10 @@ export class DeepHealth {
           reconcile: reconcile.status,
           stalePrunes: stalePrunes.length === 0 ? undefined : stalePrunes.join(','),
           channels: channelsShort ? channels.status : undefined,
+          // Named only when it is why: a quiet backup adds nothing to the line.
+          backup:
+            backup.status === 'stale' || backup.status === 'failing' ? backup.status : undefined,
+          backupCode: backup.code,
         }),
       );
     }
@@ -222,6 +270,8 @@ type Env = Readonly<Record<string, string | undefined>>;
 export interface DatabaseProbe {
   /** Unset when this process has no database configured. */
   readonly probe?: () => Promise<void>;
+  /** When the newest backup was recorded. Unset with no usable database. */
+  readonly backup?: () => Promise<Date | null>;
   readonly close: () => Promise<void>;
 }
 
@@ -231,7 +281,7 @@ export interface DatabaseProbe {
  * database refuses, the server still starts, since it serves more than the
  * database, and the probe fails with `config_invalid` so the deep check
  * says why. The probe is an empty transaction on the app login, the same
- * path a request takes.
+ * path a request takes. The backup read uses the same login and pool.
  */
 export function databaseProbeFromEnv(env: Env): DatabaseProbe {
   const url = env['UJIRA_DB_APP_URL'];
@@ -248,6 +298,7 @@ export function databaseProbeFromEnv(env: Env): DatabaseProbe {
   }
   return {
     probe: () => db.unscoped(() => Promise.resolve()),
+    backup: () => db.unscoped((tx) => backupCompletions.newest(tx)),
     close: () => db.close(),
   };
 }

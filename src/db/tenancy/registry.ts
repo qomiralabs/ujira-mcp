@@ -128,6 +128,8 @@ export const OUTSIDE_TENANCY: Readonly<Record<string, string>> = {
     'the erasure ledger a restore replays, in db.unscoped() as the worker: one definer function owned by the retention role, answering only ids and times, across every tenant by design',
   'signing-requests#signingRequestRetention':
     'the worker prune of signing requests never signed, thirty days after they lapsed, one definer function owned by the retention role, whose policies show it only those rows, across every tenant by design',
+  'backups#backupCompletions':
+    'ops.backup_completions, the time and size of each stored backup, which holds no tenant data',
 };
 
 // Exports that are not repositories: row mappers, page helpers, errors and

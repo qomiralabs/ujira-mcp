@@ -18,6 +18,7 @@ import { DatabaseUnavailableError } from '../src/db/index.js';
 import { createHttpServer } from '../src/mcp/http.js';
 import { DEFAULT_MAX_AMOUNT, type HttpSettings } from '../src/mcp/public.js';
 import {
+  BACKUP_MAX_AGE_MS,
   DeepHealth,
   ProbeFailure,
   databaseProbeFromEnv,
@@ -192,6 +193,54 @@ describe('the deep health states', () => {
     expect(report.checks.rpc.code).toBe('TypeError');
   });
 
+  it('reports the newest backup ok under 26 hours, and stale after, lowering the status to degraded only', async () => {
+    const recorded = new Date('2026-12-04T03:17:00.000Z');
+    let t = recorded.getTime();
+    const { check, lines } = health({ backup: () => Promise.resolve(recorded) }, () => t);
+    let report = await check.check();
+    expect(report.status).toBe('ok');
+    expect(report.checks.backup).toEqual({
+      status: 'ok',
+      lastAt: '2026-12-04T03:17:00.000Z',
+      ageSeconds: 0,
+      maxAgeSeconds: 26 * 60 * 60,
+    });
+
+    t = recorded.getTime() + BACKUP_MAX_AGE_MS;
+    expect((await check.check()).checks.backup.status).toBe('ok');
+
+    t = recorded.getTime() + BACKUP_MAX_AGE_MS + 1_000;
+    report = await check.check();
+    expect(report.status).toBe('degraded');
+    expect(report.checks.database.status).toBe('ok');
+    expect(report.checks.backup).toMatchObject({ status: 'stale', ageSeconds: 26 * 60 * 60 + 1 });
+    expect(lines.at(-1)).toMatch(/level=warn status=degraded .*backup=stale/);
+  });
+
+  it('reports the backup not_configured before the first one, and with no database', async () => {
+    const { check } = health({ backup: () => Promise.resolve(null) });
+    const report = await check.check();
+    expect(report.status).toBe('ok');
+    expect(report.checks.backup).toEqual({
+      status: 'not_configured',
+      lastAt: null,
+      ageSeconds: null,
+      maxAgeSeconds: 26 * 60 * 60,
+    });
+    const bare = await new DeepHealth({ heartbeats: new Heartbeats() }).check();
+    expect(bare.checks.backup.status).toBe('not_configured');
+  });
+
+  it('reports a backup it cannot read as failing, by code, and degraded rather than down', async () => {
+    const { check, lines } = health({
+      backup: () => Promise.reject(new Error('relation in https://bucket.r2.example failed')),
+    });
+    const report = await check.check();
+    expect(report.status).toBe('degraded');
+    expect(report.checks.backup).toMatchObject({ status: 'failing', code: 'Error', lastAt: null });
+    expect(JSON.stringify(report) + lines.join('\n')).not.toContain('r2.example');
+  });
+
   it('shares one round of probes between checks inside the cache window', async () => {
     let t = 0;
     let calls = 0;
@@ -218,6 +267,7 @@ describe('the database probe from the environment', () => {
   it('is unset with no database URL', async () => {
     const probe = databaseProbeFromEnv({});
     expect(probe.probe).toBeUndefined();
+    expect(probe.backup).toBeUndefined();
     await probe.close();
   });
 
@@ -225,6 +275,8 @@ describe('the database probe from the environment', () => {
     const probe = databaseProbeFromEnv({ UJIRA_DB_APP_URL: 'postgres://u:p@db.example:6543/x' });
     await expect(probe.probe?.()).rejects.toBeInstanceOf(ProbeFailure);
     await expect(probe.probe?.()).rejects.toMatchObject({ code: 'config_invalid' });
+    // The database part already says why; the backup has nothing to read.
+    expect(probe.backup).toBeUndefined();
     const { check } = health({ ...(probe.probe === undefined ? {} : { database: probe.probe }) });
     expect((await check.check()).checks.database).toMatchObject({
       status: 'failing',
@@ -242,13 +294,16 @@ describe('the database probe from the environment', () => {
       UJIRA_DB_MIGRATOR_URL: url,
     });
     expect(probe.probe).toBeDefined();
+    expect(probe.backup).toBeDefined();
     const { check, lines } = health({
       ...(probe.probe === undefined ? {} : { database: probe.probe }),
+      ...(probe.backup === undefined ? {} : { backup: probe.backup }),
       now: Date.now,
     });
     const report = await check.check();
     expect(report.status).toBe('down');
     expect(report.checks.database.status).toBe('failing');
+    expect(report.checks.backup.status).toBe('failing');
     expect(JSON.stringify(report) + lines.join('\n')).not.toContain('not-a-real-password');
     await probe.close();
   });

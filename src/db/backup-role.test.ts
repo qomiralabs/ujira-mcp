@@ -81,7 +81,7 @@ describe('the backup login', () => {
     expect(restrictive.rows).toEqual([]);
   });
 
-  it('holds no right but reading tables and using their schemas', async () => {
+  it('holds no right but reading tables, using their schemas and recording a stored backup', async () => {
     const { rows } = await client.query<{ grant: string }>(
       `with acls (object, acl) as (
          select format('relation %s', c.oid::regclass), c.relacl from pg_class c
@@ -104,7 +104,10 @@ describe('the backup login', () => {
           and not (x.privilege_type = 'USAGE' and a.object like 'schema %')
         order by 1`,
     );
-    expect(rows).toEqual([]);
+    // The one exception: the function that adds a row, timed by the server,
+    // telling the service a backup was stored. It writes no table the login
+    // holds a right on.
+    expect(rows).toEqual([{ grant: 'function ops.record_backup_completion(bigint) EXECUTE' }]);
     const columns = await client.query<{ grant: string }>(
       `select format('%s.%s %s', table_name, column_name, privilege_type) as grant
          from information_schema.column_privileges

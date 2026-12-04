@@ -40,6 +40,7 @@ import { payoutBatchRoutes } from '../api/routes/payout-batches.js';
 import { payoutReadRoutes } from '../api/routes/payout-reads.js';
 import { payoutRoutes } from '../api/routes/payouts.js';
 import { receiptRoutes } from '../api/routes/receipts.js';
+import { recipientErasureRoutes } from '../api/routes/recipient-erasure.js';
 import { recipientRoutes } from '../api/routes/recipients.js';
 import { selfWebhookRoutes } from '../api/routes/self-webhook.js';
 import { statsRoutes } from '../api/routes/stats.js';
@@ -62,6 +63,7 @@ import type { AgentAccounts } from '../chain/agent-accounts.js';
 import { TESTNET_USDC_CONTRACT } from '../chain/stellar/testnet.js';
 import { payoutJobQueue, type Database } from '../db/index.js';
 import { createEmbedOnboardingService, createEmbedSessionService } from '../identity/embed.js';
+import { createRecipientErasureService } from '../identity/erasure.js';
 import { loggedSelfAlerts } from '../identity/self/alerts.js';
 import type { SelfConfig } from '../identity/self/config.js';
 import { hmacSelfWebhookVerifier } from '../identity/self/signature.js';
@@ -327,6 +329,11 @@ export function v1Routes(o: V1RoutesOptions): V1Routes {
               nullifierKey: o.self.nullifierKey,
               log,
             }),
+    }),
+    // Erasure records who asked, so it takes the caller whole.
+    ...recipientErasureRoutes({
+      service: createRecipientErasureService({ db, log }),
+      authenticate,
     }),
   );
   // Endpoints are managed here; the worker role signs and sends.

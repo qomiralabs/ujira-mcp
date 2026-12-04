@@ -9,6 +9,7 @@ Each significant design decision in this repository is recorded here, before the
 | [0003](0003-receipt-seals.md) | Receipt seals, signed and anchored on chain | accepted |
 | [0004](0004-sealed-recipient-labels.md) | Sealed recipient labels with a keyed hash for lookup | accepted |
 | [0005](0005-channel-accounts.md) | Channel accounts for parallel payout execution | accepted |
+| [0006](0006-recipient-erasure.md) | Erasing a recipient's personal data, and keeping it erased through a restore | accepted |
 
 ## Adding one
 

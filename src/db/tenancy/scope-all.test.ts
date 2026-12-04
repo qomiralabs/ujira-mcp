@@ -32,6 +32,7 @@ import {
 } from '../repositories/console-store.js';
 import { embedSessions, embedSettings } from '../repositories/embed-sessions.js';
 import { entryPoints } from '../repositories/entry-points.js';
+import { recipientErasures } from '../repositories/erasure.js';
 import { feeSponsorships } from '../repositories/fee-sponsorships.js';
 import { idempotencyKeys } from '../repositories/idempotency.js';
 import { jobs, payoutJobQueue } from '../repositories/jobs.js';
@@ -144,6 +145,8 @@ interface Rows {
   readonly challengeId: string;
   readonly identityId: string;
   readonly nullifierHmac: string;
+  // A third recipient on the mandate, erased.
+  readonly erasedRecipientId: string;
 }
 
 interface Tenant {
@@ -286,6 +289,19 @@ async function rows(context: ProjectContext, wallet: string): Promise<Rows> {
       challengeId: challenge.id,
     };
   });
+  const erasedRecipientId = await db.tenant(context).transaction(async (tx) => {
+    const recipient = await recipients.create(tx, {
+      mandateId: world.mandateId,
+      label: 'Erased',
+      recipientRef: testHex32(),
+    });
+    await recipientErasures.erase(tx, {
+      recipientId: recipient.id,
+      requestedBy: 'principal',
+      actor: { kind: 'system' },
+    });
+    return recipient.id;
+  });
   // Only the console's definer functions reach this table, so the world plants
   // its row as the owner, as a console wallet's first mandate would.
   await admin.query(
@@ -354,6 +370,7 @@ async function rows(context: ProjectContext, wallet: string): Promise<Rows> {
     batchKey: payoutBatch.batch.idempotencyKey,
     batchTaskId: batchTask,
     origin,
+    erasedRecipientId,
   };
 }
 
@@ -1166,7 +1183,11 @@ const cases: Record<string, () => Promise<void>> = {
   'recipients.list': async () => {
     const mine = await acrossA(async (tx) => recipients.list(tx, a.second.world.mandateId, PAGE));
     expect(ids(mine.items).sort()).toEqual(
-      [a.second.world.recipientId, a.second.world.otherRecipientId].sort(),
+      [
+        a.second.world.recipientId,
+        a.second.world.otherRecipientId,
+        a.second.erasedRecipientId,
+      ].sort(),
     );
     expect(
       (await acrossA(async (tx) => recipients.list(tx, b.first.world.mandateId, PAGE))).items,
@@ -1192,6 +1213,29 @@ const cases: Record<string, () => Promise<void>> = {
       ),
     );
     spans(ids(found), (r) => r.world.recipientId);
+  },
+  'recipientErasures.erase': async () => {
+    await refused(async (tx) =>
+      recipientErasures.erase(tx, {
+        recipientId: a.first.world.otherRecipientId,
+        requestedBy: 'principal',
+        actor: { kind: 'system' },
+      }),
+    );
+  },
+  'recipientErasures.get': async () => {
+    await reaches(
+      async (tx, id) => recipientErasures.get(tx, id),
+      (r) => r.erasedRecipientId,
+    );
+  },
+  'recipientErasures.list': async () => {
+    spans(
+      (await acrossA(async (tx) => recipientErasures.list(tx, PAGE))).items.map(
+        (erasure) => erasure.recipientId,
+      ),
+      (r) => r.erasedRecipientId,
+    );
   },
   'recipientPii.setEmail': async () => {
     await refused(async (tx) =>

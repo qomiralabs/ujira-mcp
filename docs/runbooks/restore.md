@@ -74,7 +74,9 @@ Render's point in time recovery comes first: it is faster and loses less. Use an
 
 1. Restore and check the backup as in the drill, with `RESTORE_KEEP=1`, so you know it is sound before you spend time on it.
 2. Create the new database server (Postgres 17 or later). On a server where you hold a superuser, set `RESTORE_TARGET_ADMIN_URL` to it and, if it is not this machine, `RESTORE_ALLOW_REMOTE_HOST` to its host; the restore makes the roles and the database, and `RESULT: PASS` means it is ready, apart from the login passwords. On Render, the default user is not a superuser, so the script cannot give every object its owner back there: that path is not scripted or rehearsed yet, and needs its own drill before it is relied on.
-3. Set every login's password with `\password <login>` from the bootstrap login, point the service at the new database, and deploy.
+3. Set every login's password with `\password <login>` from the bootstrap login.
+4. Apply again every recipient erasure made since the backup was taken, before any traffic reaches the new database: `docs/runbooks/recipient-erasure.md`, "After any restore".
+5. Point the service at the new database, and deploy.
 
 ## Drill record template
 

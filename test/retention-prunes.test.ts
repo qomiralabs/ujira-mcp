@@ -241,6 +241,7 @@ describe('the scheduled prunes', () => {
       ],
       ['security_events.prune', '37 * * * *', 'prune:security_events', 'security_event_prune'],
       ['embed_sessions.prune', '47 * * * *', 'prune:embed_sessions', 'embed_session_prune'],
+      ['signing_requests.prune', '52 * * * *', 'prune:signing_requests', 'signing_request_prune'],
       ['idempotency_keys.prune', '57 * * * *', 'prune:idempotency_keys', 'idempotency_key_prune'],
     ]);
     for (const p of PRUNES) {

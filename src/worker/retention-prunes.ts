@@ -9,6 +9,7 @@
 //   rate_limit_buckets.prune  buckets no request touched for two days, full again under any limit
 //   security_events.prune     security events, after 90 days
 //   embed_sessions.prune      embed sessions, a week after they end
+//   signing_requests.prune    signing requests nobody signed, 30 days after they lapse
 //   idempotency_keys.prune    idempotency keys, once their answer lapses
 //
 // Each prune is one definer function in the database that removes those rows
@@ -31,6 +32,7 @@ import {
   idempotencyRetention,
   rateLimitRetention,
   securityEventRetention,
+  signingRequestRetention,
   walletChallengeRetention,
   type CronJob,
   type Database,
@@ -112,6 +114,12 @@ export const PRUNES: readonly PruneDefinition[] = [
     heartbeat: 'embed_session_prune',
     event: 'embed_session_prune_run',
     deleteBatch: (tx, n) => embedRetention.deleteExpired(tx, n),
+  },
+  {
+    schedule: hourly('signing_requests', 52),
+    heartbeat: 'signing_request_prune',
+    event: 'signing_request_prune_run',
+    deleteBatch: (tx, n) => signingRequestRetention.deleteLapsed(tx, n),
   },
   {
     schedule: hourly('idempotency_keys', 57),

@@ -36,6 +36,7 @@ import {
 import { createDemo } from '../demo/index.js';
 import { postgresTestWallets } from '../demo/sealed-wallets.js';
 import { EngineError } from '../errors.js';
+import { loadSelfSettings, type SelfSettings } from '../identity/self/config.js';
 import type { AgentKeyService } from '../keys/agent-keys.js';
 import { requireSealer, requireSubkey, sealerFromEnv } from '../keys/settings.js';
 import { createHttpServer } from '../mcp/http.js';
@@ -47,7 +48,7 @@ import type { Heartbeats } from '../worker/heartbeat.js';
 import { observabilityFromEnv } from './observability.js';
 import type { RoleHandle } from './run.js';
 import { postgresStores } from './stores.js';
-import { v1Routes, type V1Routes } from './v1-routes.js';
+import { v1Routes, type SelfWiring, type V1Routes } from './v1-routes.js';
 
 interface SignInWiring {
   readonly routes: Route[];
@@ -77,13 +78,21 @@ interface SignInKeys {
   readonly sealer: Sealer;
   readonly addressKey: Buffer;
   readonly rateLimits: RateLimitSettings;
+  readonly self: SelfWiring | undefined;
 }
 
-function signInKeys(env: Env): SignInKeys {
+function signInKeys(env: Env, self: SelfSettings): SignInKeys {
   return {
     sealer: requireSealer(env, 'UJIRA_SIGN_IN=on'),
     addressKey: requireSubkey(env, 'rate_limit_address', 'UJIRA_SIGN_IN=on'),
     rateLimits: loadRateLimitSettings(env),
+    self: self.enabled
+      ? {
+          config: self.config,
+          webhookSecrets: self.webhookSecrets,
+          nullifierKey: self.nullifierKey,
+        }
+      : undefined,
   };
 }
 
@@ -103,7 +112,7 @@ function signInWiring(
   log: (line: string) => void,
   agentAccounts: AgentAccounts,
 ): SignInWiring {
-  const { sealer, addressKey, rateLimits } = keys;
+  const { sealer, addressKey, rateLimits, self } = keys;
   return v1Routes({
     db,
     adapter,
@@ -117,6 +126,7 @@ function signInWiring(
     agentAccounts,
     addressKey,
     rateLimits,
+    ...(self === undefined ? {} : { self }),
   });
 }
 
@@ -235,6 +245,7 @@ export async function startWeb(
   const signInSettings = loadSignInSettings(env);
   // Read even while sign in is off, so a bad limit is found when it is set.
   loadRateLimitSettings(env);
+  const selfSettings = loadSelfSettings(env, settings.network);
   const postgresStore = settings.store === 'postgres';
   if (!postgresStore) {
     checkFileStoreWritable(settings.receiptsPath, loadConsoleSettings(env).dataDir);
@@ -244,7 +255,7 @@ export async function startWeb(
   // Every setting is read first, so a missing one stops the server with
   // nothing open.
   const dbConfig = signInSettings.enabled || postgresStore ? databaseConfig(env) : undefined;
-  const keys = signInSettings.enabled ? signInKeys(env) : undefined;
+  const keys = signInSettings.enabled ? signInKeys(env, selfSettings) : undefined;
   const db = dbConfig === undefined ? undefined : createDatabase(dbConfig);
   const stores = postgresStore && db !== undefined ? postgresStores({ db, settings }) : undefined;
   // With the Postgres store the demo's test wallets are sealed rows, and
@@ -348,6 +359,7 @@ export async function startWeb(
   };
   log(demo === undefined ? 'demo off' : demo.summary());
   log(`sign in: ${signIn === undefined ? 'off' : 'on'}`);
+  log(`self verification: ${keys?.self === undefined ? 'off' : 'on'}`);
   log(`store: ${postgresStore ? 'postgres' : 'file'}`);
   demo?.start();
   log(`keep alive: ${keepAlive === undefined ? 'off' : 'on'}`);

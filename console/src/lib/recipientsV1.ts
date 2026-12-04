@@ -89,6 +89,58 @@ export function recipientWord(r: Pick<V1Recipient, 'status' | 'payable'>): Recip
   return r.payable ? { ...UNKNOWN, label: 'Ready', tone: 'paid', why: null, todo: null } : UNKNOWN;
 }
 
+export interface IdentityWord {
+  /** What the sheet says about who the person is. */
+  readonly text: string;
+  /** True only while a Self verification counts, for the mark in the list. */
+  readonly verified: boolean;
+  /** True while Self does not run on this server yet. */
+  readonly soon: boolean;
+}
+
+/**
+ * Whether Self proved who the recipient is. Separate from whether they can
+ * be paid, which is about their wallet.
+ */
+export function identityWord(r: Pick<V1Recipient, 'identity'>): IdentityWord {
+  const id = r.identity;
+  const plain = (text: string): IdentityWord => ({ text, verified: false, soon: false });
+  if (id === undefined || id.status === 'off') {
+    return { text: 'Identity check with Self', verified: false, soon: true };
+  }
+  switch (id.status) {
+    case 'verified':
+      return {
+        text:
+          id.expiresAt === null
+            ? 'Verified with Self'
+            : `Verified with Self until ${dayText(id.expiresAt)}`,
+        verified: true,
+        soon: false,
+      };
+    case 'pending':
+      return plain('Checking with Self');
+    case 'expired':
+      return plain('Self check expired');
+    case 'rejected':
+      return plain(
+        id.reason === 'duplicate_person'
+          ? 'Already verified as another recipient'
+          : 'Self could not verify them',
+      );
+    case 'none':
+      return plain('Not verified');
+    default:
+      return plain('Unknown');
+  }
+}
+
+function dayText(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
 export const LABEL_MAX = 100;
 
 // eslint-disable-next-line no-control-regex

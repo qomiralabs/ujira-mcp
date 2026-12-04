@@ -159,6 +159,40 @@ describe('recipients on /v1', () => {
     expect(screen.getByText('Soon')).toBeTruthy();
   });
 
+  it('marks a recipient Self verified in the list and says until when in the sheet', async () => {
+    const w = await world();
+    const verified = {
+      status: 'verified',
+      reason: null,
+      expiresAt: '2027-12-04T10:00:00.000Z',
+    };
+    const withSelf = <T extends { label: string }>(r: T) =>
+      r.label === 'Ada' ? { ...r, identity: verified } : r;
+    const v1: V1Api = Object.assign(Object.create(w.v1) as V1Api, {
+      recipients: async (q?: Parameters<V1Api['recipients']>[0]) => {
+        const page = await w.v1.recipients(q);
+        return { ...page, items: page.items.map(withSelf) };
+      },
+      recipient: async (id: string) => withSelf(await w.v1.recipient(id)),
+    });
+    const user = userEvent.setup();
+    render(tree(<RecipientsPage />, { v1, session: sessionFor(w, w.main) }));
+    expect((await rowFor('Ada')).getAttribute('aria-label')).toBe(
+      'Open Ada, Ready, identity verified',
+    );
+    expect((await rowFor('Musa')).getAttribute('aria-label')).toBe('Open Musa, No USDC');
+    const sheet = await openSheet(user, 'Ada');
+    expect(await within(sheet).findByText(/^Verified with Self until .*2027/)).toBeTruthy();
+  });
+
+  it('says the Self check is coming while the server does not run it', async () => {
+    const w = await world();
+    const user = userEvent.setup();
+    render(tree(<RecipientsPage />, { v1: w.v1, session: sessionFor(w, w.main) }));
+    const sheet = await openSheet(user, 'Ada');
+    expect(await within(sheet).findByText('Identity check with Self')).toBeTruthy();
+  });
+
   it('keys the list by project, so another project shows its own recipients', async () => {
     const w = await world();
     const { rerender } = render(

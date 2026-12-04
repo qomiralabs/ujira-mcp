@@ -42,6 +42,10 @@ import { payoutStats } from '../repositories/payout-stats.js';
 import { payoutViews } from '../repositories/payout-views.js';
 import { payoutLegs, payouts } from '../repositories/payouts.js';
 import { receipts } from '../repositories/receipts.js';
+import {
+  identityProviderEvents,
+  recipientIdentities,
+} from '../repositories/recipient-identities.js';
 import { payoutMethods, recipientPii, recipients } from '../repositories/recipients.js';
 import { signingRequests } from '../repositories/signing-requests.js';
 import { apiTokens, members, principals, projects } from '../repositories/tenancy.js';
@@ -117,6 +121,8 @@ interface Rows {
   readonly sessionId: string;
   readonly origin: string;
   readonly challengeId: string;
+  readonly identityId: string;
+  readonly nullifierHmac: string;
 }
 
 interface Tenant {
@@ -215,7 +221,28 @@ async function rows(context: ProjectContext, wallet: string): Promise<Rows> {
       message: 'sign me',
       lifetimeSeconds: 600,
     });
+    // Verified, so the duplicate person check has a row to find in each project.
+    const nullifierHmac = txHash();
+    const identity = await recipientIdentities.create(tx, {
+      recipientId: world.recipientId,
+      provider: 'self',
+    });
+    await recipientIdentities.update(tx, identity.id, {
+      status: 'verified',
+      assurance: 'document_zk',
+      nullifierHmac,
+      expiresAt: new Date(Date.now() + 86_400_000),
+    });
+    await identityProviderEvents.record(tx, {
+      identityId: identity.id,
+      provider: 'self',
+      providerAccount: 'test:flow_prekyc',
+      eventKey: `ver_${randomUUID()}-completed`,
+      rawSha256: txHash(),
+    });
     return {
+      identityId: identity.id,
+      nullifierHmac,
       tokenId: created.id,
       signingRequestId: request.id,
       idempotencyKey,
@@ -1325,6 +1352,63 @@ const cases: Record<string, () => Promise<void>> = {
   },
   'walletChallenges.accept': async () => {
     await refused(async (tx) => walletChallenges.accept(tx, a.first.challengeId));
+  },
+  'recipientIdentities.create': async () => {
+    await refused(async (tx) =>
+      recipientIdentities.create(tx, { recipientId: a.first.world.recipientId, provider: 'self' }),
+    );
+  },
+  'recipientIdentities.get': async () => {
+    await reaches(
+      async (tx, id) => recipientIdentities.get(tx, id),
+      (r) => r.identityId,
+    );
+  },
+  'recipientIdentities.lock': async () => {
+    await refused(async (tx) => recipientIdentities.lock(tx, a.first.identityId));
+  },
+  'recipientIdentities.forRecipient': async () => {
+    await reaches(
+      async (tx, id) => recipientIdentities.forRecipient(tx, id, 'self'),
+      (r) => r.world.recipientId,
+    );
+  },
+  'recipientIdentities.forRecipients': async () => {
+    const all = [a.first, a.second, b.first, b.second].map((r) => r.world.recipientId);
+    spans(
+      ids(await acrossA(async (tx) => recipientIdentities.forRecipients(tx, all))),
+      (r) => r.identityId,
+    );
+  },
+  'recipientIdentities.update': async () => {
+    await refused(async (tx) =>
+      recipientIdentities.update(tx, a.first.identityId, { failureReason: 'provider_error' }),
+    );
+  },
+  'recipientIdentities.verifiedByNullifier': async () => {
+    // This is the read the duplicate person check makes: every project of the
+    // principal, and no other principal.
+    await reaches(
+      async (tx, hmac) => recipientIdentities.verifiedByNullifier(tx, hmac),
+      (r) => r.nullifierHmac,
+    );
+  },
+  'identityProviderEvents.record': async () => {
+    await refused(async (tx) =>
+      identityProviderEvents.record(tx, {
+        identityId: a.first.identityId,
+        provider: 'self',
+        providerAccount: 'test:flow_prekyc',
+        eventKey: `ver_${randomUUID()}-completed`,
+        rawSha256: txHash(),
+      }),
+    );
+  },
+  'identityProviderEvents.forIdentity': async () => {
+    await reaches(
+      async (tx, id) => (await identityProviderEvents.forIdentity(tx, id))[0],
+      (r) => r.identityId,
+    );
   },
 
   // Jobs. A job belongs to one project, so the database refuses scope all

@@ -2,9 +2,10 @@
 // Copyright 2026 Qomira Labs
 
 // The identity matrix. Two principals with two projects each, every one with
-// a saved wallet and a challenge for it. Every wallet challenge method runs as
-// A's first project against B's rows and A's other project, and must find
-// nothing, refuse the write, or change nothing.
+// a saved wallet and a challenge for it, and a Self identity row with one
+// provider delivery. Every method runs as A's first project against B's rows
+// and A's other project, and must find nothing, refuse the write, or change
+// nothing.
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
@@ -14,6 +15,10 @@ import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 
 import type { Database, ProjectContext } from '../database.js';
 import { mandates } from '../repositories/mandates.js';
+import {
+  identityProviderEvents,
+  recipientIdentities,
+} from '../repositories/recipient-identities.js';
 import { payoutMethods, recipients } from '../repositories/recipients.js';
 import { walletChallenges } from '../repositories/wallet-challenges.js';
 import type { Schema } from '../schema.js';
@@ -33,6 +38,8 @@ interface Rows {
   readonly context: ProjectContext;
   readonly methodId: string;
   readonly challengeId: string;
+  readonly recipientId: string;
+  readonly identityId: string;
 }
 
 let database: TestDatabase;
@@ -88,8 +95,38 @@ async function rows(context: ProjectContext): Promise<Rows> {
       message: 'sign me',
       lifetimeSeconds: 600,
     });
-    return { context, methodId: method.id, challengeId: challenge.id };
+    const identity = await recipientIdentities.create(tx, {
+      recipientId: recipient.id,
+      provider: 'self',
+    });
+    await identityProviderEvents.record(tx, {
+      identityId: identity.id,
+      provider: 'self',
+      providerAccount: 'test:flow_prekyc',
+      eventKey: `ver_${randomUUID()}-completed`,
+      rawSha256: proof(),
+    });
+    return {
+      context,
+      methodId: method.id,
+      challengeId: challenge.id,
+      recipientId: recipient.id,
+      identityId: identity.id,
+    };
   });
+}
+
+interface StoredIdentity {
+  status: string;
+  nullifier_hmac: Buffer | null;
+}
+
+async function storedIdentity(id: string): Promise<StoredIdentity | undefined> {
+  const result = await admin.query<StoredIdentity>(
+    'select status, nullifier_hmac from ujira.recipient_identities where id = $1',
+    [id],
+  );
+  return result.rows[0];
 }
 
 async function world(name: string) {
@@ -189,6 +226,106 @@ const cases: Record<string, () => Promise<void>> = {
       expect(await asA(async (tx) => walletChallenges.accept(tx, other.challengeId))).toBe(false);
       expect((await stored(other.challengeId))?.accepted_at).toBeNull();
     }
+  },
+
+  'recipientIdentities.create': async () => {
+    for (const other of foreign()) {
+      const planted = asA(async (tx) =>
+        recipientIdentities.create(tx, { recipientId: other.recipientId, provider: 'self' }),
+      );
+      expect(await codeOf(planted)).toBe('23503');
+    }
+  },
+  'recipientIdentities.get': async () => {
+    for (const other of foreign()) {
+      expect(
+        await asA(async (tx) => recipientIdentities.get(tx, other.identityId)),
+      ).toBeUndefined();
+    }
+    expect(await asA(async (tx) => recipientIdentities.get(tx, a.first.identityId))).toBeDefined();
+  },
+  'recipientIdentities.lock': async () => {
+    for (const other of foreign()) {
+      expect(
+        await asA(async (tx) => recipientIdentities.lock(tx, other.identityId)),
+      ).toBeUndefined();
+    }
+    expect(await asA(async (tx) => recipientIdentities.lock(tx, a.first.identityId))).toBeDefined();
+  },
+  'recipientIdentities.forRecipient': async () => {
+    for (const other of foreign()) {
+      expect(
+        await asA(async (tx) => recipientIdentities.forRecipient(tx, other.recipientId, 'self')),
+      ).toBeUndefined();
+    }
+  },
+  'recipientIdentities.forRecipients': async () => {
+    const found = await asA(async (tx) =>
+      recipientIdentities.forRecipients(tx, [
+        a.first.recipientId,
+        ...foreign().map((other) => other.recipientId),
+      ]),
+    );
+    expect(found.map((row) => row.id)).toEqual([a.first.identityId]);
+  },
+  'recipientIdentities.update': async () => {
+    for (const other of foreign()) {
+      expect(
+        await asA(async (tx) =>
+          recipientIdentities.update(tx, other.identityId, {
+            status: 'rejected',
+            failureReason: 'invalid',
+          }),
+        ),
+      ).toBeUndefined();
+      expect((await storedIdentity(other.identityId))?.status).toBe('pending');
+    }
+  },
+  'recipientIdentities.verifiedByNullifier': async () => {
+    for (const other of foreign()) {
+      const nullifier = proof();
+      await admin.query(
+        `update ujira.recipient_identities
+            set status = 'verified', assurance = 'document_zk',
+                nullifier_hmac = decode($2, 'hex'), expires_at = now() + interval '1 day'
+          where id = $1`,
+        [other.identityId, nullifier],
+      );
+      expect(
+        await asA(async (tx) => recipientIdentities.verifiedByNullifier(tx, nullifier)),
+      ).toBeUndefined();
+      // Put back, so the other cases find the row as the world made it.
+      await admin.query(
+        `update ujira.recipient_identities
+            set status = 'pending', assurance = 'none', nullifier_hmac = null, expires_at = null
+          where id = $1`,
+        [other.identityId],
+      );
+    }
+  },
+  'identityProviderEvents.record': async () => {
+    for (const other of foreign()) {
+      const planted = asA(async (tx) =>
+        identityProviderEvents.record(tx, {
+          identityId: other.identityId,
+          provider: 'self',
+          providerAccount: 'test:flow_prekyc',
+          eventKey: `ver_${randomUUID()}-completed`,
+          rawSha256: proof(),
+        }),
+      );
+      expect(await codeOf(planted)).toBe('23503');
+    }
+  },
+  'identityProviderEvents.forIdentity': async () => {
+    for (const other of foreign()) {
+      expect(
+        await asA(async (tx) => identityProviderEvents.forIdentity(tx, other.identityId)),
+      ).toEqual([]);
+    }
+    expect(
+      await asA(async (tx) => identityProviderEvents.forIdentity(tx, a.first.identityId)),
+    ).toHaveLength(1);
   },
 };
 

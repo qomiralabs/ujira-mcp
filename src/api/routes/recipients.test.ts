@@ -11,7 +11,12 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 
 import { DatabaseUnavailableError, type ProjectContext } from '../../db/index.js';
-import type { PayoutMethod, Recipient, StoredSigningRequest } from '../../db/index.js';
+import type {
+  PayoutMethod,
+  Recipient,
+  RecipientIdentity,
+  StoredSigningRequest,
+} from '../../db/index.js';
 import {
   RecipientError,
   type CreatedRecipient,
@@ -23,7 +28,12 @@ import {
 import { createV1App } from '../app.js';
 import { encodeCursor } from '../cursor.js';
 import { ApiError, errorEnvelopeSchema } from '../errors.js';
-import { recipientApiError, recipientRoutes, type RecipientAccess } from './recipients.js';
+import {
+  identityWire,
+  recipientApiError,
+  recipientRoutes,
+  type RecipientAccess,
+} from './recipients.js';
 
 const TENANT: ProjectContext = { principalId: randomUUID(), projectId: randomUUID() };
 const MANDATE = randomUUID();
@@ -339,6 +349,7 @@ describe('GET /v1/recipients/{id}', () => {
         address: 'GBT7...I3DT',
         status: 'active',
         payable: true,
+        identity: { provider: 'self', status: 'off', reason: null, expiresAt: null },
         createdAt: CREATED.toISOString(),
         email: 'ada@example.org',
       },
@@ -374,6 +385,104 @@ describe('GET /v1/recipients/{id}', () => {
     expect(answer.body).toMatchObject({
       recipient: { status: 'suspended', payable: false, email: null },
     });
+  });
+});
+
+describe('identity on the wire', () => {
+  const NOW = new Date('2026-12-04T10:00:00.000Z');
+
+  function identity(over: Partial<RecipientIdentity>): RecipientIdentity {
+    return {
+      id: randomUUID(),
+      projectId: TENANT.projectId,
+      recipientId: randomUUID(),
+      provider: 'self',
+      status: 'pending',
+      assurance: 'none',
+      expiresAt: null,
+      providerRef: 'ver_1',
+      providerStatus: null,
+      flowRef: null,
+      nullifierHmac: null,
+      pendingSession: null,
+      failureReason: null,
+      rawSha256: null,
+      lastCheckedAt: null,
+      createdAt: CREATED,
+      updatedAt: CREATED,
+      ...over,
+    };
+  }
+
+  const none = { provider: 'self', reason: null, expiresAt: null };
+
+  it('says Self is off until it runs here, and none once it does', () => {
+    expect(identityWire(undefined, false, NOW)).toEqual({ ...none, status: 'off' });
+    expect(identityWire(undefined, true, NOW)).toEqual({ ...none, status: 'none' });
+  });
+
+  it('shows a verified person until the verification lapses, then expired', () => {
+    const until = new Date(NOW.getTime() + 1000);
+    const verified = identity({ status: 'verified', assurance: 'document_zk', expiresAt: until });
+    expect(identityWire(verified, true, NOW)).toEqual({
+      ...none,
+      status: 'verified',
+      expiresAt: until.toISOString(),
+    });
+    expect(identityWire({ ...verified, expiresAt: NOW }, true, NOW)).toEqual({
+      ...none,
+      status: 'expired',
+      expiresAt: NOW.toISOString(),
+    });
+    // Stored before Self was switched off: still shown as it was.
+    expect(identityWire(verified, false, NOW)).toMatchObject({ status: 'verified' });
+  });
+
+  it('says why a person was not accepted, from a closed list, and pending while trying', () => {
+    expect(
+      identityWire(identity({ status: 'rejected', failureReason: 'duplicate_person' }), true, NOW),
+    ).toEqual({ ...none, status: 'rejected', reason: 'duplicate_person' });
+    expect(
+      identityWire(identity({ status: 'rejected', failureReason: 'invalid' }), true, NOW),
+    ).toEqual({ ...none, status: 'rejected', reason: 'invalid' });
+    expect(
+      identityWire(identity({ status: 'pending', failureReason: 'session_expired' }), true, NOW),
+    ).toEqual({ ...none, status: 'pending' });
+  });
+
+  it('lists each recipient with its identity, never the provider reference or a digest', async () => {
+    const verified = identity({
+      status: 'verified',
+      assurance: 'document_zk',
+      expiresAt: new Date('2099-01-01T00:00:00.000Z'),
+      nullifierHmac: 'a'.repeat(64),
+      rawSha256: 'b'.repeat(64),
+    });
+    const first = recipient();
+    const service: RecipientService = {
+      create: () => Promise.reject(new Error('not used')),
+      get: () => Promise.reject(new Error('not used')),
+      list: () =>
+        Promise.resolve({
+          items: [
+            { recipient: first, method: method(first.id), identity: verified },
+            { recipient: recipient(), method: null },
+          ],
+          next: null,
+        }),
+    };
+    const routes = recipientRoutes({
+      service,
+      authenticate: () => Promise.resolve(TENANT),
+      selfVerification: true,
+    });
+    const response = await createV1App({ routes }).app.request('/v1/recipients');
+    const text = await response.text();
+    const body = JSON.parse(text) as { items: { identity: { status: string } }[] };
+    expect(body.items.map((item) => item.identity.status)).toEqual(['verified', 'none']);
+    for (const secret of ['ver_1', 'a'.repeat(64), 'b'.repeat(64)]) {
+      expect(text).not.toContain(secret);
+    }
   });
 });
 

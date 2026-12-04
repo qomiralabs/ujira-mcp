@@ -78,9 +78,35 @@ grant ujira_owner to ujira_migrator;
 -- by the database even if a client forgets its own limit. The worker gets
 -- none: it holds a session connection open for the queue's notifications,
 -- and its tenant transactions carry their own limits.
-alter role ujira_app set statement_timeout = '5s';
-alter role ujira_app set lock_timeout = '3s';
-alter role ujira_app set idle_in_transaction_session_timeout = '10s';
+--
+-- Each only when the role does not hold it yet. Roles belong to the server,
+-- so another database migrating at the same time changes the same rows, and
+-- a second change to a row another open transaction has changed fails with
+-- "tuple concurrently updated" rather than waiting its turn.
+do $settings$
+declare
+  wanted text;
+begin
+  foreach wanted in array array[
+    'statement_timeout=5s',
+    'lock_timeout=3s',
+    'idle_in_transaction_session_timeout=10s'
+  ] loop
+    if not exists (
+      select from pg_catalog.pg_db_role_setting as s
+       where s.setrole = 'ujira_app'::regrole
+         and s.setdatabase = 0
+         and wanted = any (s.setconfig)
+    ) then
+      execute format(
+        'alter role ujira_app set %I = %L',
+        split_part(wanted, '=', 1),
+        split_part(wanted, '=', 2)
+      );
+    end if;
+  end loop;
+end
+$settings$;
 
 alter schema ujira owner to ujira_owner;
 alter domain ujira.amount owner to ujira_owner;

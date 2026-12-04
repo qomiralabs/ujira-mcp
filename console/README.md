@@ -111,8 +111,9 @@ the outcome, the mandate and the filters (outcome, mandate, recipient, issue day
 Export CSV downloads `GET /v1/receipts/export.csv` for the same filters, so the file is the
 server's, not the rows on screen. A receipt opens in a side sheet (`receipt=` in the URL), and
 Verify calls `GET /v1/receipts/{id}/verify`: it shows "Matches Stellar" or the field that differs,
-with the transaction on Stellar Expert, and nothing until the server has answered. A blocked
-receipt has no transaction, so it has nothing to verify. The payout sheet offers the same Verify.
+with the transaction on Stellar Expert, and nothing until the server has answered. Verify also
+checks the receipt's seal, so a blocked receipt, which has no transaction, is verified too: it
+shows "Signed and unchanged" once the seal checks out, and says whether it is on Stellar yet. The payout sheet offers the same Verify.
 
 The overview (`overview`) reads `GET /v1/stats/overview` for the balances, the period's figures and
 the approvals waiting, and `GET /v1/payouts?limit=6` for the latest payouts, which open in the

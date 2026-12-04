@@ -13,6 +13,7 @@ import {
   BASE_FEE,
   FeeBumpTransaction,
   Keypair,
+  Memo,
   Networks,
   Operation,
   SorobanDataBuilder,
@@ -33,6 +34,8 @@ import {
   type ChainAdapter,
   type ChainPayoutState,
   type CheckResult,
+  type DigestPublisher,
+  type DigestRecord,
   type FeeBudget,
   type Hex32,
   type LapsedCancel,
@@ -74,6 +77,10 @@ const PASSPHRASES: Record<NetworkId, string> = {
 
 const HEX32 = /^[0-9a-f]{64}$/;
 const ASSET_CODE = /^[A-Za-z0-9]{1,12}$/;
+
+// The most a digest's one operation may cost, in stroops: ten times the base
+// fee, so it still lands when the network is busy.
+const DIGEST_FEE = String(Number(BASE_FEE) * 10);
 
 /** An open payout at or past its expiry, which anyone may now cancel. */
 interface Lapsed {
@@ -268,7 +275,7 @@ interface Plan {
   readonly summary: (signer: string) => string;
 }
 
-export class StellarChainAdapter implements ChainAdapter {
+export class StellarChainAdapter implements ChainAdapter, DigestPublisher {
   readonly version = CHAIN_ADAPTER_VERSION;
   readonly network: NetworkId;
   readonly passphrase: string;
@@ -1096,6 +1103,86 @@ export class StellarChainAdapter implements ChainAdapter {
           transfers: record.transfers
             .filter((t) => t.asset === asset)
             .map((t) => ({ from: t.from, to: t.to, amount: t.amount })),
+        };
+      },
+      (e) => toChainError(e, 'read the transaction'),
+    );
+  }
+
+  /**
+   * Publishes the digest as the hash memo of one transaction from the
+   * signer's own account, which pays the fee. A transaction must carry an
+   * operation, so it bumps the account's sequence to 0, which changes
+   * nothing. A send whose answer was lost is TIMEOUT with the hash: the
+   * digest may be on chain, and sending it again only costs a fee.
+   */
+  async publishDigest(
+    digest: string,
+    signer: TxSigner,
+    o: CallOptions,
+  ): Promise<{ txHash: string }> {
+    if (!HEX32.test(digest)) throw new RangeError('digest must be 64 lower case hex digits');
+    const chain = this.o.chain;
+    return withDeadline(
+      o,
+      'publish the digest',
+      async () => {
+        const tx = new TransactionBuilder(await chain.loadAccount(signer.publicKey), {
+          fee: DIGEST_FEE,
+          networkPassphrase: this.passphrase,
+        })
+          .addOperation(Operation.bumpSequence({ bumpTo: '0' }))
+          .addMemo(Memo.hash(digest))
+          .setTimeout(SIGN_WINDOW_SECONDS)
+          .build();
+        signer.sign(tx);
+        const sent = await chain.submit(tx);
+        if (sent.status !== 'SUCCESS') {
+          throw new ChainError(
+            'TX_FAILED',
+            `Publishing the digest failed on chain (${sent.hash})`,
+            {
+              reason: 'digest_failed',
+              txHash: sent.hash,
+            },
+          );
+        }
+        return { txHash: sent.hash };
+      },
+      (e) => toChainError(e, 'publish the digest'),
+    );
+  }
+
+  /** The digest a transaction carries as its hash memo, with who sent it and when. */
+  async digestRecord(txHash: string, o: CallOptions): Promise<DigestRecord> {
+    const hash = txHash.toLowerCase();
+    if (!HEX32.test(hash)) throw new RangeError('txHash must be 64 hex digits');
+    const chain = this.o.chain;
+    if (chain.transactionRecord === undefined) {
+      throw new ChainError('UNAVAILABLE', 'This server has no transaction history to read from');
+    }
+    return withDeadline(
+      o,
+      'read the transaction',
+      async (): Promise<DigestRecord> => {
+        const record = await chain.transactionRecord?.(hash);
+        if (record === undefined || record === null) return { status: 'NOT_FOUND' };
+        if (!record.successful) return { status: 'FAILED', ledger: record.ledger };
+        if (record.source === undefined || record.closedAt === undefined) {
+          throw new ChainError(
+            'UNAVAILABLE',
+            'Horizon did not say who sent the transaction, or when',
+            {
+              reason: 'horizon_unavailable',
+            },
+          );
+        }
+        return {
+          status: 'SUCCESS',
+          ledger: record.ledger,
+          source: record.source,
+          digest: record.memoHash ?? null,
+          at: record.closedAt,
         };
       },
       (e) => toChainError(e, 'read the transaction'),

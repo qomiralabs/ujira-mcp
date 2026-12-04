@@ -215,6 +215,15 @@ With the queue on, the worker runs `payout.advance`, `payout.execute`, `payout.r
 - **Dead letters.** A payout waiting on its approvers has no way to `needs_attention`, so its dead letter hands it to reconcile instead, which follows it until it is approved, rejected or lapses. A reconcile or cancel job that fails for the last time leaves the payout as it is for the next sweep.
 - **Heartbeat.** Each finished run beats the `reconcile` heartbeat, which the worker registers when the queue is on. Six minutes without one reads `stale` in `/healthz/deep` and writes `reconcile_stale`.
 
+
+### Receipt seals
+
+Every receipt is sealed in the transaction that issues it: the SHA-256 of its document and, with a receipt key set, an Ed25519 signature over it. `receipts.seal` runs hourly as a cron job in the worker role, on its own queue: for each project with work it batches new seals into a Merkle tree of up to 4096, signs the root, and publishes it as the hash memo of a transaction from the receipt key's account, so a blocked receipt can be checked by anyone, not only a paid one. The only read across tenants is `ujira.receipt_seal_targets`, which answers tenant ids. A publication that fails is counted on its batch and tried on later runs, up to 48 times, then logged as `event=receipt_batch_dead_letter`; nothing waits on it. `docs/receipts.md` says how to check a receipt, and `docs/adr/0003-receipt-seals.md` why.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `UJIRA_RECEIPT_SIGNER_SECRET` or `UJIRA_RECEIPT_SIGNER_KEY_FILE` | none | The receipt key. Its account publishes batch roots and needs a little XLM for fees; it holds nothing else. Without it seals carry the hash only and the sweep does not run. Read by both roles: the web role only for its public key. |
+| `UJIRA_RECEIPT_PAST_SIGNERS` | none | Accounts of receipt keys the current one replaced, comma separated, so their seals still check. |
 ### The retention prunes
 
 Seven more Graphile cron jobs in the worker role keep expired rows from piling up, one per table. Like the sweep, each has its own queue (`prune:<table>`), runs one at a time, makes one attempt per tick and skips the ticks missed while no worker ran. Each runs hourly at its own minute, so no two start together.

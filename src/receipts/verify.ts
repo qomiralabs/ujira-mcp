@@ -10,7 +10,8 @@
 //
 // A receipt of a payout that never paid (blocked, rejected, cancelled,
 // failed) names no transaction, so there is nothing on chain to match and
-// the answer says so with the field `txHash`.
+// the answer says so with the field `txHash`. Such a receipt is checked by
+// its seal instead (seal.ts), which the service checks beside this.
 
 import type { CallOptions, ChainAdapter, ChainTransfer } from '../chain/adapter.js';
 import { ReceiptNetworkNotServedError } from './errors.js';

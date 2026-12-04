@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Qomira Labs
 
-// GET /v1/receipts, /v1/receipts/export.csv, /v1/receipts/{id} and
-// /v1/receipts/{id}/verify, with an API key holding payouts:read or a
-// session. The tenant the credential resolves to is the only one anything
-// here reads, so another project's receipt is not found.
+// GET /v1/receipts, /v1/receipts/export.csv, /v1/receipts/{id},
+// /v1/receipts/{id}/verify and /v1/receipts/{id}/proof, with an API key
+// holding payouts:read or a session. The tenant the credential resolves to is
+// the only one anything here reads, so another project's receipt is not found.
+//
+// Two routes are open to anyone, since they read no tenant row: the receipt
+// keys, and POST /v1/receipts/check, which checks a proof a project handed
+// out against those keys and the chain. Every /v1 request passes the rate
+// limit first, and one with no key spends its address's budget.
 //
 // Lists are newest issued first. The filters are the payout list's: status
 // as a comma list of final statuses, mandate, recipient, and createdFrom
@@ -20,6 +25,7 @@ import {
   type ProjectContext,
   type ReceiptFilter,
 } from '../../db/index.js';
+import { RECEIPT_DOCUMENT_FORMAT } from '../../receipts/document.js';
 import { ReceiptError } from '../../receipts/errors.js';
 import { RECEIPT_PAGE_MAX, type ReceiptService } from '../../receipts/service.js';
 import { VERIFY_FIELDS } from '../../receipts/verify.js';
@@ -122,11 +128,134 @@ export const receiptSchema = z
   })
   .strict();
 
+const checkState = z.enum(['ok', 'failed', 'absent']);
+
+export const sealCheckSchema = z
+  .object({
+    // The document is the one sealed, a known receipt key stands behind it,
+    // and nothing checked failed.
+    valid: z.boolean(),
+    document: z.enum(['ok', 'failed']),
+    signature: checkState,
+    inclusion: checkState,
+    rootSignature: checkState,
+    publication: z.enum(['ok', 'failed', 'absent', 'unchecked']),
+  })
+  .strict();
+
 const verificationSchema = z
   .object({
     matched: z.boolean(),
     field: z.enum(VERIFY_FIELDS).nullable(),
     txHash: z.string().nullable(),
+    // Null for a receipt issued before receipts were sealed.
+    seal: sealCheckSchema.nullable(),
+  })
+  .strict();
+
+// The document a receipt hash covers, field for field. Bounded so a check
+// anyone may ask for cannot be handed something huge to hash.
+const text = (max: number) => z.string().max(max);
+const amountDocument = z
+  .object({
+    amount: z.string().regex(/^-?[0-9]{1,40}$/),
+    asset: text(16),
+    network: text(65),
+    scale: z.int().min(0).max(18),
+  })
+  .strict();
+
+export const receiptDocumentSchema = z
+  .object({
+    format: z.literal(RECEIPT_DOCUMENT_FORMAT),
+    id: text(64),
+    payoutId: text(64),
+    principalId: text(64),
+    projectId: text(64),
+    mandate: z.object({ id: text(64), contractId: text(128) }).strict(),
+    recipient: z.object({ id: text(64), ref: text(128).nullable() }).strict(),
+    taskId: text(1024),
+    network: text(65),
+    amount: amountDocument,
+    fee: amountDocument,
+    outcome: text(32),
+    blockedBy: text(64).nullable(),
+    txHash: text(128).nullable(),
+    ref: text(512).nullable(),
+    requestTxHash: text(128).nullable(),
+    issuedAt: text(40),
+    settledAt: text(40).nullable(),
+    legs: z
+      .array(
+        z
+          .object({
+            index: z.int().min(0).max(1000),
+            destination: text(128),
+            amount: amountDocument,
+            txHash: text(128).nullable(),
+          })
+          .strict(),
+      )
+      .max(16)
+      .readonly(),
+  })
+  .strict();
+
+const hex64 = z.string().regex(/^[0-9a-f]{64}$/);
+const keyId = z.string().regex(/^[A-Za-z0-9:._-]{1,128}$/);
+// 64 bytes in base64.
+const signature = z.string().regex(/^[A-Za-z0-9+/]{86}==$/);
+
+export const sealProofSchema = z
+  .object({
+    documentSha256: hex64,
+    documentFormat: text(64),
+    sealedAt: z.iso.datetime(),
+    // Both null for a receipt sealed before a receipt key was set; its batch
+    // root is signed all the same.
+    signer: keyId.nullable(),
+    signature: signature.nullable(),
+    // Null until the hourly sweep puts the seal in a batch.
+    batch: z
+      .object({
+        id: z.uuid(),
+        root: hex64,
+        leafIndex: z.int().min(0).max(4095),
+        leafCount: z.int().min(1).max(4096),
+        // From the leaf up: L or R, the side the sibling is on, then its hex.
+        proof: z
+          .array(z.string().regex(/^[LR][0-9a-f]{64}$/))
+          .max(12)
+          .readonly(),
+        signer: keyId,
+        signature,
+        // Null until the root is on chain.
+        publication: z
+          .object({ network: text(65), txHash: hex64, publishedAt: z.iso.datetime() })
+          .strict()
+          .nullable(),
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict();
+
+const proofSchema = z
+  .object({ document: receiptDocumentSchema, seal: sealProofSchema.nullable() })
+  .strict();
+
+const keysSchema = z
+  .object({
+    items: z.array(
+      z
+        .object({
+          // As the chain names the key: for Stellar, the account that publishes.
+          id: z.string(),
+          // The raw Ed25519 public key.
+          publicKeyHex: z.string(),
+        })
+        .strict(),
+    ),
   })
   .strict();
 
@@ -165,6 +294,11 @@ export function receiptApiError(error: unknown): unknown {
   switch (error.code) {
     case 'RECEIPT_NOT_FOUND':
       return new ApiError('NOT_FOUND', 'No such receipt', { cause: error });
+    case 'RECEIPT_NOT_CANONICAL':
+      return new ApiError('INVALID_REQUEST', 'The document has no canonical form', {
+        details: [{ path: 'body.document', issue: 'not_canonical' }],
+        cause: error,
+      });
     case 'RECEIPT_NETWORK_NOT_SERVED':
       return new ApiError(
         'CHAIN_UNAVAILABLE',
@@ -281,7 +415,7 @@ export function receiptRoutes(o: ReceiptRouteOptions): Route[] {
     operationId: 'verifyReceipt',
     summary: 'Check a receipt against the chain',
     description:
-      'Reads the transaction the receipt names from the chain and checks that it succeeded, called the mandate, and moved each leg to its destination for its amount. field is the first that differs, in the order txHash, mandate, destination, amount, or null when all match. A receipt with no transaction, such as a blocked payout, answers matched false with field txHash.',
+      'Reads the transaction the receipt names from the chain and checks that it succeeded, called the mandate, and moved each leg to its destination for its amount. field is the first that differs, in the order txHash, mandate, destination, amount, or null when all match. A receipt with no transaction, such as a blocked payout, answers matched false with field txHash. seal checks the receipt against what was sealed when it was issued: the document hash, its signature by a receipt key, its place in its batch, the batch root signature and the root on chain. A blocked receipt is checked by its seal.',
     tags: ['receipts'],
     params: idParams,
     response: verificationSchema,
@@ -292,6 +426,52 @@ export function receiptRoutes(o: ReceiptRouteOptions): Route[] {
     },
   });
 
-  // The export first, so its fixed path is never read as a receipt id.
-  return [list, exportCsv, get, verify];
+  const proof = defineRoute({
+    method: 'get',
+    path: '/v1/receipts/{id}/proof',
+    operationId: 'getReceiptProof',
+    summary: 'Get what anyone needs to check a receipt',
+    description:
+      'The receipt document exactly as it is hashed, with destinations in full, and its seal. Hand both to whoever has to check the receipt: POST /v1/receipts/check checks them, and so can anyone with the receipt keys and a Stellar explorer. seal is null for a receipt issued before receipts were sealed.',
+    tags: ['receipts'],
+    params: idParams,
+    response: proofSchema,
+    errors: [...AUTH_ERRORS, 'NOT_FOUND', 'DB_UNAVAILABLE'],
+    handler: async ({ params }, c) => {
+      const caller = await reader(c);
+      return answering(() => o.service.proof(caller, params.id.toLowerCase()));
+    },
+  });
+
+  const keys = defineRoute({
+    method: 'get',
+    path: '/v1/receipts/keys',
+    operationId: 'listReceiptKeys',
+    summary: 'The keys receipts are sealed with',
+    description:
+      'Open to anyone. Every key a receipt seal or batch root may be signed with, the current one first. A key id is the Stellar account that publishes batch roots.',
+    tags: ['receipts'],
+    response: keysSchema,
+    handler: () => ({
+      items: o.service.keys.map((key) => ({ id: key.id, publicKeyHex: key.publicKeyHex })),
+    }),
+  });
+
+  const check = defineRoute({
+    method: 'post',
+    path: '/v1/receipts/check',
+    operationId: 'checkReceiptProof',
+    summary: 'Check a receipt proof',
+    description:
+      'Open to anyone, and reads no account: it checks a proof from GET /v1/receipts/{id}/proof. document is ok when the document hashes to what was sealed; signature and rootSignature when a receipt key signed the hash and the batch root; inclusion when the proof leads from the hash to the root; publication when the root is on chain, sent by a receipt key. valid is true when the document is the one sealed, a receipt key stands behind it, and nothing failed. It says who declared the receipt and when, not that the decision on the payout was right.',
+    tags: ['receipts'],
+    body: z.object({ document: receiptDocumentSchema, seal: sealProofSchema }).strict(),
+    response: sealCheckSchema,
+    errors: ['CHAIN_UNAVAILABLE'],
+    handler: async ({ body }, c) =>
+      answering(() => o.service.check(body.document, body.seal, c.get('requestId'))),
+  });
+
+  // The fixed paths first, so neither is ever read as a receipt id.
+  return [list, exportCsv, keys, check, get, verify, proof];
 }

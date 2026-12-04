@@ -41,6 +41,7 @@ import { payoutJob, unwiredJobQueue } from '../repositories/payout-jobs.js';
 import { payoutStats } from '../repositories/payout-stats.js';
 import { payoutViews } from '../repositories/payout-views.js';
 import { payoutLegs, payouts } from '../repositories/payouts.js';
+import { receiptSeals } from '../repositories/receipt-seals.js';
 import { receipts } from '../repositories/receipts.js';
 import {
   identityProviderEvents,
@@ -111,6 +112,8 @@ interface Rows {
   readonly legId: string;
   readonly finishedPayoutId: string;
   readonly receiptId: string;
+  // A batch waiting to be published; the receipt's seal is in none yet.
+  readonly batchId: string;
   readonly failedPayoutId: string;
   readonly waitingPayoutId: string;
   readonly idempotencyKey: string;
@@ -282,9 +285,28 @@ async function rows(context: ProjectContext, wallet: string): Promise<Rows> {
       to: 'pending_approval',
       requestTxHash: testHex32(),
     });
-    return receipts.issue(tx, finished.payout.id, null);
+    const issued = await receipts.issue(tx, finished.payout.id, null);
+    await receiptSeals.seal(tx, {
+      receiptId: issued.receipt.id,
+      documentSha256: testHex32(),
+      documentFormat: 'ujira.receipt.v1',
+      signer: null,
+      signature: null,
+    });
+    return issued;
   });
+  // Planted as the owner, as the worker's sweep would write it, so each
+  // project has a batch while its seal waits for one.
+  const batch = await admin.query<{ id: string }>(
+    `insert into ujira.receipt_seal_batches
+       (principal_id, project_id, root, leaf_count, signer, signature)
+     values ($1, $2, $3, 1, 'GSIGNER', $4) returning id`,
+    [context.principalId, context.projectId, Buffer.alloc(32, 4), Buffer.alloc(64, 5)],
+  );
+  const batchId = batch.rows[0]?.id;
+  if (batchId === undefined) throw new Error('no batch written');
   return {
+    batchId,
     context,
     world,
     ...made,
@@ -1204,6 +1226,60 @@ const cases: Record<string, () => Promise<void>> = {
     if (theirs === undefined) throw new Error('B cannot read its own receipt');
     await expect(acrossA(async (tx) => receipts.details(tx, [theirs]))).rejects.toThrow(
       'cannot be read',
+    );
+  },
+  'receiptSeals.seal': async () => {
+    await refused(
+      async (tx) =>
+        receiptSeals.seal(tx, {
+          receiptId: a.first.receiptId,
+          documentSha256: testHex32(),
+          documentFormat: 'ujira.receipt.v1',
+          signer: null,
+          signature: null,
+        }),
+      '25006',
+      'worker',
+    );
+  },
+  'receiptSeals.forReceipt': async () => {
+    await reaches(
+      async (tx, id) => receiptSeals.forReceipt(tx, id),
+      (r) => r.receiptId,
+    );
+  },
+  'receiptSeals.unbatched': async () => {
+    spans(
+      (await acrossA(async (tx) => receiptSeals.unbatched(tx, 100))).map((s) => s.receiptId),
+      (r) => r.receiptId,
+    );
+  },
+  'receiptSeals.batch': async () => {
+    await refused(
+      async (tx) =>
+        receiptSeals.batch(tx, {
+          root: testHex32(),
+          signer: 'GSIGNER',
+          signature: Buffer.alloc(64, 6).toString('base64'),
+          leaves: [{ receiptId: a.first.receiptId, proof: [] }],
+        }),
+      '25006',
+      'worker',
+    );
+  },
+  'receiptSeals.unpublished': async () => {
+    spans(
+      ids(
+        await acrossA(async (tx) => receiptSeals.unpublished(tx, { limit: 100, maxAttempts: 10 })),
+      ),
+      (r) => r.batchId,
+    );
+  },
+  'receiptSeals.recordPublication': async () => {
+    await refused(
+      async (tx) => receiptSeals.recordPublication(tx, a.first.batchId, { failed: true }),
+      '25006',
+      'worker',
     );
   },
   'payoutViews.list': async () => {

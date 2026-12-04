@@ -7,20 +7,29 @@
 // the payout, and the receipt is unique on the payout, so running this twice,
 // or two runs racing, leaves exactly one receipt: the second finds the first.
 //
+// The receipt is sealed in the same transaction: the hash of its document as
+// it reads now, signed when a receipt key is set. So no receipt is ever
+// issued without a record of what it said when it was, and a seal is as
+// unique as its receipt.
+//
 // No chain call is made here. A paid payout already recorded the transaction
 // that paid it on its leg; the receipt references it, and the chain is read
-// when someone asks to verify.
+// when someone asks to verify. Seals reach the chain later, in batches, from
+// the worker's seal sweep, so a chain that is down never holds a receipt up.
 
-import type { ChainAdapter } from '../chain/adapter.js';
+import type { ChainAdapter, MessageSigner } from '../chain/adapter.js';
 import {
   payoutLegs,
   payouts,
   receipts,
+  receiptSeals,
   type IssuedReceipt,
   type TenantSession,
 } from '../db/index.js';
 import { isTerminal } from '../payouts/status.js';
 import { ReceiptNoTransactionError, ReceiptNotFinishedError } from './errors.js';
+import { receiptFromDetail } from './model.js';
+import { sealFor } from './seal.js';
 
 type Tx = Parameters<Parameters<TenantSession['transaction']>[0]>[0];
 
@@ -29,6 +38,7 @@ export async function issueReceipt(
   tx: Tx,
   payoutId: string,
   chain: Pick<ChainAdapter, 'receiptRef'>,
+  signer?: MessageSigner,
 ): Promise<IssuedReceipt | undefined> {
   const payout = await payouts.get(tx, payoutId);
   if (payout === undefined) return undefined;
@@ -42,5 +52,10 @@ export async function issueReceipt(
     }
     ref = chain.receiptRef(first.txHash, 0);
   }
-  return receipts.issue(tx, payout.id, ref);
+  const issued = await receipts.issue(tx, payout.id, ref);
+  const [detail] = await receipts.details(tx, [issued.receipt]);
+  // The receipt was written or read in this transaction, under this tenant.
+  if (detail === undefined) throw new Error('an issued receipt cannot be read');
+  await receiptSeals.seal(tx, sealFor(receiptFromDetail(detail), signer));
+  return issued;
 }

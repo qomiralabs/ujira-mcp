@@ -13,6 +13,7 @@ import {
   receiptViewSearch,
   receiptsCsvName,
   sortReceipts,
+  sealWords,
   verifyWords,
 } from './receiptsV1';
 import { receiptSchema, type V1Receipt } from './v1Schemas';
@@ -144,5 +145,59 @@ describe('what verify found', () => {
     expect(verifyWords({ matched: false, field: null, txHash: null }).text).toBe(
       'Stellar shows something else.',
     );
+  });
+});
+
+describe('sealWords', () => {
+  const seal = {
+    valid: true,
+    document: 'ok',
+    signature: 'ok',
+    inclusion: 'ok',
+    rootSignature: 'ok',
+    publication: 'ok',
+  };
+
+  it('says nothing for a receipt with no seal, or a server older than seals', () => {
+    expect(sealWords(null)).toBeNull();
+    expect(sealWords(undefined)).toBeNull();
+  });
+
+  it('says signed and unchanged, and whether it is on Stellar yet', () => {
+    expect(sealWords(seal)).toEqual({
+      tone: 'paid',
+      title: 'Signed and unchanged',
+      text: 'Sealed when it was issued, and published on Stellar.',
+    });
+    expect(sealWords({ ...seal, publication: 'absent' })?.text).toBe(
+      'Sealed when it was issued. It is published on Stellar within the hour.',
+    );
+    expect(sealWords({ ...seal, publication: 'unchecked' })?.text).toBe(
+      'Sealed when it was issued.',
+    );
+  });
+
+  it('says a tampered receipt changed, and a bad signature does not check out', () => {
+    expect(sealWords({ ...seal, valid: false, document: 'failed' })).toMatchObject({
+      tone: 'blocked',
+      title: 'Changed since it was issued',
+    });
+    expect(sealWords({ ...seal, valid: false, signature: 'failed' })).toMatchObject({
+      tone: 'blocked',
+      title: 'Seal does not check out',
+    });
+  });
+
+  it('says a seal nothing has signed yet is waiting', () => {
+    expect(
+      sealWords({
+        ...seal,
+        valid: false,
+        signature: 'absent',
+        inclusion: 'absent',
+        rootSignature: 'absent',
+        publication: 'absent',
+      }),
+    ).toMatchObject({ tone: 'waiting', title: 'Not signed yet' });
   });
 });

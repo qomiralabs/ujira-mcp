@@ -20,7 +20,14 @@ import type {
   TxSigner,
 } from './types.js';
 
-export type { AllowEntry, Limits, MandateConfigView, MandateStateView, TxSigner } from './types.js';
+export type {
+  AllowEntry,
+  Limits,
+  MandateConfigView,
+  MandateStateView,
+  MessageSigner,
+  TxSigner,
+} from './types.js';
 
 export const CHAIN_ADAPTER_VERSION = 1;
 export type NetworkId = 'stellar:testnet' | 'stellar:pubnet';
@@ -237,6 +244,34 @@ export interface ChainAdapter {
    * had the transaction.
    */
   transfers(txHash: string, o: CallOptions): Promise<TransactionTransfers>;
+}
+
+/** A transaction read back for the 32 byte digest it carries. */
+export type DigestRecord =
+  | { readonly status: 'NOT_FOUND' }
+  | { readonly status: 'FAILED'; readonly ledger: number }
+  | {
+      readonly status: 'SUCCESS';
+      readonly ledger: number;
+      /** The account that sent it, so a reader can tell who published. */
+      readonly source: string;
+      /** Null when the transaction carries no digest. */
+      readonly digest: string | null;
+      /** When the network closed the ledger it is in. */
+      readonly at: Date;
+    };
+
+/**
+ * Puts a 32 byte digest on chain, where anyone can read it with the time it
+ * landed and the account that sent it, and reads one back. Apart from
+ * ChainAdapter so only the code that publishes or checks digests needs it.
+ */
+export interface DigestPublisher {
+  readonly network: NetworkId;
+  /** Sends one transaction from `signer`'s own account, which pays its fee. */
+  /** `digest` is 64 lower case hex digits. */
+  publishDigest(digest: string, signer: TxSigner, o: CallOptions): Promise<{ txHash: string }>;
+  digestRecord(txHash: string, o: CallOptions): Promise<DigestRecord>;
 }
 
 /** One movement of the asset mandates hold, in its minor units. */

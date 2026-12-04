@@ -481,6 +481,41 @@ export interface ReceiptsTable {
   readonly created_at: Generated<Date>;
 }
 
+// Written by the worker in the transaction that issues the receipt; only the
+// batch columns move after that, once.
+export interface ReceiptSealsTable {
+  readonly principal_id: string;
+  readonly project_id: string;
+  readonly receipt_id: string;
+  readonly document_sha256: Buffer;
+  readonly document_format: string;
+  readonly signer: string | null;
+  readonly signature: Buffer | null;
+  readonly batch_id: string | null;
+  readonly leaf_index: NullableInt8;
+  readonly proof: string | null;
+  readonly created_at: Generated<Date>;
+}
+
+export interface ReceiptSealBatchesTable {
+  readonly principal_id: string;
+  readonly project_id: string;
+  readonly id: Generated<string>;
+  readonly root: Buffer;
+  readonly leaf_count: Int8;
+  readonly signer: string;
+  readonly signature: Buffer;
+  readonly network: string | null;
+  readonly published_tx: Buffer | null;
+  readonly published_at: NullableTimestamp;
+  readonly publish_attempts: ColumnType<
+    string,
+    bigint | number | string | undefined,
+    bigint | number | string
+  >;
+  readonly created_at: Generated<Date>;
+}
+
 // The old console's registry and receipt log, for UJIRA_STORE=postgres.
 export interface ConsoleTenantsTable {
   readonly principal_id: string;
@@ -582,6 +617,8 @@ export interface Schema {
   'ujira.payouts': PayoutsTable;
   'ujira.payout_legs': PayoutLegsTable;
   'ujira.receipts': ReceiptsTable;
+  'ujira.receipt_seals': ReceiptSealsTable;
+  'ujira.receipt_seal_batches': ReceiptSealBatchesTable;
   'ujira.console_tenants': ConsoleTenantsTable;
   'ujira.console_mandates': ConsoleMandatesTable;
   'ujira.receipt_log': ReceiptLogTable;
@@ -942,6 +979,33 @@ export const SCHEMA_COLUMNS = {
     chain_receipt_ref: true,
     request_tx_hash: true,
     settled_at: true,
+    created_at: true,
+  },
+  'ujira.receipt_seals': {
+    principal_id: true,
+    project_id: true,
+    receipt_id: true,
+    document_sha256: true,
+    document_format: true,
+    signer: true,
+    signature: true,
+    batch_id: true,
+    leaf_index: true,
+    proof: true,
+    created_at: true,
+  },
+  'ujira.receipt_seal_batches': {
+    principal_id: true,
+    project_id: true,
+    id: true,
+    root: true,
+    leaf_count: true,
+    signer: true,
+    signature: true,
+    network: true,
+    published_tx: true,
+    published_at: true,
+    publish_attempts: true,
     created_at: true,
   },
   'ujira.console_tenants': {

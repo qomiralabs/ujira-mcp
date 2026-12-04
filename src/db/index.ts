@@ -270,6 +270,23 @@ export {
   type ReceiptLegDetail,
 } from './repositories/receipts.js';
 export {
+  MAX_BATCH_PAGE,
+  MAX_PUBLISH_ATTEMPTS,
+  MAX_SEAL_BATCH,
+  MAX_SEAL_TARGETS,
+  receiptSeals,
+  receiptSealTargets,
+  type NewReceiptSeal,
+  type NewSealBatch,
+  type PublishOutcome,
+  type ReceiptSeal,
+  type SealBatch,
+  type SealedReceipt,
+  type SealPlacement,
+  type SealPublication,
+  type SealTarget,
+} from './repositories/receipt-seals.js';
+export {
   consoleMandates,
   consoleTenants,
   faucetClaims,

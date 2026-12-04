@@ -46,6 +46,16 @@ import {
   type TokenAmountWire,
 } from './v1Schemas';
 
+// Every receipt the fake issues is sealed and its batch is on chain.
+const SEALED = {
+  valid: true,
+  document: 'ok',
+  signature: 'ok',
+  inclusion: 'ok',
+  rootSignature: 'ok',
+  publication: 'ok',
+} as const;
+
 export const FAKE_NETWORK = 'stellar:testnet';
 export const FAKE_ASSET = 'USDC';
 export const FAKE_SCALE = 7;
@@ -1228,8 +1238,8 @@ export function createFakeV1Api(auth: FakeAuthApi, options: FakeV1Options = {}):
         return parse(
           receiptVerificationSchema,
           p.txHash === null
-            ? { matched: false, field: 'txHash', txHash: null }
-            : { matched: true, field: null, txHash: p.txHash },
+            ? { matched: false, field: 'txHash', txHash: null, seal: SEALED }
+            : { matched: true, field: null, txHash: p.txHash, seal: SEALED },
         );
       }),
     // The server lists keys by id, revoked and expired ones too, 100 a page at most.

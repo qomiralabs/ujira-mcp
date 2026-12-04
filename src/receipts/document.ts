@@ -8,7 +8,8 @@
 // for a person, not a fact about the payment, and it is not a hash input
 // anyone outside the project could check.
 //
-// Receipt signing comes later; it will sign this same document hash.
+// The receipt's seal (seal.ts) signs this same document hash when the
+// receipt is issued, so the layout is fixed for good once a receipt exists.
 
 import type { TokenAmount } from '../money/index.js';
 import { canonicalJson, sha256Hex } from './canonical.js';

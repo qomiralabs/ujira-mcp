@@ -11,7 +11,7 @@
 // status, so the payout stays as it is, the line names that status, and the
 // missing receipt is plain to see in the log and to the reconcile sweep.
 
-import type { ChainAdapter } from '../chain/adapter.js';
+import type { ChainAdapter, MessageSigner } from '../chain/adapter.js';
 import { logLine, type Log } from '../log.js';
 import { issueReceipt } from '../receipts/issue.js';
 import {
@@ -23,6 +23,8 @@ import { deadLetterPayout } from './payout-store.js';
 
 export interface ReceiptTaskOptions {
   readonly chain: Pick<ChainAdapter, 'receiptRef'>;
+  /** Signs each receipt's seal; without it seals are written unsigned. */
+  readonly signer?: MessageSigner;
   readonly log: Log;
   readonly deadLetter?: (tx: WorkerTransaction, payoutId: string) => Promise<string | null>;
 }
@@ -33,7 +35,7 @@ export function receiptTask(o: ReceiptTaskOptions): PayoutTaskDefinition {
     task: 'receipt.issue',
     run: async (job, tenant) => {
       const issued = await tenant.transaction(async (tx) =>
-        issueReceipt(tx, job.payoutId, o.chain),
+        issueReceipt(tx, job.payoutId, o.chain, o.signer),
       );
       if (issued === undefined) throw new JobTargetMissingError();
       o.log(

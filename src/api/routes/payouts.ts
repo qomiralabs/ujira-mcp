@@ -14,10 +14,15 @@
 import { z } from 'zod';
 
 import { DatabaseUnavailableError, PayoutConflictError } from '../../db/index.js';
-import type { Payout, PayoutLeg } from '../../db/index.js';
+import type { Payout, PayoutFeeLeg, PayoutLeg } from '../../db/index.js';
 import { taskId } from '../../ids.js';
-import type { TokenAmount } from '../../money/index.js';
-import { PayoutServiceError, type PayoutService } from '../../payouts/payout-service.js';
+import { tokenAmount, type TokenAmount } from '../../money/index.js';
+import { FEE_BOUNDS, type FeeQuote } from '../../payouts/fees.js';
+import {
+  PayoutServiceError,
+  type PayoutQuote,
+  type PayoutService,
+} from '../../payouts/payout-service.js';
 import { maskAddress } from '../../payouts/recipients.js';
 import type { Authenticate } from '../authenticate.js';
 import { ApiError } from '../errors.js';
@@ -102,8 +107,24 @@ const legSchema = z
     // Masked.
     destination: z.string(),
     amount: amountOut,
+    // This leg's share of the payout's fee, for a per leg view; the fee
+    // itself is paid once, to the fee address.
+    fee: amountOut,
     status: z.string(),
     txHash: z.string().nullable(),
+  })
+  .strict();
+
+// How a fee was worked out: the terms and their version, the rate, which rule
+// decided the amount, and the mandate's fee cap it was held to.
+export const feeTermsAppliedSchema = z
+  .object({
+    termsId: z.uuid(),
+    termsVersion: z.int().min(1),
+    rateBps: z.int().min(0).max(100),
+    bound: z.enum(FEE_BOUNDS),
+    // Null when the mandate's cap was not read, and the contract held the fee to it.
+    mandateMaxFeeBps: z.int().min(0).max(100).nullable(),
   })
   .strict();
 
@@ -116,7 +137,12 @@ export const payoutDetailSchema = z
     recipient: z.object({ id: z.uuid(), label: z.string() }).strict(),
     taskId: z.string(),
     amount: amountOut,
+    // The take rate, paid on top of the amount when the payout executes.
     fee: amountOut,
+    // The amount and the fee: what leaves the mandate when it is paid.
+    charged: amountOut,
+    // Null for a payout written with no fee terms, which carries no fee.
+    feeTerms: feeTermsAppliedSchema.nullable(),
     status: z.string(),
     blockedBy: z.string().nullable(),
     legs: z.array(legSchema).min(1),
@@ -129,11 +155,14 @@ export const payoutDetailSchema = z
   })
   .strict();
 
-const quoteSchema = z
+export const quoteSchema = z
   .object({
     decision: z.enum(['allowed', 'approval_required', 'blocked']),
     blockedBy: z.string().nullable(),
     amount: amountOut,
+    fee: amountOut,
+    charged: amountOut,
+    feeTerms: feeTermsAppliedSchema.nullable(),
   })
   .strict();
 
@@ -161,6 +190,47 @@ export interface PayoutWireSource {
   readonly legs: readonly PayoutLeg[];
   readonly mandate: { readonly id: string; readonly contractAddress: string };
   readonly recipient: { readonly id: string; readonly label: string };
+  readonly feeLeg?: PayoutFeeLeg | null;
+}
+
+function charged(amount: TokenAmount, fee: TokenAmount): TokenAmount {
+  return tokenAmount(amount.amount + fee.amount, amount.asset, amount.chain);
+}
+
+export function feeTermsOfLeg(
+  leg: PayoutFeeLeg | null | undefined,
+): z.input<typeof feeTermsAppliedSchema> | null {
+  if (leg === null || leg === undefined) return null;
+  return {
+    termsId: leg.termsId,
+    termsVersion: leg.termsVersion,
+    rateBps: leg.rateBps,
+    bound: leg.bound,
+    mandateMaxFeeBps: leg.mandateMaxFeeBps,
+  };
+}
+
+/** A quote as /v1 and the MCP tools answer it, from one place so they agree. */
+export function quoteWire(answer: PayoutQuote): z.input<typeof quoteSchema> {
+  return {
+    decision: answer.decision,
+    blockedBy: answer.blockedBy,
+    amount: amountWire(answer.amount, answer.network),
+    fee: amountWire(answer.fee.amount, answer.network),
+    charged: amountWire(answer.charged, answer.network),
+    feeTerms: feeTermsOfQuote(answer.fee),
+  };
+}
+
+export function feeTermsOfQuote(fee: FeeQuote): z.input<typeof feeTermsAppliedSchema> | null {
+  if (fee.terms === null || fee.bound === null) return null;
+  return {
+    termsId: fee.terms.id,
+    termsVersion: fee.terms.version,
+    rateBps: fee.terms.rateBps,
+    bound: fee.bound,
+    mandateMaxFeeBps: fee.mandateMaxFeeBps,
+  };
 }
 
 export function payoutWire(
@@ -177,6 +247,8 @@ export function payoutWire(
     taskId: payout.taskId,
     amount: amountWire(payout.amount, payout.network),
     fee: amountWire(payout.fee, payout.network),
+    charged: amountWire(charged(payout.amount, payout.fee), payout.network),
+    feeTerms: feeTermsOfLeg(record.feeLeg),
     status: payout.status,
     blockedBy: payout.blockedBy,
     legs: legs.map((leg) => ({
@@ -184,6 +256,7 @@ export function payoutWire(
       method: RAIL_OF_METHOD[leg.method],
       destination: maskAddress(leg.destination),
       amount: amountWire(leg.amount, payout.network),
+      fee: amountWire(leg.fee, payout.network),
       status: leg.status,
       txHash: leg.txHash,
     })),
@@ -323,7 +396,7 @@ export function payoutRoutes(o: PayoutRouteOptions): Route[] {
     operationId: 'quotePayout',
     summary: 'Quote a payout',
     description:
-      'What the mandate would do with this payout now: allowed, approval_required, or blocked with the spec error. Nothing is written.',
+      "What the mandate would do with this payout now: allowed, approval_required, or blocked with the spec error. The fee is the take rate under the project's fee terms in force now, held to the mandate's fee cap, and the mandate's limits are checked against the amount and the fee together; a payout created next under the same terms carries the same fee. Nothing is written.",
     tags: ['payouts'],
     body: quotePayoutBody,
     response: z.object({ quote: quoteSchema }).strict(),
@@ -331,13 +404,7 @@ export function payoutRoutes(o: PayoutRouteOptions): Route[] {
     handler: async ({ body }, c) => {
       const caller = await authenticateQuote(c);
       const answer = await answering(() => o.service.quote(caller, body, c.get('requestId')));
-      return {
-        quote: {
-          decision: answer.decision,
-          blockedBy: answer.blockedBy,
-          amount: amountWire(answer.amount, answer.network),
-        },
-      };
+      return { quote: quoteWire(answer) };
     },
   });
 

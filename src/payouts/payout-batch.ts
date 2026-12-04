@@ -39,6 +39,7 @@ import {
   type Recipient,
 } from '../db/index.js';
 import { budgetLeftOf } from '../engine/quote.js';
+import { computeFee, type FeeTerms } from './fees.js';
 import { logLine, type Log } from '../log.js';
 import {
   blockedByOf,
@@ -110,6 +111,8 @@ export interface BatchTargets {
     string,
     { readonly recipient: Recipient; readonly method: PayoutMethod | null }
   >;
+  // The project's terms in force for the mandate's token; none means no fee.
+  readonly feeTerms?: FeeTerms | null;
 }
 
 /** The database side, one short tenant transaction per call. */
@@ -267,7 +270,12 @@ export function createPayoutBatchService(o: PayoutBatchServiceOptions): PayoutBa
       const found = targets.recipients.get(item.recipientId);
       try {
         const r = resolveTarget(
-          { mandate, recipient: found?.recipient, method: found?.method ?? null },
+          {
+            mandate,
+            recipient: found?.recipient,
+            method: found?.method ?? null,
+            feeTerms: targets.feeTerms ?? null,
+          },
           item.amount,
           o.chain.network,
         );
@@ -373,7 +381,8 @@ export function createPayoutBatchService(o: PayoutBatchServiceOptions): PayoutBa
             fitted,
             items.map(({ item, r }, index) => ({
               recipientId: item.recipientId,
-              charge: r.amount.amount,
+              // The mandate counts the fee against its limits too.
+              charge: r.amount.amount + (outcomes[index]?.fee.amount.amount ?? 0n),
               blockedBy: refused[index],
             })),
           );
@@ -397,7 +406,14 @@ export function createPayoutBatchService(o: PayoutBatchServiceOptions): PayoutBa
         requestHash,
         mandateId: mandate.id,
         items: items.map(({ item, r, method }, index) =>
-          payoutRow({ ...item, mandateId: input.mandateId }, r, method, blockedBy[index]),
+          payoutRow(
+            { ...item, mandateId: input.mandateId },
+            r,
+            method,
+            blockedBy[index],
+            // Every item was assessed; the terms alone stand in only for the type.
+            outcomes[index]?.fee ?? computeFee(r.amount, r.feeTerms, null),
+          ),
         ),
       });
       log(

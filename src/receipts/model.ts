@@ -9,7 +9,7 @@
 
 import { z } from 'zod';
 
-import type { ReceiptDetail } from '../db/index.js';
+import type { ReceiptDetail, ReceiptFeeTerms } from '../db/index.js';
 import { tokenAmount, type TokenAmount } from '../money/index.js';
 import { isPayoutStatus, type PayoutStatus } from '../payouts/status.js';
 import { ReceiptLegacyInvalidError } from './errors.js';
@@ -52,6 +52,9 @@ export interface ReceiptView {
   readonly issuedAt: Date;
   readonly settledAt: Date | null;
   readonly legs: readonly ReceiptLegView[];
+  // How the fee was worked out; null when the payout had no fee terms. Not
+  // part of the hashed document: the fee amount there is what is proven.
+  readonly feeTerms?: ReceiptFeeTerms | null;
 }
 
 /** A receipt the worker issued, with what its payout says beside it. */
@@ -88,6 +91,7 @@ export function receiptFromDetail(detail: ReceiptDetail): ReceiptView {
       amount: leg.amount,
       txHash: leg.txHash,
     })),
+    feeTerms: detail.feeTerms ?? null,
   };
 }
 

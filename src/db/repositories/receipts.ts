@@ -11,6 +11,7 @@ import type { TokenAmount } from '../../money/index.js';
 import { isTerminal, isPayoutStatus, type PayoutStatus } from '../../payouts/status.js';
 import { tokenFromRow } from '../money-mapper.js';
 import type { Schema } from '../schema.js';
+import { feeLegsOf } from './fee-terms.js';
 import { PAGE_TIME, olderThan, pageKey } from './newest-first.js';
 import { checkedLimit, pageOf, type Page, type PageRequest } from './page.js';
 import { recipientLabelsOf } from './recipient-labels.js';
@@ -75,6 +76,15 @@ export interface ReceiptDetail {
   };
   // In leg order.
   readonly legs: readonly ReceiptLegDetail[];
+  // The terms the fee was charged under; null for a payout with no terms.
+  readonly feeTerms?: ReceiptFeeTerms | null;
+}
+
+export interface ReceiptFeeTerms {
+  readonly termsVersion: number;
+  readonly rateBps: number;
+  // Which rule decided the fee: the rate, the minimum, the maximum or the mandate's cap.
+  readonly bound: string;
 }
 
 export interface IssuedReceipt {
@@ -273,6 +283,7 @@ export const receipts = {
       .orderBy('payout_id')
       .orderBy('leg_index')
       .execute();
+    const feeLegs = await feeLegsOf(db, payoutIds);
     const mandateOf = new Map(mandateRows.map((row) => [row.id, row]));
     const recipientOf = new Map(recipientRows.map((row) => [row.id, row]));
     const legsOf = new Map<string, ReceiptLegDetail[]>();
@@ -310,10 +321,18 @@ export const receipts = {
           recipientRef: bytesHex32(recipient.recipient_ref),
         },
         legs: legsOf.get(receipt.payoutId) ?? [],
+        feeTerms: feeTermsOf(feeLegs.get(receipt.payoutId)),
       };
     });
   },
 };
+
+function feeTermsOf(
+  leg: { termsVersion: number; rateBps: number; bound: string } | undefined,
+): ReceiptFeeTerms | null {
+  if (leg === undefined) return null;
+  return { termsVersion: leg.termsVersion, rateBps: leg.rateBps, bound: leg.bound };
+}
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 

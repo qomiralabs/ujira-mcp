@@ -11,6 +11,7 @@ import type { Kysely } from 'kysely';
 
 import { isPayoutStatus, type PayoutStatus } from '../../payouts/status.js';
 import type { Schema } from '../schema.js';
+import { feeLegsOf, type PayoutFeeLeg } from './fee-terms.js';
 import { PAGE_TIME, newerThan, olderThan, pageKey } from './newest-first.js';
 import { checkedLimit, type Page, type PageRequest } from './page.js';
 import {
@@ -37,6 +38,8 @@ export interface PayoutView {
   readonly legs: readonly PayoutLeg[];
   // Set once the payout has finished and its receipt is written.
   readonly receiptId: string | null;
+  // The fee and the terms it was charged under; null with no fee terms.
+  readonly feeLeg?: PayoutFeeLeg | null;
 }
 
 export interface PayoutViewFilter {
@@ -106,6 +109,7 @@ export async function viewsOf(db: Tx, rows: readonly PayoutRow[]): Promise<Payou
         .execute()
     ).map((row) => [row.payout_id, row.id]),
   );
+  const feeLegs = await feeLegsOf(db, ids);
   return rows.map((row) => {
     const mandate = found(mandates.get(row.mandate_id), 'mandate');
     const recipient = found(recipients.get(row.recipient_id), 'recipient');
@@ -116,6 +120,7 @@ export async function viewsOf(db: Tx, rows: readonly PayoutRow[]): Promise<Payou
       recipient: { id: recipient.id, label: labelOf(labels, recipient) },
       legs: legs.get(row.id) ?? [],
       receiptId: receipts.get(row.id) ?? null,
+      feeLeg: feeLegs.get(row.id) ?? null,
     };
   });
 }

@@ -7,7 +7,7 @@
 // token's own unit, with no grouping or symbol, so a spreadsheet reads it
 // as the number it is in any locale.
 
-import { toDecimalString, type TokenAmount } from '../money/index.js';
+import { toDecimalString, tokenAmount, type TokenAmount } from '../money/index.js';
 import { documentSha256 } from './document.js';
 import type { ReceiptView } from './model.js';
 
@@ -27,6 +27,14 @@ export interface ReceiptWire {
   readonly network: string;
   readonly amount: AmountWire;
   readonly fee: AmountWire;
+  // The amount and the fee when the payout was paid; zero otherwise, since a
+  // payout that was not paid takes no fee.
+  readonly charged: AmountWire;
+  readonly feeTerms: {
+    readonly termsVersion: number;
+    readonly rateBps: number;
+    readonly bound: string;
+  } | null;
   readonly outcome: string;
   readonly blockedBy: string | null;
   readonly txHash: string | null;
@@ -68,6 +76,22 @@ export function receiptWire(r: ReceiptView): ReceiptWire {
     network: r.network,
     amount: amountWire(r.amount, r.network),
     fee: amountWire(r.fee, r.network),
+    charged: amountWire(
+      tokenAmount(
+        r.outcome === 'paid' ? r.amount.amount + r.fee.amount : 0n,
+        r.amount.asset,
+        r.amount.chain,
+      ),
+      r.network,
+    ),
+    feeTerms:
+      r.feeTerms === null || r.feeTerms === undefined
+        ? null
+        : {
+            termsVersion: r.feeTerms.termsVersion,
+            rateBps: r.feeTerms.rateBps,
+            bound: r.feeTerms.bound,
+          },
     outcome: r.outcome,
     blockedBy: r.blockedBy,
     txHash: r.txHash,

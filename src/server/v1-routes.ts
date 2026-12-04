@@ -34,6 +34,7 @@ import {
   embedRefusalOrigin,
   embedWidgetRoutes,
 } from '../api/routes/embed-widget.js';
+import { feeTermsRoutes } from '../api/routes/fee-terms.js';
 import { mandateRoutes } from '../api/routes/mandates.js';
 import { memberRoutes } from '../api/routes/members.js';
 import { payoutBatchRoutes } from '../api/routes/payout-batches.js';
@@ -82,6 +83,7 @@ import {
   SponsoredSubmitter,
   type FeeSponsorSettings,
 } from '../payouts/fee-sponsorship.js';
+import { databaseFeeTermsReader } from '../payouts/fee-terms-store.js';
 import { MandateService } from '../payouts/mandates.js';
 import { createOverviewService } from '../payouts/overview.js';
 import { databaseOverviewStore } from '../payouts/overview-store.js';
@@ -252,6 +254,7 @@ export function v1Routes(o: V1RoutesOptions): V1Routes {
       idempotency: { store: databaseIdempotencyStore(db), log },
     }),
     ...payoutReadRoutes({ service: payoutReads, authenticate }),
+    ...feeTermsRoutes({ terms: databaseFeeTermsReader(db), authenticate }),
     ...receiptRoutes({ service: receipts, authenticate }),
     // The same payout services, so a tool call and the HTTP routes share every rule.
     ...v1McpRoutes({

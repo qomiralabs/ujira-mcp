@@ -13,6 +13,7 @@ import { describe, expect, it } from 'vitest';
 import { DatabaseUnavailableError, PayoutConflictError } from '../../db/index.js';
 import type { ProjectContext } from '../../db/index.js';
 import { tokenAmount } from '../../money/index.js';
+import { computeFee, type FeeTerms } from '../../payouts/fees.js';
 import {
   PayoutServiceError,
   type CreatePayoutInput,
@@ -30,6 +31,7 @@ import { payoutApiError, payoutRoutes } from './payouts.js';
 const TENANT: ProjectContext = { principalId: randomUUID(), projectId: randomUUID() };
 const MANDATE_ID = randomUUID();
 const RECIPIENT_ID = randomUUID();
+const TERMS_ID = randomUUID();
 const CONTRACT = 'CDEEDQ64YS6XHBTWC3QLS5JWOLI3LSO46VDDZE66FW6CZGHZNRDV4GZW';
 const WALLET = 'GBT7ITQKEX3Z2YWIYLPRQ5W3JLA2TJ3JTABB765ZYNG7VLX5YYUPI3DT';
 const CREATED = new Date('2026-11-27T09:00:00.000Z');
@@ -153,6 +155,8 @@ function harness(
             decision: 'allowed',
             blockedBy: null,
             amount: tokenAmount(input.amount.amount, 'USDC', 'stellar'),
+            fee: computeFee(tokenAmount(input.amount.amount, 'USDC', 'stellar'), null, null),
+            charged: tokenAmount(input.amount.amount, 'USDC', 'stellar'),
             network: NET,
           }))
       )(input);
@@ -403,15 +407,29 @@ describe('POST /v1/payouts', () => {
 });
 
 describe('POST /v1/payouts/quote', () => {
-  it('answers the decision after asking for payouts:read, and writes nothing', async () => {
+  it('answers the decision and the fee after asking for payouts:read, and writes nothing', async () => {
+    const terms: FeeTerms = {
+      id: TERMS_ID,
+      version: 2,
+      network: NET,
+      rateBps: 90,
+      minimum: tokenAmount(0n, 'USDC', 'stellar'),
+      maximum: null,
+      validFrom: new Date('2026-12-01T00:00:00.000Z'),
+    };
     const h = harness({
-      quote: (i) =>
-        Promise.resolve({
+      quote: (i) => {
+        const amount = tokenAmount(i.amount.amount, 'USDC', 'stellar');
+        const fee = computeFee(amount, terms, 50);
+        return Promise.resolve({
           decision: 'blocked',
           blockedBy: 'INSUFFICIENT_FUNDS',
-          amount: tokenAmount(i.amount.amount, 'USDC', 'stellar'),
+          amount,
+          fee,
+          charged: tokenAmount(amount.amount + fee.amount.amount, 'USDC', 'stellar'),
           network: NET,
-        }),
+        });
+      },
     });
     const answer = await h.send('/v1/payouts/quote', {
       mandateId: MANDATE_ID,
@@ -420,8 +438,22 @@ describe('POST /v1/payouts/quote', () => {
     });
     expect(answer.status).toBe(200);
     expect(h.scopes).toEqual(['payouts:read']);
+    // 2.5 USDC at 90 bps is 225000, held to the mandate's 50 bps: 125000.
     expect(answer.body).toEqual({
-      quote: { decision: 'blocked', blockedBy: 'INSUFFICIENT_FUNDS', amount: usdc('25000000') },
+      quote: {
+        decision: 'blocked',
+        blockedBy: 'INSUFFICIENT_FUNDS',
+        amount: usdc('25000000'),
+        fee: usdc('125000'),
+        charged: usdc('25125000'),
+        feeTerms: {
+          termsId: TERMS_ID,
+          termsVersion: 2,
+          rateBps: 90,
+          bound: 'mandate_cap',
+          mandateMaxFeeBps: 50,
+        },
+      },
     });
     expect(h.service.creates).toHaveLength(0);
     expect(h.service.quotes[0]?.taskId).toBeUndefined();

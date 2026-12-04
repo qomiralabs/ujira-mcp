@@ -102,7 +102,15 @@ export const receiptSchema = z
     taskId: z.string(),
     network: z.string(),
     amount: amountOut,
+    // The take rate, its own line: paid to the fee address with the legs.
     fee: amountOut,
+    // The amount and the fee when paid; zero for a payout that was not paid.
+    charged: amountOut,
+    // How the fee was worked out; null for a payout with no fee terms.
+    feeTerms: z
+      .object({ termsVersion: z.int(), rateBps: z.int(), bound: z.string() })
+      .strict()
+      .nullable(),
     // The payout's final status.
     outcome: z.string(),
     blockedBy: z.string().nullable(),

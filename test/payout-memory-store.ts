@@ -31,6 +31,8 @@ export interface MemoryPayout {
   readonly recipientRef: string;
   readonly onchainPayoutId: string;
   readonly legs?: readonly bigint[];
+  /** The take rate on top of the amount, shown on leg 0. */
+  readonly fee?: bigint;
   readonly agentKeyId?: string | null;
   /** The fake mandate and its agent unless a testnet run names real ones. */
   readonly contractAddress?: string;
@@ -72,7 +74,7 @@ export class MemoryPayoutStore implements PayoutStore {
       idempotencyKey: `key-${id}`,
       network: 'stellar:testnet',
       amount: usdc(p.amount),
-      fee: usdc(0n),
+      fee: usdc(p.fee ?? 0n),
       status: 'queued',
       blockedBy: null,
       onchainPayoutId: p.onchainPayoutId,
@@ -90,7 +92,7 @@ export class MemoryPayoutStore implements PayoutStore {
       method: 'stellar_wallet',
       destination: p.destination,
       amount: usdc(amount),
-      fee: usdc(0n),
+      fee: usdc(index === 0 ? (p.fee ?? 0n) : 0n),
       legKey: String(index).padStart(64, '0'),
       txHash: null,
       status: 'planned',
